@@ -20,6 +20,7 @@ import * as L from '../lib/mercado/limites.mjs'
 import { descargaAnuales } from '../lib/mercado/descarga-v1.mjs'
 import { PARES } from '../lib/mercado/orden-v1.mjs'
 import { claves } from './mercado-v1-dependencias.mjs'
+import { descargaAutorizada } from '../lib/mercado/autorizacion.mjs'
 
 await frontera('descarga', async () => {
   if (process.argv.slice(2).join(' ') !== '--descarga-autorizada') {
@@ -27,6 +28,9 @@ await frontera('descarga', async () => {
     console.log('=== ⚠️ ATENCION: no se ha descargado nada (codigo 4) ===')
     process.exit(4)
   }
+  // orden 1-193 (P5): solo dentro de la fecha del CTO (lib/mercado/autorizacion.mjs)
+  const a = descargaAutorizada(new Date().toISOString())
+  if (!a.ok) { console.log(a.motivo); console.log('=== ⚠️ ATENCION: no se ha descargado nada (codigo 4) ==='); process.exit(4) }
   const { url, key } = claves()
   const sb = createClient(url, key, { global: { fetch: L.fetchConTope(L.fetchConLimite((...a) => globalThis.fetch(...a), F.LIMITES.grandeMs)) } })
   const hoy = new Date()

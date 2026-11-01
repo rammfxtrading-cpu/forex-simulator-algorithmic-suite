@@ -46,6 +46,7 @@ import { useCola } from '../lib/sim/cola'
 import { saltaA, creaFrontera, pasoConFrontera, antesDeReanudar } from '../lib/sim/salto'
 import { avisa, avisaSiError } from '../lib/sim/avisos'
 import { esLegado, ETIQUETA_LEGADO } from '../lib/sim/legado'
+import { v0CerradaParaV1, TEXTO_SESION_V1_CERRADA } from '../lib/sim/v1/bandera'
 import { COLUMNAS_SESION } from '../lib/sim/columnas'
 import CloseModal from './CloseModal'
 import PositionOverlay from './PositionOverlay'
@@ -764,6 +765,8 @@ export default function SessionPage(){
       // quedaba esperando velas para siempre. Ahora se dice que pasa.
       if(error){setErrorSesion('No se ha podido cargar la sesión. Comprueba tu conexión y vuelve a intentarlo.');setLoading(false);return}
       if(!data){setErrorSesion('Esta sesión no existe o no es tuya.');setLoading(false);return}
+      // orden 1-193 (P7): una sesion v1 con la pantalla v1 apagada no se abre aqui (cerrada a escritura hasta volver a encender)
+      if(v0CerradaParaV1(data)){setErrorSesion(TEXTO_SESION_V1_CERRADA);setLoading(false);return}
       sessionRef.current=data
       setSession(data)
       soloLecturaRef.current = esLegado(data)

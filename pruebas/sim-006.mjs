@@ -11,11 +11,15 @@
  * PostgreSQL 17 desechable (montaje-v1: s04 literal + sim-002 + sim-003 + preparatoria + sim-004b, como el ejecutor
  * de s06). Las rafagas van en UNA llamada a psql (once sim_comando seguidos, cada uno en su transaccion), para que caigan
  * en el mismo segundo sin depender de lo que tarde el proceso. Datos inventados. Nada toca Supabase.
- *   A · la guarda: con el hueco de la guarda canonica sin rellenar, para sin tocar nada; aplicada, su informe
+ *   A · la guarda: ORDEN 1-193 (P1, r4f) la canonica v15: tal cual (con el ⟦HUECO s-contexto v15⟧), PARA (S006-HUECO) sin
+ *       tocar nada; con la HUELLA del montaje (pruebas/contexto-v15.mjs: partida medida en la base, destino medido en una
+ *       COPIA con la migracion sin bloques, como la herramienta en la rama), aplicada entera, su informe y la base
+ *       exactamente en el destino; con otra huella, PARA (S006-CC)
  *   B · 10 pasos en el mismo segundo pasan y el 11.º da 429 demasiados_pasos sin efectos; paso y play cuentan juntos;
  *       tras un segundo vuelven a pasar; por alumno; un reintento con la misma clave no cuenta
  *   C · los demas como antes: goto y checkpoint con sus 5 s; goto tras un paso, 429; abrir sin limite
- *   D · idempotente (dos veces = lo mismo); sim-004b no se vuelve a ejecutar encima; a medias, para
+ *   D · idempotente (dos veces = lo mismo); sim-004b no se vuelve a ejecutar encima; a medias, para (entera: S006-CC, la
+ *       huella de sim_alumnos es otra; sin bloques, como en la rama: «sim-006: A MEDIAS», la logica de siempre)
  *   E · la vuelta atras deja el catalogo y el comportamiento de antes (sim-004b vuelve a acreditarse), dos veces igual
  *   T · ORDEN 1-125 (f): el tope de TAMAÑO. Un avanzar «paso» llega como mucho a 1 minuto de mercado y uno «play» a
  *       LOTE_PLAY_MAX (100; lib/sim/v1/topes.mjs). lib/servidor/comando.mjs corta el calculo ahi (cortado) y lo declara
@@ -39,7 +43,7 @@ import { hayPostgres } from './pg-ensayo.mjs'
 import { montajeV1, L, conUidDelMontaje } from './montaje-v1.mjs'
 import { cerrojoEnMemoria } from './cerrojo-falso.mjs'
 
-const N = 36
+const N = 39
 const F_APLICA = 'sql/sim-006-tope-de-pasos.sql', F_VUELTA = 'sql/sim-006-vuelta-atras.sql'
 const lee = p => readFileSync(path.join(REPO, p), 'utf8')
 if (!existsSync(path.join(REPO, F_APLICA)) || !existsSync(path.join(REPO, F_VUELTA))) {
@@ -48,15 +52,10 @@ if (!existsSync(path.join(REPO, F_APLICA)) || !existsSync(path.join(REPO, F_VUEL
 }
 if (!hayPostgres()) { ver('PostgreSQL 17 local: NO hay', false); fin() }
 
-// el hueco de la guarda canonica: el montaje lo sustituye (exactamente una vez; si no, revienta)
-const HUECO = "v_guarda pg_catalog.text := '⟦HUECO guarda canonica⟧';"
-const deEnsayo = t => {
-  if (t.split(HUECO).length !== 2) throw new Error('deEnsayo: el hueco de la guarda canonica no esta exactamente una vez')
-  return t.replace(HUECO, "v_guarda pg_catalog.text := 'montaje de ensayo (pruebas/sim-006.mjs)';")
-}
+// orden 1-193 (P1, r4f): la canonica v15 (la viva, exigida v15) y la huella del montaje
+const CCv = await import('./contexto-v15.mjs')
 const S4B = conUidDelMontaje(lee('sql/sim-004b-contrato-v1.sql'))
 const APLICA0 = lee(F_APLICA), VUELTA0 = lee(F_VUELTA)
-const APLICA = deEnsayo(APLICA0), VUELTA = deEnsayo(VUELTA0)
 
 const P = await importa('lib/mercado/publicador-v1.mjs'), PV = await importa('lib/mercado/publica-v1.mjs')
 const { minutoCerrado } = await importa('lib/mercado/calidad.mjs')
@@ -146,6 +145,8 @@ try {
   const leeSesion = d => async id => { const t = pg.uno(d, `select row_to_json(s)::text from public.sim_sessions s where id = ${L(id)}`); return t ? JSON.parse(t) : null }
   async function monta(d) {
     pg.base(d)
+    // la canonica v15 cuenta los huerfanos de todas las FK que ve (auth.users, storage): el postgres de produccion las lee
+    pg.uno(d, 'grant select on auth.users to pgx; grant usage on schema storage to pgx; grant select on all tables in schema storage to pgx')
     const a = pg.comoEjecutor(d, S4B)
     ver(`control (${d}): sim-004b aplicada en el montaje`, a.ok, a.err.slice(0, 300))
     pg.alumno(d, AL); pg.alumno(d, OT)
@@ -180,12 +181,37 @@ try {
     }
     return { d, puertos, ses, ordena, sinTasa, argsQuieto, rafaga, version, uno: q => pg.uno(d, q), foto: () => pg.uno(d, FOTO) }
   }
-  const aplica = (d, t = APLICA) => pg.comoEjecutor(d, t)
+  // la huella v15, medida COMO EL EJECUTOR (el que aplica), con el search_path de la migracion
+  const mideT = (q, db) => { const r = pg.comoEjecutor(db, 'set search_path = pg_catalog, pg_temp;\n' + q); if (!r.ok) throw new Error('medir la huella: ' + r.err.slice(0, 300)); return r.out }
+  const huella = db => CCv.huella(mideT, db)
+  const H = {}
+  let REF = null
+  const mideH = db => { const partida = huella(db); H[db] = { partida, destino: CCv.trasladaDestino(partida, REF) }; return H[db] }
+  // la referencia: una COPIA (template) de la base, con la migracion sin bloques (lo que la herramienta aplica en la rama)
+  function referencia(db) {
+    const c = `${db}_ref`, r = pg.pg.psql(`create database ${c} template ${db}`, 'postgres')
+    if (!r.ok) throw new Error(`copia ${c}: ${r.err}`)
+    const partida = huella(c), s = pg.comoEjecutor(c, CCv.sinBloques(APLICA0))
+    if (!s.ok) throw new Error('sim-006 sin bloques en la copia: ' + s.err.slice(0, 300))
+    return { partida, destino: huella(c) }
+  }
+  const aplica = (d, t) => pg.comoEjecutor(d, t ?? CCv.rellena(APLICA0, H[d]))
+  const deshaz = (d, t) => pg.comoEjecutor(d, t ?? CCv.rellena(VUELTA0, CCv.cruzada(H[d])))
   const finDe = r => r.out.split('\n').at(-1)
   const errDe = r => (r.err.split('\n').find(l => /ERROR/.test(l)) ?? r.err).replace(/^.*ERROR:\s*/, '')
 
   titulo('A · la guarda y la aplicacion')
   const b = await monta('t6a')
+  REF = referencia(b.d); mideH(b.d)
+  // las bases de «a medias» (D): COPIAS de esta, todavia sin sim-006 («dependencias» lleva los OID de los disparadores de
+  // las FK, iguales solo en una copia)
+  const copiaDe = db => { const r = pg.pg.psql(`create database ${db} template ${b.d}`, 'postgres'); if (!r.ok) throw new Error(`copia ${db}: ${r.err}`); mideH(db); return { d: db, uno: q => pg.uno(db, q), foto: () => pg.uno(db, FOTO) } }
+  const m1 = copiaDe('t6m'), m2 = copiaDe('t6n')
+  const cambia6 = CCv.cambiaEntre(REF.partida, REF.destino)
+  // lo que la sim-006 cambia en el montaje (y lo que la herramienta pondra en su manifiesto, «cambia», medido en la rama)
+  console.log(`  cambia (montaje): ${JSON.stringify(cambia6)}`)
+  ver('control: la copia parte de la misma huella que la base', CCv.cambiaEntre(REF.partida, H[b.d].partida).length === 0, CCv.cambiaEntre(REF.partida, H[b.d].partida).join(', '))
+  oraculo('SIM006', 'A · en el montaje, la sim-006 cambia SOLO sim_comando, sim_alumnos y «dependencias» (el defecto de la columna nueva)', JSON.stringify(cambia6) === JSON.stringify(['dependencias', 'fn:public.sim_comando(uuid,uuid,uuid,text,text,integer,bigint,text,text,jsonb)', 'rel:public.sim_alumnos']), JSON.stringify(cambia6))
   // un primer paso real (para tener cursor) con sim-004b
   b.sinTasa()
   ver('control: un paso con sim-004b', (await b.ordena(AL, { tipo: 'avanzar', hasta: m(5), motivo: 'paso' })).http === 200)
@@ -200,9 +226,15 @@ try {
     esperado != null && cuerpo(APLICA0, 'v_nuevo pg_catalog.text := $c$') === esperado && cuerpo(VUELTA0, 'v_viejo pg_catalog.text := $c$') === CUERPO_004B && cuerpo(VUELTA0, 'v_nuevo pg_catalog.text := $c$') === esperado,
     `nuevo ${sha(cuerpo(APLICA0, 'v_nuevo pg_catalog.text := $c$')).slice(0, 12)} esperado ${sha(esperado).slice(0, 12)}`)
   const h = aplica(b.d, APLICA0)
-  oraculo('SIM006', 'A · con el hueco de la guarda canonica sin rellenar, para con «sim-006: …» y no toca nada', !h.ok && /^sim-006: .*guarda canonica/.test(errDe(h)) && b.foto() === antes, errDe(h).slice(0, 160))
+  oraculo('SIM006', 'A · tal cual (con el ⟦HUECO s-contexto v15⟧): para con «S006-HUECO: …» y no toca nada', !h.ok && /^S006-HUECO: CC_PARTIDA, CC_DESTINO y CC_CAMBIA sin medir/.test(errDe(h)) && b.foto() === antes, errDe(h).slice(0, 160))
+  {
+    const mala = { partida: { ...H[b.d].partida, 'rel:public.no_existe': '0'.repeat(32) }, destino: { ...H[b.d].destino, 'rel:public.no_existe': '0'.repeat(32) } }
+    const hm = aplica(b.d, CCv.rellena(APLICA0, mala))
+    ver('control: con una huella que no es la de la base, «S006-CC: … la huella del catálogo es OTRA en: rel:public.no_existe» y nada', !hm.ok && /^S006-CC: el contexto no es el esperado: .*OTRA en: rel:public\.no_existe/.test(errDe(hm)) && b.foto() === antes, errDe(hm).slice(0, 200))
+  }
   const a1 = aplica(b.d)
-  oraculo('SIM006', 'A · aplicada: el informe acaba en FIN | sim-006 aplicada', a1.ok && finDe(a1) === 'FIN|sim-006 aplicada', a1.ok ? a1.out.split('\n').slice(-4).join(' / ') : errDe(a1).slice(0, 200))
+  oraculo('SIM006', 'A · aplicada entera (v15, con la huella del montaje): el informe acaba en FIN | sim-006 aplicada', a1.ok && finDe(a1) === 'FIN|sim-006 aplicada', a1.ok ? a1.out.split('\n').slice(-4).join(' / ') : errDe(a1).slice(0, 200))
+  oraculo('SIM006', 'A · y la base queda EXACTAMENTE en la huella de destino (la de la copia)', CCv.cambiaEntre(huella(b.d), H[b.d].destino).length === 0, CCv.cambiaEntre(huella(b.d), H[b.d].destino).join(', '))
   const despues = b.foto()
 
   titulo('B · los pasos: 10 por segundo y alumno')
@@ -300,26 +332,28 @@ try {
     a2.ok && a2.out === a1.out && b.foto() === despues && b.uno(`select pasos_en_ventana || ' ' || pasos_ventana_desde from public.sim_alumnos where user_id = ${L(AL)}`) === cuenta, a2.ok ? 'igual' : errDe(a2).slice(0, 200))
   const x4 = pg.comoEjecutor(b.d, S4B)
   oraculo('SIM006', 'D · sim-004b ejecutada encima de sim-006: para con «sim-004b: A MEDIAS …» y no toca nada', !x4.ok && /^sim-004b: A MEDIAS/.test(errDe(x4)) && b.foto() === despues, errDe(x4).slice(0, 160))
-  const m1 = await monta('t6m')
   ver('control: aplicada en la base de a medias', aplica(m1.d).ok)
   m1.uno('alter table public.sim_alumnos drop column pasos_en_ventana')
   const fm = m1.foto()
   const am = aplica(m1.d)
-  oraculo('SIM006', 'D · a medias (el cuerpo nuevo y una sola columna): para con «sim-006: A MEDIAS …» sin tocar nada', !am.ok && /^sim-006: A MEDIAS/.test(errDe(am)) && m1.foto() === fm, errDe(am).slice(0, 160))
-  const vm = pg.comoEjecutor(m1.d, VUELTA)
-  oraculo('SIM006', 'D · y la vuelta atras sobre esa base tambien para sin tocar nada', !vm.ok && /^sim-006: A MEDIAS/.test(errDe(vm)) && m1.foto() === fm, errDe(vm).slice(0, 160))
-  const m2 = await monta('t6n')
+  oraculo('SIM006', 'D · a medias (el cuerpo nuevo y una sola columna), entera: para con «S006-CC: … OTRA en: rel:public.sim_alumnos» sin tocar nada', !am.ok && /^S006-CC: .*OTRA en: [^;]*rel:public\.sim_alumnos/.test(errDe(am)) && m1.foto() === fm, errDe(am).slice(0, 160))
+  const am0 = aplica(m1.d, CCv.sinBloques(APLICA0))
+  oraculo('SIM006', 'D · y sin bloques (como en la rama: la logica de siempre): «sim-006: A MEDIAS …» sin tocar nada', !am0.ok && /^sim-006: A MEDIAS/.test(errDe(am0)) && m1.foto() === fm, errDe(am0).slice(0, 160))
+  const vm = deshaz(m1.d)
+  oraculo('SIM006', 'D · y la vuelta atras sobre esa base tambien para sin tocar nada (V006-CC; sin bloques, «sim-006: A MEDIAS»)', !vm.ok && /^V006-CC: /.test(errDe(vm)) && m1.foto() === fm
+    && /^sim-006: A MEDIAS/.test(errDe(deshaz(m1.d, CCv.sinBloques(VUELTA0)))) && m1.foto() === fm, errDe(vm).slice(0, 160))
   m2.uno(`alter table public.sim_alumnos add column pasos_en_ventana integer not null default 0`)
   const fn = m2.foto()
   const an = aplica(m2.d)
-  oraculo('SIM006', 'D · sin aplicar pero con una columna de las suyas ya creada: para con «sim-006: A MEDIAS …» sin tocar nada', !an.ok && /^sim-006: A MEDIAS/.test(errDe(an)) && m2.foto() === fn, errDe(an).slice(0, 160))
+  oraculo('SIM006', 'D · sin aplicar pero con una columna de las suyas ya creada: para (S006-CC entera; «sim-006: A MEDIAS» sin bloques) sin tocar nada',
+    !an.ok && /^S006-CC: .*OTRA en: [^;]*rel:public\.sim_alumnos/.test(errDe(an)) && m2.foto() === fn && /^sim-006: A MEDIAS/.test(errDe(aplica(m2.d, CCv.sinBloques(APLICA0)))) && m2.foto() === fn, errDe(an).slice(0, 160))
 
   titulo('E · la vuelta atras')
-  const vh = pg.comoEjecutor(b.d, VUELTA0)
-  oraculo('SIM006', 'E · la vuelta atras con el hueco sin rellenar: para con «sim-006: …» y no toca nada', !vh.ok && /^sim-006: .*guarda canonica/.test(errDe(vh)) && b.foto() === despues, errDe(vh).slice(0, 160))
-  const v1 = pg.comoEjecutor(b.d, VUELTA)
+  const vh = deshaz(b.d, VUELTA0)
+  oraculo('SIM006', 'E · la vuelta atras tal cual (con el ⟦HUECO s-contexto v15⟧): para con «V006-HUECO: …» y no toca nada', !vh.ok && /^V006-HUECO: /.test(errDe(vh)) && b.foto() === despues, errDe(vh).slice(0, 160))
+  const v1 = deshaz(b.d)
   oraculo('SIM006', 'E · deshecha: el informe acaba en FIN | sim-006 deshecha', v1.ok && finDe(v1) === 'FIN|sim-006 deshecha', v1.ok ? v1.out.split('\n').slice(-3).join(' / ') : errDe(v1).slice(0, 200))
-  oraculo('SIM006', 'E · el catalogo queda EXACTAMENTE como antes de sim-006 (cuerpo, ACL, dueño, atributos; columnas de sim_alumnos; ACL y RLS de la tabla; las demas sim_*)', b.foto() === antes, b.foto() === antes ? 'igual' : `${antes}\n≠\n${b.foto()}`)
+  oraculo('SIM006', 'E · el catalogo queda EXACTAMENTE como antes de sim-006 (cuerpo, ACL, dueño, atributos; columnas de sim_alumnos; ACL y RLS de la tabla; las demas sim_*) y la huella v15, la de partida', b.foto() === antes && CCv.cambiaEntre(huella(b.d), H[b.d].partida).length === 0, b.foto() === antes ? CCv.cambiaEntre(huella(b.d), H[b.d].partida).join(', ') : `${antes}\n≠\n${b.foto()}`)
   const y4 = pg.comoEjecutor(b.d, S4B)
   oraculo('SIM006', 'E · sim-004b vuelve a acreditarse entera encima (su DO y su informe: FIN | sim-004b aplicada)', y4.ok && /FIN\|sim-004b aplicada$/.test(y4.out), y4.ok ? finDe(y4) : errDe(y4).slice(0, 200))
   await espera(1100)
@@ -327,7 +361,7 @@ try {
   const qv = await b.argsQuieto(AL, 'paso')
   const rv = b.rafaga([qv(601), qv(602)])
   oraculo('SIM006', 'E · el comportamiento de antes: dos pasos seguidos, el segundo 429 demasiados_avances', rv[0]?.http === 200 && rv[1]?.http === 429 && rv[1].motivo === 'demasiados_avances', tx(rv.map(x => x.http + ' ' + (x.motivo ?? ''))))
-  const v2 = pg.comoEjecutor(b.d, VUELTA)
+  const v2 = deshaz(b.d)
   oraculo('SIM006', 'E · la vuelta atras dos veces: el mismo informe y el mismo catalogo', v2.ok && v2.out === v1.out && b.foto() === antes, v2.ok ? 'igual' : errDe(v2).slice(0, 200))
   const a3 = aplica(b.d)
   b.sinTasa()

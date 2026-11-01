@@ -116,13 +116,16 @@ async function evaluaReto(doble, u) {
 // orden 1-179: velasCaidas (años): /api/candles responde 503 para esos años, como la rama sin el historico de 2025 (el texto
 // de pages/api/candles.js); velasColgadas (años): esas peticiones no se responden nunca (la red que no contesta); red: async
 // (cdp, on) al final de la preparacion (p. ej. Debugger y Network para el initiator de cada peticion)
-export async function abreSesion(app, { doble = dobleSupabase(), tope = 240000, velas = velasSemana(), latApi = 0, reto = false, api = null, velasCaidas = [], velasColgadas = [], red = null } = {}) {
+// ruta y listo (orden 1-193, P7): otra pagina (p. ej. /dashboard) u otra señal de «lista» (la pagina que NO abre el grafico)
+export async function abreSesion(app, { doble = dobleSupabase(), tope = 240000, velas = velasSemana(), latApi = 0, reto = false, api = null, velasCaidas = [], velasColgadas = [], red = null,
+  ruta = `/session/${SESION}`, listo = `!!(window.__chartMap?.current?.['EUR/USD']?.plugin && window.__chartMap.current['EUR/USD'].series)`, antesPagina = null } = {}) {
   const fuera = []
   const sesionAuth = { access_token: 'tok-a', refresh_token: 'ref-a', token_type: 'bearer', expires_in: 360000, expires_at: Math.floor(Date.now() / 1000) + 360000,
     user: { id: USUARIO, email: 'a@ejemplo.test', aud: 'authenticated', role: 'authenticated' } }
-  const b = await abre(`${app.url}/session/${SESION}`, { tope, esperaListo: Number(process.env.ESPERA ?? 180000),
-    listo: `!!(window.__chartMap?.current?.['EUR/USD']?.plugin && window.__chartMap.current['EUR/USD'].series)`,
+  const b = await abre(`${app.url}${ruta}`, { tope, esperaListo: Number(process.env.ESPERA ?? 180000),
+    listo,
     antes: async (cdp, on) => {
+      if (antesPagina) await antesPagina(cdp)
       await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
       await cdp('Network.enable')
       await cdp('Network.setCookie', { name: 'sb-supabase-auth-token', value: encodeURIComponent(JSON.stringify(sesionAuth)), domain: 'localhost', path: '/' })

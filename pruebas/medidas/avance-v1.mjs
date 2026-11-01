@@ -67,8 +67,9 @@ async function entornoLocal() {
   const CO = await importa('lib/servidor/comando.mjs'), ES = await importa('lib/servidor/estado.mjs')
 const VE = await importa('lib/servidor/velas.mjs')   // orden 1-179 (d): el grafico v1 pide sus velas al servidor
   const lee = p => readFileSync(path.join(REPO, p), 'utf8')
-  const HUECO = "v_guarda pg_catalog.text := '⟦HUECO guarda canonica⟧';"
-  const S6 = lee('sql/sim-006-tope-de-pasos.sql').replace(HUECO, "v_guarda pg_catalog.text := 'montaje de medida';")
+  // orden 1-193 (P1, r4f): sim-006 en v15; aqui, sin sus bloques de contexto (como la herramienta en la rama)
+  const { deEnsayoV15 } = await import('../montaje-v1.mjs')
+  const S6 = deEnsayoV15(lee('sql/sim-006-tope-de-pasos.sql'))
   const U = iso => Date.parse(iso) / 1000
   const M0 = U('2025-01-06T00:00:00Z')
   // paseo con semilla fija en los nueve pares (todos los minutos se mueven)

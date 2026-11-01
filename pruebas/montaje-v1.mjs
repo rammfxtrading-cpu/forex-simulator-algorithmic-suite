@@ -19,6 +19,12 @@ import path from 'node:path'
 import { REPO } from './lib.mjs'
 import { BIN, cluster } from './pg-ensayo.mjs'
 import { PRODUCCION } from './estado-s04.mjs'
+// ORDEN 1-193 (P1, r4f): sim-005 y sim-006 llevan la canonica v15 con su ⟦HUECO s-contexto v15⟧ (con el hueco, PARAN). Para
+// EJECUTARLAS en un montaje cuando la prueba no es la de la propia migracion (solo necesita sim-006 puesta): SIN sus bloques de
+// contexto y con huellas vacias que no paran, lo mismo que la herramienta de despliegue aplica en la rama (sinBloques). Las
+// pruebas de la migracion (pruebas/sim-005.mjs, sim-006.mjs) la ejecutan ENTERA con la huella del montaje
+import { sinBloques, conHuecos } from './contexto-v15.mjs'
+export const deEnsayoV15 = t => { if (!conHuecos(t)) throw new Error('deEnsayoV15: el texto no lleva los tres ⟦HUECO s-contexto v15⟧'); return sinBloques(t) }
 
 const lee = p => readFileSync(path.join(REPO, p), 'utf8')
 const S2 = lee('sql/sim-002-lectura-estable.sql'), S3 = lee('sql/sim-003-persistencia-aditiva.sql'), PREP = lee('sql/sim-004a-preparatoria.sql')

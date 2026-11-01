@@ -15,7 +15,7 @@ import { useServicio, puedeEscribir, TEXTO_BLOQUEO } from '../lib/sim/servicio'
 import { sinLapidas, esLegado, ETIQUETA_LEGADO } from '../lib/sim/legado'
 import { interpretaBorrado } from '../lib/sim/respuestas'
 import { COLUMNAS_SESION } from '../lib/sim/columnas'
-import { pantallaV1 } from '../lib/sim/v1/bandera'
+import { pantallaV1, v0CerradaParaV1, TEXTO_SESION_V1_CERRADA } from '../lib/sim/v1/bandera'
 import { creaSesionV1, rangoMercado, fechasPorDefecto } from '../lib/sim/v1/crear'
 import { llamaConFetch } from '../lib/sim/v1/pantalla'
 
@@ -155,6 +155,8 @@ export default function Dashboard() {
   async function borrarSesion(session) {
     if (!confirm('¿Eliminar sesión y todos sus datos?')) return
     const sid = session.id
+    // orden 1-193 (P7): con la pantalla v1 apagada, una sesion v1 no se borra desde aqui (cerrada a escritura)
+    if (v0CerradaParaV1(session)) { setErrorBorrado(`No se ha borrado «${session.name}»: ${TEXTO_SESION_V1_CERRADA}`); return }
     setBorrando(sid); setErrorBorrado('')
     // d3 (etapa 1): una sesion del Simulador anterior se borra por el servidor
     // (POST /api/sim/borrar → sim_borrar_legacy). En la etapa 1 el endpoint esta

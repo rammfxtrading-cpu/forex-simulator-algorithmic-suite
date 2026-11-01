@@ -4,8 +4,9 @@
 // fichero de aceptaciones y el informe.
 // BF-02 (bloque G, punto 8): todo error ajeno sale de aqui SANEADO («clase
 // codigo», lib/mercado/errores.mjs): ni URL, ni clave, ni contenido. Las
-// claves se toman del entorno o de .env.local, como los demas scripts; nunca
-// se escriben.
+// claves (orden 1-193, P6): del entorno (Actions) o de ~/.publicador.env (fichero
+// temporal, permisos 600, fuera del repo; lib/mercado/claves-publicador.mjs),
+// NUNCA de .env.local; nunca se escriben.
 import { createClient } from '@supabase/supabase-js'
 import { readFileSync, readdirSync, writeFileSync } from 'fs'
 import { createHash } from 'crypto'
@@ -16,6 +17,9 @@ import * as L from '../lib/mercado/limites.mjs'
 import { texto, errorPropio } from '../lib/mercado/errores.mjs'
 import { cargaAceptados } from '../lib/mercado/aceptados.mjs'
 import { BUCKET } from '../lib/mercado/publica-v1.mjs'
+import { leeClaves } from '../lib/mercado/claves-publicador.mjs'
+import { velasConCache } from '../lib/mercado/anuales-cache.mjs'
+import { creaCache } from '../lib/mercado/cache-anual.mjs'
 // la clave: SUPABASE_SECRET_KEY y, si no está, la vieja (lib/claveServidor.cjs, orden 2-018; este script llegó con main, orden 2-069)
 import claveServidor from '../lib/claveServidor.cjs'
 const { getClaveServidor, hayClaveServidor } = claveServidor
@@ -27,11 +31,8 @@ const ANIO_INICIAL = 2024
 const saneado = (que, e) => errorPropio(`${que}: ${e?.propio ? e.message : texto(e)}`)
 
 export function claves() {
-  if (process.env.NEXT_PUBLIC_SUPABASE_URL && hayClaveServidor(process.env)) return { url: process.env.NEXT_PUBLIC_SUPABASE_URL.trim(), key: getClaveServidor(process.env) }
-  const env = readFileSync(path.join(RAIZ, '.env.local'), 'utf8')
-    .split('\n').filter(l => l && !l.startsWith('#'))
-    .reduce((a, l) => { const eq = l.indexOf('='); if (eq > 0) a[l.slice(0, eq).trim()] = l.slice(eq + 1).trim().replace(/^["']|["']$/g, ''); return a }, {})
-  return { url: env.NEXT_PUBLIC_SUPABASE_URL, key: getClaveServidor(env) }
+  const { env } = leeClaves({ env: process.env, repo: RAIZ, hayClave: hayClaveServidor })
+  return { url: env.NEXT_PUBLIC_SUPABASE_URL.trim(), key: getClaveServidor(env) }
 }
 let cliente = null
 function sb() {
@@ -145,10 +146,39 @@ async function descarga(par) {
   return velas
 }
 
+// ORDEN 1-193 (P3): los anuales por la cache de Actions del mercado diario (MERCADO_CACHE), dentro de lo que queda del tope
+// de descarga de la ejecucion (MERCADO_TOPE_BYTES, que scripts/mercado-diario.sh pone a lo que no gastaron los pares).
+// Sin cache o sin tope: PARA (nunca se descarga sin tope). La descarga va atada a info() (fetchConTope), como el diario
+let clienteTope = null, presupuesto = null
+const lineasDe = new Map()
+function sbTope() {
+  if (clienteTope) return clienteTope
+  let c
+  try { c = claves() } catch (e) { throw saneado('claves de Supabase', e) }
+  clienteTope = createClient(c.url, c.key, { global: { fetch: L.fetchConTope(L.fetchConLimite((...a) => globalThis.fetch(...a), F.LIMITES.grandeMs)) } })
+  return clienteTope
+}
+async function desdeCache(par) {
+  const raiz = process.env.MERCADO_CACHE, tope = process.env.MERCADO_TOPE_BYTES
+  if (!raiz) throw errorPropio('--cache-diario: falta MERCADO_CACHE (la cache de Actions del mercado diario)')
+  if (!/^[0-9]+$/.test(tope ?? '')) throw errorPropio('--cache-diario: falta MERCADO_TOPE_BYTES (entero de bytes): sin tope no se descarga')
+  presupuesto ??= { queda: Number(tope) }
+  let url
+  try { url = claves().url } catch (e) { throw saneado('claves de Supabase', e) }
+  const cache = creaCache(raiz, { proyecto: new URL(url).host })
+  const anios = []
+  for (let a = ANIO_INICIAL; a <= new Date().getUTCFullYear(); a++) anios.push(a)
+  const r = await velasConCache({ par, anios, cache, presupuesto,
+    info: (p, a) => F.infoVigente(sbTope(), p, a, F.LIMITES),
+    baja: (ruta, o) => F.leerRuta(sbTope(), ruta, F.LIMITES, { crudo: true, ...o }) })
+  lineasDe.set(par, [...r.lineas, `${par}: ${r.bytes} bytes descargados; quedan ${presupuesto.queda} del tope`])
+  return r.velas
+}
+
 export function dependencias() {
   const aceptados = cargaAceptados()
   return {
-    leeCopia, descarga, almacen, cerrojo: () => cerrojoDe(sb),
+    leeCopia, descarga, desdeCache, lineasCache: par => lineasDe.get(par) ?? [], almacen, cerrojo: () => cerrojoDe(sb),
     leeTexto: async () => readFileSync(FICHERO_ACEPTACIONES, 'utf8'),
     escribeTexto: async t => writeFileSync(FICHERO_ACEPTACIONES, t),
     escribeInforme: async (ruta, t) => writeFileSync(ruta, t),

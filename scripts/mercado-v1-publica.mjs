@@ -5,7 +5,7 @@
 //     simulacro con la copia local; sin leer Storage
 //   ... --vigente                  simulacro desde el puntero publicado (solo lectura; claves)
 //   ... --descarga-autorizada      los anuales de forex-data en vez de la copia (CTO 5-oct:
-//                                  hasta el 2-nov, solo con su si)
+//                                  solo con su si; la fecha, lib/mercado/autorizacion.mjs)
 //   ... --publica [--anota]        PUBLICA en el bucket privado «mercado» (claves); --anota
 //                                  añade las publicaciones al fichero de aceptaciones (commit)
 // Codigos: 0 bien · 1 incidente · 3 sin terminar · 4 uso. La logica: lib/mercado/orden-v1.mjs.

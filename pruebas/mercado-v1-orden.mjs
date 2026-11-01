@@ -89,9 +89,16 @@ const r5 = await pub(['--base', '/copia', '--pares', 'EURUSD', '--publica'], d5)
 oraculo('ORD', 'incidente (aceptacion publicada editada): codigo 1 y el puntero intacto', r5.codigo === 1 && JSON.parse(d4.alm.o.get('v1/actual.json')).pares.EURUSD.version === 'v1.1' && r5.lineas.some(l => /INCIDENTE/.test(l)), JSON.stringify(r5.lineas))
 const d6 = deps({ copia: {} })
 oraculo('ORD', 'la copia no se puede leer: codigo 3', (await pub(['--base', '/copia', '--pares', 'EURUSD'], d6)).codigo === 3)
-const d7 = deps()
+const d7 = deps(); d7.descargaHasta = '2026-10-14'
 await pub(['--descarga-autorizada', '--pares', 'EURUSD'], d7)
-oraculo('ORD', '--descarga-autorizada: descarga (y no lee la copia)', d7.llamadas.some(x => x[0] === 'descarga') && !d7.llamadas.some(x => x[0] === 'copia'))
+oraculo('ORD', '--descarga-autorizada dentro de su fecha (hasta el mismo dia, incluido): descarga (y no lee la copia)', d7.llamadas.some(x => x[0] === 'descarga') && !d7.llamadas.some(x => x[0] === 'copia'))
+// orden 1-193 (P5): la fecha la comprueba el codigo; sin ella (⟦HUECO P5⟧, la de hoy en el repo) o vencida, nada
+for (const [que, hasta] of [['sin fecha (el ⟦HUECO P5⟧ de lib/mercado/autorizacion.mjs)', undefined], ['vencida el dia antes', '2026-10-13'], ['mal escrita', '14-oct-2026']]) {
+  const d = deps(); if (hasta !== undefined) d.descargaHasta = hasta
+  const r = await pub(['--descarga-autorizada', '--pares', 'EURUSD'], d)
+  const v = await O.ordenVerifica(['--descarga-autorizada', '--pares', 'EURUSD'], d)
+  oraculo('ORD', `--descarga-autorizada ${que}: publicar y verificar dan codigo 4 sin pedir nada y lo dicen`, r.codigo === 4 && v.codigo === 4 && d.llamadas.length === 0 && d.almacenes === 0 && r.lineas.some(l => /--descarga-autorizada/.test(l)), JSON.stringify(r.lineas))
+}
 
 titulo('4 · verificar')
 const n0 = d4.alm.registro.length

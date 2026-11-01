@@ -24,8 +24,8 @@ const CO = await importa('lib/servidor/comando.mjs'), ES = await importa('lib/se
 const VE = await importa('lib/servidor/velas.mjs').catch(() => null)
 const { minutoCerrado } = await importa('lib/mercado/calidad.mjs')
 const fuente = p => fs.readFileSync(path.join(REPO, p), 'utf8')
-const HUECO = "v_guarda pg_catalog.text := '⟦HUECO guarda canonica⟧';"
-const deEnsayo = t => { if (t.split(HUECO).length !== 2) throw new Error('el hueco no esta una vez'); return t.replace(HUECO, "v_guarda pg_catalog.text := 'montaje de ensayo (navegador ps01/ps02)';") }
+// orden 1-193 (P1, r4f): sim-006 en v15; aqui, sin sus bloques de contexto (como la herramienta en la rama)
+const { deEnsayoV15: deEnsayo } = await import('../montaje-v1.mjs')
 
 // el mercado: EUR/USD con las velas de la pagina; el resto constante en los mismos minutos (sin los cerrados)
 const eur = velasDosSemanas()

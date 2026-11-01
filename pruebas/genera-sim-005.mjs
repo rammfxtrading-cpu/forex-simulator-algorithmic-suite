@@ -1,13 +1,20 @@
 // node pruebas/genera-sim-005.mjs → reescribe sql/sim-005-progreso-monotono.sql y sql/sim-005-vuelta-atras.sql
-// (SIMGOTO3-01 y 05, orden 1-090 del CTO). El BLOQUE y ORIGEN de la canonica v4 (revisiones-suite/guardas/contexto.mjs),
-// tal cual; lo esperado de produccion, ⟦HUECO s-contexto v4⟧ hasta medirlo con sql/consultas/s-contexto-sim.sql (la
-// genera este mismo script, con la misma lista de tablas). NO editar los .sql a mano: cambiar aqui y regenerar.
+// (SIMGOTO3-01 y 05, orden 1-090 del CTO). ORDEN 1-193 (P1, r4f): la canonica v15, la viva (revisiones-suite/guardas/
+// contexto.mjs, por pruebas/contexto-v15.mjs, el mismo fichero que Eirene y el Hub): su BLOQUE y su ORIGEN, tal cual, y
+// CC_PARTIDA, CC_DESTINO y CC_CAMBIA con el ⟦HUECO s-contexto v15⟧ (los rellena la herramienta de despliegue con la medida
+// del dia: revisiones-suite/2026-10-28-despliegue-eirene/despliegue.mjs). LA LOGICA NO CAMBIA: la guarda 00, el estado 01,
+// las tres escrituras, la comprobacion 04 y el FIN son, caracter a caracter, los de la v4 (a79250b) que se aplico en la rama.
+// sql/consultas/s-contexto-sim.sql sigue saliendo de la v4 congelada (no cambia; ya no la usa nada: la medida del corte es
+// guardas/s-contexto.sql v15). NO editar los .sql a mano: cambiar aqui y regenerar.
 import { writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-// la canonica v4, la de esta migracion (copia congelada con su sha256; orden 1-166: no la viva)
-import { CC } from './guardas-v4/carga.mjs'
+// la canonica v15 (la viva, exigida v15) y sus huecos
+import * as CCv from './contexto-v15.mjs'
+const CC = CCv.CC
+// la v4 congelada, solo para la consulta s-contexto-sim (que no cambia)
+import { CC as CC4 } from './guardas-v4/carga.mjs'
 const HUECO = '⟦HUECO s-contexto v4⟧'
 
 // el cierre de tablas de la canonica v4 (FALTAN), medido en el montaje de produccion del simulador (s04 + sim-002/003/
@@ -33,14 +40,13 @@ END
 `
 export const DISPARADOR = 'CREATE TRIGGER sim_sessions_progreso_monotono BEFORE UPDATE OF last_timestamp ON public.sim_sessions FOR EACH ROW EXECUTE FUNCTION public.sim_sessions_progreso_monotono()'
 
-const lista = (nombre) => `  ${nombre} constant pg_catalog.text[] := ARRAY[\n${TABLAS.map(t => `    ARRAY['${t}', '${HUECO}']`).join(',\n')}\n  ];\n`
 const DECLARE = (prefijo) => `DECLARE
-  -- CONTEXTO COMPLETO (revisiones-suite/guardas/contexto.mjs ${CC.VERSION}): lo esperado, ${HUECO} hasta medirlo en produccion
-  -- (sql/consultas/s-contexto-sim.sql); el destino, el de produccion con solo lo que cambia esta migracion
+  -- CONTEXTO COMPLETO (revisiones-suite/guardas/contexto.mjs ${CC.VERSION}, orden 1-145; orden 1-193 P1): la HUELLA entera del
+  -- catalogo, {clave: md5}, medida con guardas/s-contexto.sql. ⟦HUECO s-contexto v15⟧: CC_PARTIDA se mide en produccion EL
+  -- MISMO DIA en que se aplica (PROCEDIMIENTO de contexto.mjs); CC_DESTINO y CC_CAMBIA (las claves que cambian), con ella.
+  -- Con el hueco (NULL), PARA siempre (${prefijo}-HUECO). Y ORIGEN, justo antes de cada escritura
   CC_PREFIJO constant pg_catalog.text := '${prefijo}';
-  CC_FUNCIONES constant pg_catalog.text[] := '{}';
-  CC_GRAFO constant pg_catalog.text := '${HUECO}';
-${lista('CC_DISP_PARTIDA')}${lista('CC_DISP_DESTINO')}  CC_DISPARADORES pg_catalog.text[];
+${CCv.HUECOS.partida}${CCv.HUECOS.destino}${CCv.HUECOS.cambia}  CC_ESPERADA pg_catalog.jsonb;
   CUERPO constant pg_catalog.text := $c$${CUERPO}$c$;
   DISPARADOR constant pg_catalog.text := '${DISPARADOR}';
   hay_f pg_catalog.int4;
@@ -71,6 +77,11 @@ const GUARDA = (prefijo) => `  -- 00 · la guarda: el contexto de resolucion, lo
   IF pg_catalog.current_setting('search_path') OPERATOR(pg_catalog.<>) 'pg_catalog, pg_temp' THEN
     RAISE EXCEPTION '${prefijo}-00: el search_path no es «pg_catalog, pg_temp»: pegala ENTERA, con su BEGIN. Nada aplicado';
   END IF;`
+// ⟦HUECO s-contexto v15⟧: sin la huella del dia, PARA antes de mirar nada (como las fases 18 y 19 de Eirene)
+const SIN_HUELLA = `  -- ⟦HUECO s-contexto v15⟧: sin la huella del dia, PARA antes de mirar nada
+  IF CC_PARTIDA IS NULL OR CC_DESTINO IS NULL OR CC_CAMBIA IS NULL THEN
+    RAISE EXCEPTION '%-HUECO: CC_PARTIDA, CC_DESTINO y CC_CAMBIA sin medir (⟦HUECO s-contexto v15⟧): se miden con guardas/s-contexto.sql EL MISMO DIA en que se aplica. Nada cambiado', CC_PREFIJO;
+  END IF;`
 
 const CABECERA = (titulo, cuerpo) => `-- ============================================================================
 -- ${titulo}
@@ -88,11 +99,13 @@ export const migracion = CABECERA('sim-005 · last_timestamp NO RETROCEDE, venga
   '  funcion   public.sim_sessions_progreso_monotono() RETURNS trigger, plpgsql, INVOKER, VOLATILE, search_path vacio,',
   '            sin EXECUTE para nadie mas que su dueño (como las de sim-004a)',
   '  disparador sim_sessions_progreso_monotono BEFORE UPDATE OF last_timestamp FOR EACH ROW',
-  'CONTEXTO COMPLETO (canonica v4, CTO 1-071/1-081): el BLOQUE de revisiones-suite/guardas/contexto.mjs, tal cual, en la',
-  'guarda (antes del «ya estaba hecho») y en la comprobacion final; ORIGEN justo antes de cada escritura. Lo esperado',
-  '(grafo y fichas de las tablas del cierre) es ⟦HUECO s-contexto v4⟧ hasta medirlo en produccion con',
-  'sql/consultas/s-contexto-sim.sql: con el hueco, PARA siempre (S005-CC) sin tocar nada. Las pruebas ponen lo del montaje',
-  '(pruebas/sim-005.mjs). Atomica, idempotente, guarda primero; errores S005-NN. Vuelta atras: sql/sim-005-vuelta-atras.sql.',
+  'CONTEXTO COMPLETO (canonica v15, CTO 1-145; orden 1-193 P1): el BLOQUE de revisiones-suite/guardas/contexto.mjs, tal cual,',
+  'en la guarda (antes del «ya estaba hecho») y en la comprobacion final; ORIGEN justo antes de cada escritura. CC_PARTIDA,',
+  'CC_DESTINO y CC_CAMBIA (la HUELLA entera del catalogo, {clave: md5}) van con el ⟦HUECO s-contexto v15⟧: con el hueco, PARA',
+  'siempre (S005-HUECO) sin tocar nada. Se miden con guardas/s-contexto.sql EL MISMO DIA en que se aplica y los rellena la',
+  'herramienta de despliegue. Las pruebas ponen la huella del montaje (pruebas/sim-005.mjs). La logica (guarda 00, estado 01,',
+  'escrituras y comprobacion 04) es la de la v4 de a79250b, la aplicada en la rama (orden 1-193, P1).',
+  'Atomica, idempotente, guarda primero; errores S005-NN. Vuelta atras: sql/sim-005-vuelta-atras.sql.',
   '⚠️ Tras aplicarla, el inventario de sim-004b y la s16 veran un disparador mas en sim_sessions: su esperado se actualiza',
   'en la misma hoja.',
 ])
@@ -103,9 +116,10 @@ DO $sim005$
 ${DECLARE('S005')}
 BEGIN
 ${GUARDA('S005')}
+${SIN_HUELLA}
 ${ESTADO('S005')}
   -- 02 · el contexto completo, ANTES del «ya estaba hecho»
-  CC_DISPARADORES := CASE estado WHEN 'destino' THEN CC_DISP_DESTINO ELSE CC_DISP_PARTIDA END;
+  CC_ESPERADA := CASE estado WHEN 'destino' THEN CC_DESTINO ELSE CC_PARTIDA END;
 ${CC.BLOQUE}
   IF estado OPERATOR(pg_catalog.=) 'destino' THEN
     RAISE NOTICE 'S005: ya aplicada; no se cambia nada';
@@ -130,7 +144,7 @@ ${CC.ORIGEN}
   IF NOT (hay_f OPERATOR(pg_catalog.=) 1 AND f_ok AND hay_t OPERATOR(pg_catalog.=) 1 AND t_ok) THEN
     RAISE EXCEPTION 'S005-04: no quedo con la definicion de destino. Nada aplicado';
   END IF;
-  CC_DISPARADORES := CC_DISP_DESTINO;
+  CC_ESPERADA := CC_DESTINO;
 ${CC.BLOQUE}
 END
 $sim005$;
@@ -140,7 +154,8 @@ commit;
 
 export const vuelta = CABECERA('sim-005 · VUELTA ATRAS: quita el disparador sim_sessions_progreso_monotono y su funcion', [
   'Solo si estan con la definicion de la sim-005 (o ya no estan: idempotente); con otra, PARA (V005-01) y no quita nada.',
-  'Mismo contexto completo que la sim-005 y con los mismos nombres (partida = sin el disparador; destino = con el). Atomica.',
+  'Mismo contexto completo v15 que la sim-005, CRUZADO (como las vueltas de Eirene y del Hub): aqui CC_PARTIDA es el estado',
+  'con el disparador y CC_DESTINO, sin el; con el ⟦HUECO s-contexto v15⟧, PARA siempre (V005-HUECO). Atomica.',
   'Errores V005-NN.',
   'Tras quitarla, last_timestamp puede volver a bajar (SIMGOTO3-01): el cliente sigue sin bajarlo (lib/sim/progreso.js).',
 ])
@@ -151,9 +166,11 @@ DO $v005$
 ${DECLARE('V005')}
 BEGIN
 ${GUARDA('V005')}
+${SIN_HUELLA}
 ${ESTADO('V005')}
-  -- 02 · el contexto completo, ANTES de quitar nada (aqui la «partida» de la vuelta es el destino de la sim-005)
-  CC_DISPARADORES := CASE estado WHEN 'destino' THEN CC_DISP_DESTINO ELSE CC_DISP_PARTIDA END;
+  -- 02 · el contexto completo, ANTES de quitar nada (en la vuelta, CC_PARTIDA es el estado con el disparador: el
+  -- destino de la sim-005; «partida» de ESTADO, sin el disparador, es CC_DESTINO)
+  CC_ESPERADA := CASE estado WHEN 'partida' THEN CC_DESTINO ELSE CC_PARTIDA END;
 ${CC.BLOQUE}
   IF estado OPERATOR(pg_catalog.=) 'partida' THEN
     RAISE NOTICE 'V005: no esta aplicada; no se cambia nada';
@@ -167,7 +184,7 @@ ${CC.ORIGEN}
      OR EXISTS (SELECT FROM pg_catalog.pg_proc p WHERE p.proname OPERATOR(pg_catalog.=) 'sim_sessions_progreso_monotono' AND p.pronamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace) THEN
     RAISE EXCEPTION 'V005-04: no quedo sin el disparador y su funcion. Nada cambiado';
   END IF;
-  CC_DISPARADORES := CC_DISP_PARTIDA;
+  CC_ESPERADA := CC_DESTINO;
 ${CC.BLOQUE}
 END
 $v005$;
@@ -176,7 +193,7 @@ commit;
 `
 
 const cab = `-- ============================================================================
--- CONSULTA s-contexto-sim (contexto completo ${CC.VERSION}) — lo que espera la sim-005 (sql/sim-005-progreso-monotono.sql),
+-- CONSULTA s-contexto-sim (contexto completo ${CC4.VERSION}) — lo que espera la sim-005 (sql/sim-005-progreso-monotono.sql),
 -- MEDIDO en produccion: el grafo de roles, la ficha entera de cada tabla de su cierre (las de pruebas/genera-sim-005.mjs),
 -- lo que falta declarar (fila «cierre»: tiene que salir vacia; si no, sus fichas en «tabla+») y una cuenta de huerfanos por FK.
 -- Generada por pruebas/genera-sim-005.mjs con revisiones-suite/guardas/contexto.mjs (sContexto): NO EDITAR A MANO.
@@ -185,7 +202,7 @@ const cab = `-- ================================================================
 --    («READ ONLY · lock_timeout 2s · statement_timeout 30s») y la ULTIMA, «FIN». Exportar a CSV y pasarlo a la ventana 1.
 -- ============================================================================
 `
-export const consulta = CC.sContexto([], TABLAS, cab)
+export const consulta = CC4.sContexto([], TABLAS, cab)
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
 writeFileSync(path.join(REPO, 'sql/sim-005-progreso-monotono.sql'), migracion)
 writeFileSync(path.join(REPO, 'sql/sim-005-vuelta-atras.sql'), vuelta)

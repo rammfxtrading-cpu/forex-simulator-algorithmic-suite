@@ -43,8 +43,8 @@ const CR = await importa('lib/servidor/crear.mjs'), TO = await importa('lib/serv
 const CO = await importa('lib/servidor/comando.mjs'), ES = await importa('lib/servidor/estado.mjs'), FA = await importa('lib/servidor/fase.mjs')
 const VE = await importa('lib/servidor/velas.mjs')   // orden 1-179 (d): el grafico v1 pide sus velas al servidor
 const ADV = (await importa('pages/api/challenge/advance.js')).default
-const HUECO = "v_guarda pg_catalog.text := '⟦HUECO guarda canonica⟧';"
-const deEnsayo = t => { if (t.split(HUECO).length !== 2) throw new Error('el hueco no esta una vez'); return t.replace(HUECO, "v_guarda pg_catalog.text := 'montaje de ensayo (v1c07)';") }
+// orden 1-193 (P1, r4f): sim-006 en v15; aqui, sin sus bloques de contexto (como la herramienta en la rama)
+const { deEnsayoV15: deEnsayo } = await import('../montaje-v1.mjs')
 const S4B = conUidDelMontaje(fuente('sql/sim-004b-contrato-v1.sql')), S6 = deEnsayo(fuente('sql/sim-006-tope-de-pasos.sql'))
 
 const u = k => `00000000-0000-4000-8000-${String(k).padStart(12, '0')}`

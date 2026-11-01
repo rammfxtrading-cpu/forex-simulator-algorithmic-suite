@@ -5,7 +5,20 @@
 #
 #   sh scripts/mercado-diario.sh paso PAR    un par (actualizar-diario.js --subir --pares PAR)
 #   sh scripts/mercado-diario.sh reintento   un reintento final de los que dieron 2
+#   sh scripts/mercado-diario.sh v1          el MERCADO V1 (orden 1-193, P3): añade los dias nuevos
 #   sh scripts/mercado-diario.sh resumen     tabla, bytes y codigo de la ejecucion
+#
+# EL MERCADO V1 (orden 1-193, P3, del CTO). Tras los nueve pares y el reintento, el publicador del mercado v1
+# (scripts/mercado-v1-publica.mjs --cache-diario --incremental --publica) lee los anuales recien puestos al dia por la
+# MISMA cache (MERCADO_CACHE) y dentro de lo que queda del MISMO tope (MERCADO_TOPE_BYTES), y publica en el bucket
+# privado «mercado» SOLO los dias nuevos (lo ya publicado se regenera y se exige identico: si no, INCIDENTE y nada). Sin
+# puntero (antes de la Fase 0) no publica nada (codigo 3): la primera publicacion es manual. Un dia que no se puede
+# publicar (hueco sin aceptar, incompleto, festivo corto…) queda RETENIDO: el publicador para en el y el rango publicado
+# de ese par termina el dia anterior; el diario lo AVISA (::warning de Actions y «⚠️ RETENIDO» en el resumen). El ultimo
+# dia de datos queda siempre a la espera de la vela siguiente (sin_vela_siguiente): eso es lo normal, no se avisa. Sin
+# --anota: si hay publicaciones con huecos aceptados, el log las deja para añadirlas por commit (orden 1-193, P4).
+# En el resumen (con MERCADO_V1=si, el del workflow): v1 con 1 (incidente) cuenta como 1; con 3 (sin terminar, sin
+# datos, incierto), como 3; sin ejecutar, como 4. Un retenido avisa y no cambia el codigo.
 #
 # Reglas:
 #   · entre par y par, PAUSA_ENTRE_PARES_S (120 s); no antes del primero;
@@ -92,6 +105,29 @@ case "$1" in
     done
     exit 0
     ;;
+  v1)
+    log="$EST/log_v1"
+    if [ -n "$TOPE" ]; then
+      if [ -f "$EST/agotado" ]; then queda=0; else queda=$((TOPE - $(consumido))); [ "$queda" -lt 0 ] && queda=0; fi
+      echo "== mercado v1: tope que queda $queda de $TOPE bytes"
+      MERCADO_TOPE_BYTES=$queda "$NODO" scripts/mercado-v1-publica.mjs --cache-diario --incremental --publica > "$log" 2>&1
+      c=$?
+    else
+      echo "== mercado v1: sin MERCADO_TOPE_BYTES no se descarga nada: no se publica" > "$log"
+      c=4
+    fi
+    cat "$log"
+    bytes=$(sed -n 's/^  [A-Z]\{6\}: \([0-9]*\) bytes descargados; quedan .*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')
+    : > "$EST/v1_retenidos"
+    sed -n 's/^\([A-Z]\{6\}\) [a-z_]*.* · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$/\1 \2 \3 \4/p' "$log" | while read -r par dia motivo detalle; do
+      [ "$motivo" = sin_vela_siguiente ] && continue
+      echo "$par $dia $motivo $detalle" >> "$EST/v1_retenidos"
+      echo "::warning title=Mercado v1 RETENIDO::$par $dia ($motivo: $detalle): el rango publicado de $par termina el dia anterior"
+    done
+    echo "v1 $c $bytes" > "$EST/v1"
+    echo "== mercado v1: codigo $c, $bytes bytes descargados"
+    exit 0
+    ;;
   resumen)
     echo ""
     echo "=== ACTUALIZACION DIARIA: RESUMEN ==="
@@ -110,6 +146,27 @@ case "$1" in
         *) echo "  $par  ✗ codigo $2 · $3 bytes · $intentos intento(s)"; hay4=1 ;;
       esac
     done
+    # orden 1-193 (P3): el mercado v1
+    if [ "${MERCADO_V1:-}" = si ]; then
+      if [ ! -f "$EST/v1" ]; then echo "  MERCADO V1  ✗ sin ejecutar (paso cortado o no corrido)"; hay4=1
+      else
+        set -- $(cat "$EST/v1")
+        lv1="$EST/log_v1"
+        case "$2" in
+          0) echo "  MERCADO V1  ✓ codigo 0 · $3 bytes descargados" ;;
+          1) echo "  MERCADO V1  ✗ codigo 1 (incidente: no se ha publicado nada) · $3 bytes"; hay1=1 ;;
+          3) echo "  MERCADO V1  ✗ codigo 3 (sin terminar: no se ha publicado nada nuevo) · $3 bytes"; hay3=1 ;;
+          *) echo "  MERCADO V1  ✗ codigo $2 · $3 bytes"; hay4=1 ;;
+        esac
+        if [ -f "$lv1" ]; then
+          sed -n 's/^publicado \([A-Z]\{6\}\) \(v1\.[0-9]*\) (\([0-9]*\) trozos nuevos).*/    \1 \2 · \3 dia(s) nuevo(s)/p' "$lv1"
+          sed -n 's/^\([A-Z]\{6\}\) publica \(v1\.[0-9]*\) hasta \([0-9-]*\).*/    \1 publicado hasta \3/p; s/^\([A-Z]\{6\}\) sin_cambios.*/    \1 sin dias nuevos/p' "$lv1"
+        fi
+        if [ -s "$EST/v1_retenidos" ]; then
+          while read -r par dia motivo detalle; do echo "    ⚠️ RETENIDO $par $dia ($motivo: $detalle): su rango publicado termina el dia anterior"; done < "$EST/v1_retenidos"
+        fi
+      fi
+    fi
     total=$(consumido)
     if [ -f "$EST/agotado" ]; then total="$total (+ desconocido)"; fi
     echo "  Total descargado (objetos anuales): $total bytes${TOPE:+ · tope $TOPE bytes}"
@@ -125,7 +182,7 @@ case "$1" in
     exit $final
     ;;
   *)
-    echo "uso: sh scripts/mercado-diario.sh paso PAR | reintento | resumen"
+    echo "uso: sh scripts/mercado-diario.sh paso PAR | reintento | v1 | resumen"
     exit 4
     ;;
 esac

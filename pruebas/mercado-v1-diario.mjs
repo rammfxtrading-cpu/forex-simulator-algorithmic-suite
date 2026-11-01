@@ -1,0 +1,161 @@
+/**
+ * EL MERCADO DIARIO PUBLICA TAMBIEN EL MERCADO V1 (orden 1-193, P3, del CTO): incremental (solo dias nuevos), con su
+ * resumen en el log; un dia que no se puede publicar queda RETENIDO con aviso y el rango publicado termina el dia anterior.
+ * Sin red: los anuales, el almacen y el cerrojo son dobles en memoria; el shell, con un node falso. Datos inventados.
+ *   A · lib/mercado/anuales-cache.mjs: con copia valida en la cache, 0 bytes; sin ella, descarga atada y dentro de lo que
+ *       queda del tope (y la guarda); si no cabe, PARA sin descargar; un fallo de info(), PARA
+ *   B · la orden (--cache-diario --incremental --publica): sin puntero, codigo 3 y nada (la primera es manual, Fase 0);
+ *       con puntero, publica SOLO los dias nuevos (1 trozo nuevo, version siguiente); un dia con un hueco sin aceptar queda
+ *       retenido y el rango termina el dia anterior; sin dias nuevos, nada
+ *   C · scripts/mercado-diario.sh v1 y resumen: el tope que queda (no el entero), el ::warning de un retenido (y ninguno del
+ *       ultimo dia esperando su vela), las lineas del resumen y los codigos (retenido 0, incidente 1, sin terminar 3, sin
+ *       ejecutar 4)
+ *   D · el workflow: el paso «Mercado v1» corre `sh scripts/mercado-diario.sh v1` despues del reintento y ANTES de guardar
+ *       la cache, con MERCADO_V1 en el entorno del job (y sin el contexto runner.* en el env del job)
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { titulo, ver, oraculo, fin, importa, REPO } from './lib.mjs'
+import { cerrojoEnMemoria } from './cerrojo-falso.mjs'
+const N = 21
+const AC = await importa('lib/mercado/anuales-cache.mjs').catch(() => null)
+if (!AC?.velasConCache) { for (let i = 0; i < N; i++) oraculo('MV1D', `caso ${i}: sin lib/mercado/anuales-cache.mjs no se puede`, false, 'no esta'); fin() }
+const O = await importa('lib/mercado/orden-v1.mjs')
+const { minutoCerrado } = await importa('lib/mercado/calidad.mjs')
+const F = await importa('lib/mercado/ficheros.mjs')
+const S = d => Date.parse(d + 'T00:00:00Z') / 1000
+const U = iso => Date.parse(iso) / 1000
+function velas(desde, hasta, { faltan = [] } = {}) {
+  const out = []
+  for (let t = S(desde); t < S(hasta); t += 60) { if (minutoCerrado(t) || faltan.some(([a, b]) => t >= U(a) && t < U(b))) continue; out.push({ time: t, open: 1.1, high: 1.1, low: 1.1, close: 1.1, volume: 1 }) }
+  return out
+}
+
+titulo('A · los anuales por la cache, dentro del tope')
+{
+  const v26 = velas('2026-03-02', '2026-03-04'), crudo = F.empaqueta(v26)
+  const info = async (par, anio) => anio === 2025 ? { estado: 'no-existe' } : { estado: 'ok', ruta: `${par}/M1/${anio}.json.gz`, firma: 'v|e|' + crudo.length, etag: 'e', size: crudo.length, metadata: { sha256: F.sha256(crudo) } }
+  const bajadas = []
+  const baja = async (ruta, o) => { bajadas.push([ruta, o]); return { ...F.decodifica(crudo, ruta), bytes: crudo.length, crudo } }
+  const guardadas = new Map()
+  const cache = { lee: (par, anio) => guardadas.has(`${par}${anio}`) ? { crudo: guardadas.get(`${par}${anio}`) } : { motivo: 'sin copia' }, guarda: (par, anio, x) => { guardadas.set(`${par}${anio}`, x.crudo); return true } }
+  const pres = { queda: crudo.length + 10 }
+  const r1 = await AC.velasConCache({ par: 'EURUSD', anios: [2025, 2026], info, baja, cache, presupuesto: pres })
+  oraculo('MV1D', 'A · sin copia: descarga ATADA a info() (tope = su tamaño, su etag, el sha256 de los metadatos), la guarda y descuenta lo bajado del tope', bajadas.length === 1 && bajadas[0][1].tope.max === crudo.length && bajadas[0][1].tope.etag === 'e' && bajadas[0][1].sha256 === F.sha256(crudo) && guardadas.size === 1 && pres.queda === 10 && r1.velas.length === v26.length && r1.bytes === crudo.length, JSON.stringify({ b: bajadas.length, q: pres.queda }))
+  const r2 = await AC.velasConCache({ par: 'EURUSD', anios: [2025, 2026], info, baja, cache, presupuesto: pres })
+  oraculo('MV1D', 'A · al dia siguiente (copia valida): 0 bytes y ninguna descarga', bajadas.length === 1 && r2.bytes === 0 && r2.velas.length === v26.length && r2.lineas.some(l => /cache valida/.test(l)))
+  let e3 = null
+  try { await AC.velasConCache({ par: 'GBPUSD', anios: [2026], info, baja, cache, presupuesto: { queda: crudo.length - 1 } }) } catch (e) { e3 = e }
+  oraculo('MV1D', 'A · sin copia y sin sitio en el tope: PARA (error propio) SIN descargar', e3?.propio && /no cabe en lo que queda del tope/.test(e3.message) && bajadas.length === 1, e3?.message)
+  let e4 = null
+  try { await AC.velasConCache({ par: 'EURUSD', anios: [2026], info: async () => ({ estado: 'error', motivo: 'HTTP 503' }), baja, cache, presupuesto: { queda: 1e9 } }) } catch (e) { e4 = e }
+  oraculo('MV1D', 'A · info() falla: PARA (error propio)', e4?.propio && /info\(\) no se pudo leer/.test(e4.message), e4?.message)
+}
+
+titulo('B · la orden del diario: incremental, solo dias nuevos, retenido con el rango hasta el dia anterior')
+function almacen() {
+  const o = new Map(), registro = []
+  return { o, registro,
+    async lee(r) { registro.push(['lee', r]); const b = o.get(r); return b == null ? null : Buffer.from(b) },
+    async sube(r, b, { upsert = false } = {}) { registro.push(['sube', r]); if (!upsert && o.has(r)) return 'existe'; o.set(r, Buffer.from(b)); return 'ok' },
+    async borra(r) { registro.push(['borra', r]); o.delete(r) },
+    async lista(p) { return [...o].filter(([k]) => k.startsWith(p)).map(([ruta, b]) => ({ ruta, bytes: b.length })) } }
+}
+const alm = almacen()
+const deps = datos => ({ alm, llamadas: [], leeCopia: async (b, par) => datos[par], desdeCache: async par => datos[par], lineasCache: par => [`${par}: 0 bytes descargados; quedan 45000000 del tope`],
+  descarga: async () => { throw new Error('no') }, almacen: () => alm, cerrojo: () => (alm.cer ??= cerrojoEnMemoria()), leeTexto: async () => '', escribeTexto: async () => { throw new Error('el diario no anota') },
+  escribeInforme: async () => {}, diasAceptadosDe: () => new Map(), ahora: () => '2026-10-14T03:30:00Z' })
+const DIARIO = ['--cache-diario', '--incremental', '--publica', '--pares', 'EURUSD']
+const puntero = () => JSON.parse(alm.o.get('v1/actual.json') ?? 'null')?.pares?.EURUSD
+{
+  const r0 = await O.ordenPublica(DIARIO, deps({ EURUSD: velas('2026-03-02', '2026-03-05') }))
+  oraculo('MV1D', 'B · sin puntero (antes de la Fase 0): codigo 3, lo dice y NADA subido ni cerrojo', r0.codigo === 3 && r0.lineas.some(l => /no hay puntero publicado .*primera publicacion es manual \(Fase 0\)/.test(l)) && !alm.registro.some(x => x[0] !== 'lee') && !alm.cer, JSON.stringify(r0.lineas))
+  // la Fase 0: la primera publicacion, a mano (con --base)
+  const p0 = await O.ordenPublica(['--base', '/copia', '--publica', '--pares', 'EURUSD'], deps({ EURUSD: velas('2026-03-02', '2026-03-05') }))
+  ver('control: la primera publicacion (Fase 0, a mano): EURUSD v1.1, frontera el 3-mar (el 4 espera su vela siguiente)', p0.codigo === 0 && puntero()?.version === 'v1.1' && p0.lineas.some(l => /EURUSD publica v1\.1 hasta 2026-03-03/.test(l)), JSON.stringify(p0.lineas))
+  const subidasAntes = alm.registro.filter(x => x[0] === 'sube').length
+  // el dia siguiente: llega el 5 (y el 4 ya tiene su vela siguiente): un dia nuevo, el 4
+  const r1 = await O.ordenPublica(DIARIO, deps({ EURUSD: velas('2026-03-02', '2026-03-06') }))
+  const subidos = alm.registro.filter(x => x[0] === 'sube').slice(subidasAntes).map(x => x[1])
+  oraculo('MV1D', 'B · con puntero: publica SOLO el dia nuevo (1 trozo, el del 4-mar) y la version siguiente (v1.2, frontera el 4)',
+    r1.codigo === 0 && puntero()?.version === 'v1.2' && r1.lineas.some(l => /^publicado EURUSD v1\.2 \(1 trozos nuevos\)/.test(l)) && subidos.filter(x => /\.bin\.br$/.test(x)).length === 1 && subidos.some(x => /v1\/EURUSD\/2026\/03\/04\./.test(x)), JSON.stringify({ l: r1.lineas, subidos }))
+  oraculo('MV1D', 'B · el log lleva lo de la cache (bytes y tope) y el ultimo dia esperando su vela siguiente (normal)', r1.lineas.some(l => /EURUSD: 0 bytes descargados; quedan/.test(l)) && r1.lineas.some(l => /retenido 2026-03-05 sin_vela_siguiente/.test(l)))
+  // el 6 (viernes) con un hueco de 20 minutos SIN aceptar: queda retenido; el 5 se publica; el rango termina el 5
+  const r2 = await O.ordenPublica(DIARIO, deps({ EURUSD: velas('2026-03-02', '2026-03-09', { faltan: [['2026-03-06T10:01Z', '2026-03-06T10:21Z']] }) }))
+  oraculo('MV1D', 'B · un dia con un hueco sin aceptar (el 6): RETENIDO hueco_pendiente; se publica hasta el dia anterior (frontera el 5, v1.3)',
+    r2.codigo === 0 && puntero()?.version === 'v1.3' && r2.lineas.some(l => /EURUSD publica v1\.3 hasta 2026-03-05 \(1 nuevos\) · retenido 2026-03-06 hueco_pendiente/.test(l)), JSON.stringify(r2.lineas))
+  const r3 = await O.ordenPublica(DIARIO, deps({ EURUSD: velas('2026-03-02', '2026-03-09', { faltan: [['2026-03-06T10:01Z', '2026-03-06T10:21Z']] }) }))
+  oraculo('MV1D', 'B · al dia siguiente, sin aceptar aun: nada nuevo (sin_cambios), sigue retenido y el puntero no cambia', r3.codigo === 0 && puntero()?.version === 'v1.3' && r3.lineas.some(l => /EURUSD sin_cambios · retenido 2026-03-06 hueco_pendiente/.test(l)), JSON.stringify(r3.lineas))
+  const r4 = await O.ordenPublica(['--cache-diario', '--incremental', '--pares', 'EURUSD'], deps({}))
+  oraculo('MV1D', 'B · --incremental sin --publica: uso (codigo 4)', r4.codigo === 4)
+}
+
+titulo('C · scripts/mercado-diario.sh v1 y resumen (node falso)')
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mv1d-'))
+// el node falso: lo que pide el diario, y una salida del publicador segun FALSO_V1 (0 retenido, 1 incidente, 3 sin terminar)
+fs.writeFileSync(path.join(dir, 'node'), `#!/bin/sh
+echo "$*" >> "$FALSO_DIR/llamadas"
+case "$*" in
+  *mercado-v1-publica.mjs*)
+    echo "tope=$MERCADO_TOPE_BYTES" >> "$FALSO_DIR/llamadas"
+    echo "=== MERCADO V1 · PUBLICACION · 9 par(es) ==="
+    echo "  EURUSD 2026: cache valida (misma huella que EURUSD/M1/2026.json.gz), 0 bytes"
+    echo "  EURUSD: 0 bytes descargados; quedan 900 del tope"
+    echo "  GBPUSD: 1200 bytes descargados; quedan 900 del tope"
+    echo "EURUSD publica v1.7 hasta 2026-10-29 (1 nuevos) · retenido 2026-10-30 sin_vela_siguiente (su ultimo hueco aun no es definitivo)"
+    echo "GBPUSD sin_cambios · retenido 2026-10-28 hueco_pendiente (2026-10-28T13:00Z: 22 min sin aceptar)"
+    echo "publicado EURUSD v1.7 (1 trozos nuevos) abcd"
+    exit "$FALSO_V1" ;;
+  *) echo "Transferencia (objetos anuales leidos del bucket): 1 descarga(s), 100 bytes"; exit 0 ;;
+esac
+`, { mode: 0o755 })
+fs.writeFileSync(path.join(dir, 'espera'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+const corre = (args, { v1 = 0, est, extra = {} } = {}) => spawnSync('sh', [path.join(REPO, 'scripts/mercado-diario.sh'), ...args], { encoding: 'utf8',
+  env: { PATH: process.env.PATH, FALSO_DIR: dir, FALSO_V1: String(v1), MERCADO_NODE: path.join(dir, 'node'), MERCADO_ESPERA: path.join(dir, 'espera'), MERCADO_ESTADO: est, MERCADO_TOPE_BYTES: '1000', PAUSA_ENTRE_PARES_S: '0', MERCADO_PARES: 'EURUSD', ...extra } })
+{
+  const est = path.join(dir, 'e0')
+  corre(['paso', 'EURUSD'], { est })
+  const v = corre(['v1'], { est, v1: 0 })
+  const ll = fs.readFileSync(path.join(dir, 'llamadas'), 'utf8')
+  oraculo('MV1D', 'C · el paso v1 llama al publicador con --cache-diario --incremental --publica (sin --anota) y el tope que QUEDA (1000 − 100 = 900)', v.status === 0 && /mercado-v1-publica\.mjs --cache-diario --incremental --publica$/m.test(ll) && !/--anota/.test(ll) && /^tope=900$/m.test(ll), ll)
+  const avisos = v.stdout.split('\n').filter(l => l.startsWith('::warning'))
+  oraculo('MV1D', 'C · AVISO de Actions del retenido (GBPUSD 2026-10-28 hueco_pendiente, «termina el dia anterior») y NINGUNO del ultimo dia esperando su vela', avisos.length === 1 && /^::warning title=Mercado v1 RETENIDO::GBPUSD 2026-10-28 \(hueco_pendiente: .*\): el rango publicado de GBPUSD termina el dia anterior$/.test(avisos[0]), JSON.stringify(avisos))
+  oraculo('MV1D', 'C · el paso v1 enseña la salida del publicador y su linea (codigo 0, 1200 bytes)', /publicado EURUSD v1\.7/.test(v.stdout) && /== mercado v1: codigo 0, 1200 bytes descargados/.test(v.stdout), v.stdout.slice(-300))
+  const r = corre(['resumen'], { est, extra: { MERCADO_V1: 'si' } })
+  oraculo('MV1D', 'C · resumen: «MERCADO V1 ✓», el dia nuevo, hasta donde, el «⚠️ RETENIDO» y el codigo 0 (un retenido avisa, no cambia el codigo)',
+    r.status === 0 && /MERCADO V1  ✓ codigo 0 · 1200 bytes descargados/.test(r.stdout) && /EURUSD v1\.7 · 1 dia\(s\) nuevo\(s\)/.test(r.stdout) && /EURUSD publicado hasta 2026-10-29/.test(r.stdout) && /GBPUSD sin dias nuevos/.test(r.stdout)
+    && /⚠️ RETENIDO GBPUSD 2026-10-28 \(hueco_pendiente: .*\): su rango publicado termina el dia anterior/.test(r.stdout) && /=== codigo 0 ===/.test(r.stdout), r.stdout)
+}
+for (const [v1, cod, que] of [[1, 1, 'incidente'], [3, 3, 'sin terminar']]) {
+  const est = path.join(dir, `e${v1}`)
+  corre(['paso', 'EURUSD'], { est }); corre(['v1'], { est, v1 })
+  const r = corre(['resumen'], { est, extra: { MERCADO_V1: 'si' } })
+  oraculo('MV1D', `C · publicador con codigo ${v1} (${que}): el resumen lo dice y sale con ${cod}`, r.status === cod && new RegExp(`MERCADO V1  ✗ codigo ${v1}`).test(r.stdout), r.stdout.slice(-400))
+}
+{
+  const est = path.join(dir, 'e4')
+  corre(['paso', 'EURUSD'], { est })
+  const r = corre(['resumen'], { est, extra: { MERCADO_V1: 'si' } })
+  oraculo('MV1D', 'C · el paso v1 no corrio (cortado): «MERCADO V1 ✗ sin ejecutar» y codigo 4', r.status === 4 && /MERCADO V1  ✗ sin ejecutar/.test(r.stdout), r.stdout.slice(-300))
+  const r2 = corre(['resumen'], { est })
+  ver('control: sin MERCADO_V1 (fuera del workflow) el resumen es el de antes (codigo 0, sin la linea del v1)', r2.status === 0 && !/MERCADO V1/.test(r2.stdout), r2.stdout.slice(-200))
+}
+
+titulo('D · el workflow')
+{
+  const y = fs.readFileSync(path.join(REPO, '.github/workflows/mercado-diario.yml'), 'utf8')
+  const pasos = [...y.matchAll(/^      - name: (.*)$/gm)].map(m => m[1])
+  const iV1 = pasos.indexOf('Mercado v1 (los dias nuevos)'), iRe = pasos.indexOf('Reintento final (503, red o plazo)'), iGu = pasos.indexOf('Guardar la cache de los ficheros anuales'), iRes = pasos.indexOf('Resumen')
+  oraculo('MV1D', 'D · el paso «Mercado v1» esta despues del reintento y ANTES de guardar la cache y del resumen', iV1 > iRe && iRe >= 0 && iV1 < iGu && iGu < iRes, JSON.stringify(pasos))
+  const bloque = y.slice(y.indexOf('      - name: Mercado v1 (los dias nuevos)'), y.indexOf('      - name: Guardar la cache'))
+  oraculo('MV1D', 'D · corre «sh scripts/mercado-diario.sh v1», con el tope comprobado y sin cancelar, y su plazo', /run: sh scripts\/mercado-diario\.sh v1\n/.test(bloque) && /if: \$\{\{ !cancelled\(\) && steps\.tope\.outcome == 'success' \}\}/.test(bloque) && /timeout-minutes: 60/.test(bloque), bloque)
+  const envJob = y.slice(y.indexOf('    env:'), y.indexOf('    steps:'))
+  oraculo('MV1D', "D · MERCADO_V1: 'si' en el env del job, y ese env sin el contexto runner.* (GitHub lo rechaza)", /MERCADO_V1: 'si'/.test(envJob) && !/runner\./.test(envJob), envJob)
+  const al = spawnSync('actionlint', ['-no-color', path.join(REPO, '.github/workflows/mercado-diario.yml')], { encoding: 'utf8' })
+  if (al.error) ver('actionlint no esta (lo valida la tanda si lo esta)', true)
+  else oraculo('MV1D', 'D · actionlint acepta el workflow', al.status === 0, (al.stdout + al.stderr).slice(0, 300))
+}
+fs.rmSync(dir, { recursive: true, force: true })
+fin()
