@@ -7,11 +7,12 @@
  *   B · la orden (--cache-diario --incremental --publica): sin puntero, codigo 3 y nada (la primera es manual, Fase 0);
  *       con puntero, publica SOLO los dias nuevos (1 trozo nuevo, version siguiente); un dia con un hueco sin aceptar queda
  *       retenido y el rango termina el dia anterior; sin dias nuevos, nada
- *   C · scripts/mercado-diario.sh v1 y resumen: el tope que queda (no el entero), el ::warning de un retenido (y ninguno del
- *       ultimo dia esperando su vela), las lineas del resumen y los codigos (retenido 0, incidente 1, sin terminar 3, sin
- *       ejecutar 4)
- *   D · el workflow: el paso «Mercado v1» corre `sh scripts/mercado-diario.sh v1` despues del reintento y ANTES de guardar
- *       la cache, con MERCADO_V1 en el entorno del job (y sin el contexto runner.* en el env del job)
+ *   C · scripts/mercado-diario.sh v1 y resumen-v1: el tope que queda (no el entero; en el job v1, 0: no descarga), el
+ *       ::warning de un retenido (y ninguno del ultimo dia esperando su vela), las lineas del resumen y los codigos (retenido
+ *       0, incidente 1, sin terminar 3, sin ejecutar 4); el resumen de los nueve pares ya no mira el v1
+ *   D · ORDEN 1-194 (H5): el workflow. El v1 en su PROPIO job «mercado-v1» (needs: diario, !cancelled(), 30 min), que
+ *       restaura la cache de esta ejecucion, corre `v1` y `resumen-v1`, con tope 0 por defecto y sin guardar cache; el job
+ *       de forex-data ya no tiene el paso v1 y su plazo sigue en 330. Peor caso: 330 + 30 = 360 min. actionlint
  */
 import fs from 'node:fs'
 import os from 'node:os'
@@ -19,7 +20,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { titulo, ver, oraculo, fin, importa, REPO } from './lib.mjs'
 import { cerrojoEnMemoria } from './cerrojo-falso.mjs'
-const N = 21
+const N = 24
 const AC = await importa('lib/mercado/anuales-cache.mjs').catch(() => null)
 if (!AC?.velasConCache) { for (let i = 0; i < N; i++) oraculo('MV1D', `caso ${i}: sin lib/mercado/anuales-cache.mjs no se puede`, false, 'no esta'); fin() }
 const O = await importa('lib/mercado/orden-v1.mjs')
@@ -123,36 +124,41 @@ const corre = (args, { v1 = 0, est, extra = {} } = {}) => spawnSync('sh', [path.
   const avisos = v.stdout.split('\n').filter(l => l.startsWith('::warning'))
   oraculo('MV1D', 'C · AVISO de Actions del retenido (GBPUSD 2026-10-28 hueco_pendiente, «termina el dia anterior») y NINGUNO del ultimo dia esperando su vela', avisos.length === 1 && /^::warning title=Mercado v1 RETENIDO::GBPUSD 2026-10-28 \(hueco_pendiente: .*\): el rango publicado de GBPUSD termina el dia anterior$/.test(avisos[0]), JSON.stringify(avisos))
   oraculo('MV1D', 'C · el paso v1 enseña la salida del publicador y su linea (codigo 0, 1200 bytes)', /publicado EURUSD v1\.7/.test(v.stdout) && /== mercado v1: codigo 0, 1200 bytes descargados/.test(v.stdout), v.stdout.slice(-300))
-  const r = corre(['resumen'], { est, extra: { MERCADO_V1: 'si' } })
-  oraculo('MV1D', 'C · resumen: «MERCADO V1 ✓», el dia nuevo, hasta donde, el «⚠️ RETENIDO» y el codigo 0 (un retenido avisa, no cambia el codigo)',
+  const r = corre(['resumen-v1'], { est })
+  oraculo('MV1D', 'C · resumen-v1: «MERCADO V1 ✓», el dia nuevo, hasta donde, el «⚠️ RETENIDO» y el codigo 0 (un retenido avisa, no cambia el codigo)',
     r.status === 0 && /MERCADO V1  ✓ codigo 0 · 1200 bytes descargados/.test(r.stdout) && /EURUSD v1\.7 · 1 dia\(s\) nuevo\(s\)/.test(r.stdout) && /EURUSD publicado hasta 2026-10-29/.test(r.stdout) && /GBPUSD sin dias nuevos/.test(r.stdout)
     && /⚠️ RETENIDO GBPUSD 2026-10-28 \(hueco_pendiente: .*\): su rango publicado termina el dia anterior/.test(r.stdout) && /=== codigo 0 ===/.test(r.stdout), r.stdout)
 }
 for (const [v1, cod, que] of [[1, 1, 'incidente'], [3, 3, 'sin terminar']]) {
   const est = path.join(dir, `e${v1}`)
   corre(['paso', 'EURUSD'], { est }); corre(['v1'], { est, v1 })
-  const r = corre(['resumen'], { est, extra: { MERCADO_V1: 'si' } })
+  const r = corre(['resumen-v1'], { est })
   oraculo('MV1D', `C · publicador con codigo ${v1} (${que}): el resumen lo dice y sale con ${cod}`, r.status === cod && new RegExp(`MERCADO V1  ✗ codigo ${v1}`).test(r.stdout), r.stdout.slice(-400))
 }
 {
   const est = path.join(dir, 'e4')
   corre(['paso', 'EURUSD'], { est })
-  const r = corre(['resumen'], { est, extra: { MERCADO_V1: 'si' } })
+  const r = corre(['resumen-v1'], { est })
   oraculo('MV1D', 'C · el paso v1 no corrio (cortado): «MERCADO V1 ✗ sin ejecutar» y codigo 4', r.status === 4 && /MERCADO V1  ✗ sin ejecutar/.test(r.stdout), r.stdout.slice(-300))
   const r2 = corre(['resumen'], { est })
-  ver('control: sin MERCADO_V1 (fuera del workflow) el resumen es el de antes (codigo 0, sin la linea del v1)', r2.status === 0 && !/MERCADO V1/.test(r2.stdout), r2.stdout.slice(-200))
+  oraculo('MV1D', 'C · el resumen de los nueve pares no mira el v1 (codigo 0, sin la linea del v1)', r2.status === 0 && !/MERCADO V1/.test(r2.stdout), r2.stdout.slice(-200))
+  const e5 = path.join(dir, 'e5')
+  corre(['v1'], { est: e5, extra: { MERCADO_TOPE_BYTES: '0' } })
+  oraculo('MV1D', 'C · en el job v1 (tope 0): el publicador recibe tope 0 (no descarga nada)', /tope=0$/m.test(fs.readFileSync(path.join(dir, 'llamadas'), 'utf8').trim().split('\n').at(-1)))
 }
 
-titulo('D · el workflow')
+titulo('D · el workflow (orden 1-194, H5: el v1 en su propio job)')
 {
   const y = fs.readFileSync(path.join(REPO, '.github/workflows/mercado-diario.yml'), 'utf8')
-  const pasos = [...y.matchAll(/^      - name: (.*)$/gm)].map(m => m[1])
-  const iV1 = pasos.indexOf('Mercado v1 (los dias nuevos)'), iRe = pasos.indexOf('Reintento final (503, red o plazo)'), iGu = pasos.indexOf('Guardar la cache de los ficheros anuales'), iRes = pasos.indexOf('Resumen')
-  oraculo('MV1D', 'D · el paso «Mercado v1» esta despues del reintento y ANTES de guardar la cache y del resumen', iV1 > iRe && iRe >= 0 && iV1 < iGu && iGu < iRes, JSON.stringify(pasos))
-  const bloque = y.slice(y.indexOf('      - name: Mercado v1 (los dias nuevos)'), y.indexOf('      - name: Guardar la cache'))
-  oraculo('MV1D', 'D · corre «sh scripts/mercado-diario.sh v1», con el tope comprobado y sin cancelar, y su plazo', /run: sh scripts\/mercado-diario\.sh v1\n/.test(bloque) && /if: \$\{\{ !cancelled\(\) && steps\.tope\.outcome == 'success' \}\}/.test(bloque) && /timeout-minutes: 60/.test(bloque), bloque)
-  const envJob = y.slice(y.indexOf('    env:'), y.indexOf('    steps:'))
-  oraculo('MV1D', "D · MERCADO_V1: 'si' en el env del job, y ese env sin el contexto runner.* (GitHub lo rechaza)", /MERCADO_V1: 'si'/.test(envJob) && !/runner\./.test(envJob), envJob)
+  const iJob = y.indexOf('\n  mercado-v1:\n'), diario = y.slice(y.indexOf('\n  diario:\n'), iJob), v1 = y.slice(iJob)
+  const pasos = s => [...s.matchAll(/^      - name: (.*)$/gm)].map(m => m[1])
+  oraculo('MV1D', 'D · el job de forex-data ya NO tiene el paso v1 (ni MERCADO_V1) y conserva su plazo de 330 min', iJob > 0 && !/mercado-diario\.sh v1/.test(diario) && !/MERCADO_V1:/.test(diario) && /\n    timeout-minutes: 330\n/.test(diario), JSON.stringify(pasos(diario)))
+  oraculo('MV1D', 'D · el job «mercado-v1»: needs diario, si no se cancelo, su plazo de 30 min', /\n    needs: diario\n/.test(v1) && /\n    if: \$\{\{ !cancelled\(\) \}\}\n/.test(v1) && /\n    timeout-minutes: 30\n/.test(v1), v1.slice(0, 300))
+  const p = pasos(v1)
+  oraculo('MV1D', 'D · restaura la cache de ESTA ejecucion, corre v1 y despues resumen-v1, y NO guarda cache', p.indexOf('Restaurar la cache de los ficheros anuales') >= 0 && p.indexOf('Restaurar la cache de los ficheros anuales') < p.indexOf('Mercado v1 (los dias nuevos)') && p.indexOf('Mercado v1 (los dias nuevos)') < p.indexOf('Resumen del mercado v1')
+    && /key: mercado-anual-\$\{\{ steps\.espacio\.outputs\.proyecto \}\}-forex-data-\$\{\{ github\.run_id \}\}/.test(v1) && /run: sh scripts\/mercado-diario\.sh v1\n/.test(v1) && /run: sh scripts\/mercado-diario\.sh resumen-v1/.test(v1) && !/cache\/save/.test(v1), JSON.stringify(p))
+  const envV1 = v1.slice(v1.indexOf('    env:'), v1.indexOf('    steps:'))
+  oraculo('MV1D', "D · tope del job v1: vars.MERCADO_V1_TOPE_BYTES o '0' (sin descargas); su env sin runner.*", /MERCADO_TOPE_BYTES: \$\{\{ vars\.MERCADO_V1_TOPE_BYTES \|\| '0' \}\}/.test(envV1) && !/runner\./.test(envV1), envV1)
   const al = spawnSync('actionlint', ['-no-color', path.join(REPO, '.github/workflows/mercado-diario.yml')], { encoding: 'utf8' })
   if (al.error) ver('actionlint no esta (lo valida la tanda si lo esta)', true)
   else oraculo('MV1D', 'D · actionlint acepta el workflow', al.status === 0, (al.stdout + al.stderr).slice(0, 300))

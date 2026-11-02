@@ -17,11 +17,15 @@ name: Mercado diario (programado)
 # Ninguna clave ni URL en el log. Desde aqui no se libera ningun cerrojo.
 # CTO 11-oct: tambien se puede lanzar a mano (workflow_dispatch, sin entradas).
 # Hace exactamente lo mismo que el programado: nada mira como se lanzo.
-# ORDEN 1-193 (P3): tras los nueve pares, el MERCADO V1 (sh scripts/mercado-
-# diario.sh v1): añade los dias nuevos al bucket privado «mercado» con la misma
-# cache y dentro del mismo tope; un dia que no se puede publicar queda RETENIDO
-# (aviso; el rango de ese par termina el dia anterior). Sin puntero publicado
-# (antes de la Fase 0), no publica nada. Va ANTES de guardar la cache.
+# ORDEN 1-193 (P3) y 1-194 (H5): el MERCADO V1 va en su PROPIO job
+# («mercado-v1»), DESPUES del de forex-data (needs) y con su plazo (30 min):
+# no alarga el de los nueve pares. Restaura la cache que acaba de guardar ese
+# job y añade los dias nuevos al bucket privado «mercado» (sh scripts/mercado-
+# diario.sh v1); un dia que no se puede publicar queda RETENIDO (aviso; el
+# rango de ese par termina el dia anterior). Sin puntero publicado (antes de la
+# Fase 0) no publica nada. NO descarga anuales (tope 0; la variable del repo
+# MERCADO_V1_TOPE_BYTES, opcional, solo lo cambia): el primer llenado no se
+# hace en Actions. Peor caso del workflow: 330 + 30 = 360 min.
 on:
   schedule:
     - cron: '17 3 * * *'
@@ -42,8 +46,6 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       MERCADO_CACHE: ${{ github.workspace }}/.cache-mercado
       MERCADO_TOPE_BYTES: ${{ vars.MERCADO_TOPE_BYTES || '45000000' }}
-      # orden 1-193 (P3): el resumen cuenta el paso del mercado v1
-      MERCADO_V1: 'si'
     steps:
       # El contexto runner no existe en el env del job (GitHub rechazo el fichero
       # el 10-oct): la carpeta de estado se fija aqui, desde $RUNNER_TEMP.
@@ -132,11 +134,6 @@ jobs:
         if: ${{ !cancelled() && steps.tope.outcome == 'success' }}
         run: sh scripts/mercado-diario.sh reintento
 
-      - name: Mercado v1 (los dias nuevos)
-        if: ${{ !cancelled() && steps.tope.outcome == 'success' }}
-        timeout-minutes: 60
-        run: sh scripts/mercado-diario.sh v1
-
       - name: Guardar la cache de los ficheros anuales
         if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
@@ -147,3 +144,49 @@ jobs:
       - name: Resumen
         if: ${{ !cancelled() }}
         run: sh scripts/mercado-diario.sh resumen
+
+  # ORDEN 1-194 (H5): el mercado v1, aparte. Solo incremental; sin descargas.
+  mercado-v1:
+    needs: diario
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      MERCADO_CACHE: ${{ github.workspace }}/.cache-mercado
+      MERCADO_TOPE_BYTES: ${{ vars.MERCADO_V1_TOPE_BYTES || '0' }}
+    steps:
+      - name: Carpeta de estado
+        run: echo "MERCADO_ESTADO=$RUNNER_TEMP/mercado-v1" >> "$GITHUB_ENV"
+
+      - name: Descargar el repo
+        uses: actions/checkout@v4
+
+      - name: Configurar Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Espacio de la cache (proyecto y bucket)
+        id: espacio
+        run: echo "proyecto=$(printf '%s' "$NEXT_PUBLIC_SUPABASE_URL" | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      # la que acaba de guardar el job de forex-data (misma ejecucion); si no la guardo, la ultima
+      - name: Restaurar la cache de los ficheros anuales
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache-mercado
+          key: mercado-anual-${{ steps.espacio.outputs.proyecto }}-forex-data-${{ github.run_id }}
+          restore-keys: mercado-anual-${{ steps.espacio.outputs.proyecto }}-forex-data-
+
+      - name: Mercado v1 (los dias nuevos)
+        run: sh scripts/mercado-diario.sh v1
+
+      - name: Resumen del mercado v1
+        if: ${{ !cancelled() }}
+        run: sh scripts/mercado-diario.sh resumen-v1
