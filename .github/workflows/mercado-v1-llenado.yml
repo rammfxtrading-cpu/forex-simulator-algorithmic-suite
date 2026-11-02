@@ -1,0 +1,80 @@
+name: Mercado v1 · primer llenado de la cache (a mano)
+
+# ORDEN 1-195 (H5, opcion a) y 1-196 del CTO: el PRIMER LLENADO de la cache que
+# lee el job «mercado-v1» del diario (mercado-diario.yml), UNA vez, a mano.
+#   · workflow APARTE (1-196): mercado-diario.yml se queda como exige MD02
+#     (workflow_dispatch sin entradas; nada mira como se lanzo). Este solo se
+#     lanza a mano, sin entradas, y hace siempre lo mismo.
+#   · CUANDO (1-196): en MAIN, en la Fase 1 del corte: despues de subir r4h a
+#     main y ANTES de encender la bandera v1, con el mercado ya publicado en la
+#     Fase 0 (sin puntero publicado, el paso no descarga ni publica: codigo 3).
+#     Las caches de Actions solo se ven desde su rama y desde la por defecto:
+#     lanzado en otra rama, el diario de main no la veria.
+#   · tope PROPIO: 800.000.000 bytes (los anuales 2024 y 2025 de los nueve
+#     pares, medidos: 706.113.642; mas los 2026 en .gz, 39.302.655 el 13-oct);
+#     plazo propio: 60 min. El diario sigue con tope 0 en su job v1.
+#   · restaura la ultima cache de la familia del diario, corre el MISMO paso v1
+#     (sh scripts/mercado-diario.sh v1: --cache-diario --incremental --publica,
+#     solo dias nuevos) y GUARDA la cache con la MISMA clave que lee el job
+#     mercado-v1 (mercado-anual-<proyecto>-forex-data-<ejecucion>): el diario
+#     siguiente la restaura (la mas reciente de la familia) y la vuelve a guardar.
+#   · mismo grupo de concurrencia que el diario y el manual de velas: nunca a la vez.
+# Ninguna clave ni URL en el log. Desde aqui no se libera ningun cerrojo.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: actualizar-velas
+  cancel-in-progress: false
+
+jobs:
+  llenado:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      MERCADO_CACHE: ${{ github.workspace }}/.cache-mercado
+      MERCADO_TOPE_BYTES: '800000000'
+    steps:
+      - name: Carpeta de estado
+        run: echo "MERCADO_ESTADO=$RUNNER_TEMP/mercado-v1-llenado" >> "$GITHUB_ENV"
+
+      - name: Descargar el repo
+        uses: actions/checkout@v4
+
+      - name: Configurar Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Espacio de la cache (proyecto y bucket)
+        id: espacio
+        run: echo "proyecto=$(printf '%s' "$NEXT_PUBLIC_SUPABASE_URL" | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      # la ultima que guardo el diario (este workflow no corre el de forex-data)
+      - name: Restaurar la cache de los ficheros anuales
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache-mercado
+          key: mercado-anual-${{ steps.espacio.outputs.proyecto }}-forex-data-${{ github.run_id }}
+          restore-keys: mercado-anual-${{ steps.espacio.outputs.proyecto }}-forex-data-
+
+      - name: Mercado v1 (llenado de la cache y los dias nuevos)
+        run: sh scripts/mercado-diario.sh v1
+
+      # la MISMA clave (familia) que lee el job mercado-v1 del diario
+      - name: Guardar la cache de los ficheros anuales
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: .cache-mercado
+          key: mercado-anual-${{ steps.espacio.outputs.proyecto }}-forex-data-${{ github.run_id }}
+
+      - name: Resumen del mercado v1 (llenado)
+        if: ${{ !cancelled() }}
+        run: sh scripts/mercado-diario.sh resumen-v1

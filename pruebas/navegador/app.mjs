@@ -52,6 +52,8 @@ export function dobleSupabase({ sesion = {} } = {}) {
     sim_trades: [], session_drawings: [], session_chart_config: [], user_chart_config: [], user_tool_config: [], sim_drawing_templates: [],
   }
   const log = []
+  // orden 1-195 (H8): las escrituras REST con su cabecera x-sim-cliente (la pantalla v1 manda la suya)
+  const escrituras = []
   const filtra = (filas, q) => filas.filter(f => [...q.entries()].every(([k, v]) => {
     if (['select', 'order', 'limit', 'offset', 'columns', 'on_conflict'].includes(k)) return true
     const m = /^eq\.(.*)$/.exec(v); if (!m) return true
@@ -61,6 +63,7 @@ export function dobleSupabase({ sesion = {} } = {}) {
     const u = new URL(req.url), metodo = req.method, cab = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), v]))
     log.push(`${metodo} ${u.pathname}${u.search}`)
     if (metodo === 'OPTIONS') return { estado: 204, cuerpo: '' }
+    if (!['GET', 'HEAD'].includes(metodo) && u.pathname.startsWith('/rest/v1/')) escrituras.push({ metodo, ruta: u.pathname.slice(9), x: cab['x-sim-cliente'] ?? null })
     if (u.pathname.startsWith('/auth/v1/user')) return { estado: 200, cuerpo: { id: USUARIO, email: 'a@ejemplo.test', aud: 'authenticated', role: 'authenticated' } }
     if (u.pathname.startsWith('/auth/v1/')) return { estado: 200, cuerpo: {} }
     const rpc = /^\/rest\/v1\/rpc\/(\w+)/.exec(u.pathname)
@@ -91,7 +94,7 @@ export function dobleSupabase({ sesion = {} } = {}) {
     if (metodo === 'DELETE') { const r = new Set(filtra(filas, u.searchParams)); tablas[t] = filas.filter(f => !r.has(f)); return { estado: 204, cuerpo: '' } }
     return { estado: 405, cuerpo: {} }
   }
-  return { tablas, log, responde }
+  return { tablas, log, escrituras, responde }
 }
 
 // abre la pagina de la sesion con todo interceptado; devuelve el navegador (cdp.mjs) y lo de fuera

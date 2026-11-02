@@ -46,7 +46,7 @@ import { useCola } from '../lib/sim/cola'
 import { saltaA, creaFrontera, pasoConFrontera, antesDeReanudar } from '../lib/sim/salto'
 import { avisa, avisaSiError } from '../lib/sim/avisos'
 import { esLegado, ETIQUETA_LEGADO } from '../lib/sim/legado'
-import { v0CerradaParaV1, TEXTO_SESION_V1_CERRADA } from '../lib/sim/v1/bandera'
+import { v0CerradaParaV1, TEXTO_SESION_V1_CERRADA, firmaV1 } from '../lib/sim/v1/bandera'
 import { COLUMNAS_SESION } from '../lib/sim/columnas'
 import CloseModal from './CloseModal'
 import PositionOverlay from './PositionOverlay'
@@ -411,6 +411,7 @@ export default function SessionPage(){
   const { config: chartConfig, saveConfig: saveChartConfig, loaded: chartConfigLoaded } = useChartConfig({
     sessionId,
     userId: userIdRef.current,
+    sesion: session,   // orden 1-195 (H8): en modo v1, la configuracion de la sesion se guarda con la cabecera de la pantalla v1
   })
 
   // Apply config whenever chart is ready or config loads
@@ -427,18 +428,19 @@ export default function SessionPage(){
   const guardadoDibujosRef = useRef({ pendientes: new Map(), enVuelo: null })
   const escribeDibujos = async ({ uid, sid, pair, combined }) => {
     try {
-      const actualiza = () => supabase
+      // orden 1-195 (H8): en modo v1, con la cabecera de la pantalla v1 (lib/sim/v1/bandera.js firmaV1)
+      const actualiza = () => firmaV1(supabase
         .from('session_drawings')
         .update({ user_id: uid, pair, data: combined, updated_at: new Date().toISOString() })
         .eq('session_id', sid)
         .eq('pair', pair)
-        .select('session_id')
+        .select('session_id'), sessionRef.current)
       const { data: updated, error: upErr } = await actualiza()
       if (upErr) { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return }
       if (updated && updated.length > 0) return
-      const r = await supabase.from('session_drawings').insert(
+      const r = await firmaV1(supabase.from('session_drawings').insert(
         { session_id: sid, user_id: uid, pair, data: combined, updated_at: new Date().toISOString() }
-      )
+      ), sessionRef.current)
       if (!r?.error) return
       if (r.error.code !== '23505') { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return }
       const r2 = await actualiza()
@@ -738,7 +740,7 @@ export default function SessionPage(){
           if(tf&&activePairRef.current){
             const n={...pairTfRef.current,[activePairRef.current]:tf}
             pairTfRef.current=n;setPairTf(n)
-            if(id) supabase.from("sim_sessions").update({timeframe:tf}).eq("id",id).then(avisaSiError('el marco temporal')).catch(()=>avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.'))
+            if(id) firmaV1(supabase.from("sim_sessions").update({timeframe:tf}).eq("id",id),sessionRef.current).then(avisaSiError('el marco temporal')).catch(()=>avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.'))
           }
           return ''
         })
@@ -1908,7 +1910,7 @@ export default function SessionPage(){
       <div className="vidrio" style={s.tfBar}>
         {TF_LIST.map(tf=>(
           <button key={tf} style={{...s.tfBtn,...(activeTf===tf?s.tfActive:{})}}
-            onClick={()=>{const n={...pairTfRef.current,[activePair]:tf};pairTfRef.current=n;setPairTf(n);if(id)supabase.from("sim_sessions").update({timeframe:tf}).eq("id",id).then(avisaSiError('el marco temporal')).catch(()=>avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.'))}}
+            onClick={()=>{const n={...pairTfRef.current,[activePair]:tf};pairTfRef.current=n;setPairTf(n);if(id)firmaV1(supabase.from("sim_sessions").update({timeframe:tf}).eq("id",id),sessionRef.current).then(avisaSiError('el marco temporal')).catch(()=>avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.'))}}
           >{tf}</button>
         ))}
         <div style={{flex:1}}/>

@@ -15,7 +15,7 @@ import { useServicio, puedeEscribir, TEXTO_BLOQUEO } from '../lib/sim/servicio'
 import { sinLapidas, esLegado, ETIQUETA_LEGADO } from '../lib/sim/legado'
 import { interpretaBorrado } from '../lib/sim/respuestas'
 import { COLUMNAS_SESION } from '../lib/sim/columnas'
-import { pantallaV1, v0CerradaParaV1, TEXTO_SESION_V1_CERRADA } from '../lib/sim/v1/bandera'
+import { pantallaV1, v0CerradaParaV1, TEXTO_SESION_V1_CERRADA, firmaV1 } from '../lib/sim/v1/bandera'
 import { creaSesionV1, rangoMercado, fechasPorDefecto } from '../lib/sim/v1/crear'
 import { llamaConFetch } from '../lib/sim/v1/pantalla'
 
@@ -183,7 +183,8 @@ export default function Dashboard() {
       setBorrando(null)
       return
     }
-    const { error, count } = await supabase.from('sim_sessions').delete({ count: 'exact' }).eq('id', sid)
+    // orden 1-195 (H8): una sesion v1 con la bandera encendida se borra con la cabecera de la pantalla v1 (sql/sim-008)
+    const { error, count } = await firmaV1(supabase.from('sim_sessions').delete({ count: 'exact' }).eq('id', sid), session)
     if (error || count !== 1) {
       // Bloque E, punto 4 (Astra BD-05): un error puede ser la RESPUESTA perdida
       // de un DELETE que si se aplico. Nunca se dice «no se ha borrado» sin

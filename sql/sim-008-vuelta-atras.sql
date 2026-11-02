@@ -25,25 +25,36 @@ DECLARE
   v_ses uuid[];
   v_n integer;
   v_s uuid;
+  v_mant boolean;
+  v_pantalla boolean;
 BEGIN
   -- sim-008 (orden 1-194, H8): solo las escrituras DIRECTAS de alumno (PostgREST: authenticated o anon); el servidor
   -- (RPC SECURITY DEFINER), las cascadas y el dueño pasan
   IF current_user NOT IN ('authenticated', 'anon') THEN
     RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
   END IF;
+  v_mant := (SELECT s.mantenimiento FROM public.sim_servicio s WHERE s.id) IS TRUE;
+  -- orden 1-195 (H8): ¿viene de la pantalla v1? (su cabecera propia; la global de hoy es etapa1-<n>)
+  v_pantalla := COALESCE(nullif(current_setting('request.headers', true), '')::json ->> 'x-sim-cliente', '') ~ '^v1/[0-9]+$';
   -- las sesiones que toca la fila (la vieja y la nueva)
   IF TG_TABLE_NAME = 'sim_sessions' THEN
     v_ses := ARRAY[CASE WHEN TG_OP = 'INSERT' THEN NULL ELSE OLD.id END, CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE NEW.id END];
     -- una fila nueva o cambiada que DICE ser v1 cuenta aunque aun no este en la tabla
-    IF TG_OP <> 'DELETE' AND NEW.motor_version = 1 AND (SELECT s.mantenimiento FROM public.sim_servicio s WHERE s.id) IS TRUE THEN
+    IF TG_OP <> 'DELETE' AND NEW.motor_version = 1 AND v_mant THEN
       RAISE EXCEPTION 'sim_v1_cerrada: la sesion % es del simulador nuevo y esta cerrada a escritura (mantenimiento): no se ha cambiado nada', NEW.id;
+    END IF;
+    IF TG_OP <> 'DELETE' AND NEW.motor_version = 1 AND NOT v_pantalla THEN
+      RAISE EXCEPTION 'sim_v1_cerrada: la sesion % es del simulador nuevo y esta escritura no viene de su pantalla (sin la cabecera x-sim-cliente v1/…: pestaña vieja, recarga la pagina): no se ha cambiado nada', NEW.id;
     END IF;
   ELSE
     v_ses := ARRAY[CASE WHEN TG_OP = 'INSERT' THEN NULL ELSE OLD.session_id END, CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE NEW.session_id END];
   END IF;
   SELECT count(*), min(s.id::text)::uuid INTO v_n, v_s FROM public.sim_sessions s WHERE s.id = ANY (v_ses) AND s.motor_version = 1;
-  IF v_n > 0 AND (SELECT s.mantenimiento FROM public.sim_servicio s WHERE s.id) IS TRUE THEN
+  IF v_n > 0 AND v_mant THEN
     RAISE EXCEPTION 'sim_v1_cerrada: la sesion % es del simulador nuevo y esta cerrada a escritura (mantenimiento): no se ha cambiado nada', v_s;
+  END IF;
+  IF v_n > 0 AND NOT v_pantalla THEN
+    RAISE EXCEPTION 'sim_v1_cerrada: la sesion % es del simulador nuevo y esta escritura no viene de su pantalla (sin la cabecera x-sim-cliente v1/…: pestaña vieja, recarga la pagina): no se ha cambiado nada', v_s;
   END IF;
   RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
 END

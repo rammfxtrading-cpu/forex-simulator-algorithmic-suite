@@ -13,6 +13,11 @@
  *   D · ORDEN 1-194 (H5): el workflow. El v1 en su PROPIO job «mercado-v1» (needs: diario, !cancelled(), 30 min), que
  *       restaura la cache de esta ejecucion, corre `v1` y `resumen-v1`, con tope 0 por defecto y sin guardar cache; el job
  *       de forex-data ya no tiene el paso v1 y su plazo sigue en 330. Peor caso: 330 + 30 = 360 min. actionlint
+ *   E · ORDEN 1-195 (H5, opcion a) y 1-196: el primer llenado, en un workflow APARTE (.github/workflows/mercado-v1-llenado.yml):
+ *       solo workflow_dispatch y sin entradas, el mismo grupo de concurrencia que el diario, tope propio 800.000.000 bytes (cabe
+ *       lo medido: 706.113.642 de 2024–2025 + 39.302.655 de 2026), plazo propio 60 min; restaura la ultima, corre v1 y GUARDA
+ *       la cache con la MISMA clave que lee el job mercado-v1; nada mira como se lanzo. mercado-diario.yml, como en r4g (MD02).
+ *       Y el paso v1 con ese tope: el publicador recibe los 800.000.000 enteros (nadie ha gastado antes en ese job)
  */
 import fs from 'node:fs'
 import os from 'node:os'
@@ -20,7 +25,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { titulo, ver, oraculo, fin, importa, REPO } from './lib.mjs'
 import { cerrojoEnMemoria } from './cerrojo-falso.mjs'
-const N = 24
+const N = 30
 const AC = await importa('lib/mercado/anuales-cache.mjs').catch(() => null)
 if (!AC?.velasConCache) { for (let i = 0; i < N; i++) oraculo('MV1D', `caso ${i}: sin lib/mercado/anuales-cache.mjs no se puede`, false, 'no esta'); fin() }
 const O = await importa('lib/mercado/orden-v1.mjs')
@@ -159,9 +164,44 @@ titulo('D · el workflow (orden 1-194, H5: el v1 en su propio job)')
     && /key: mercado-anual-\$\{\{ steps\.espacio\.outputs\.proyecto \}\}-forex-data-\$\{\{ github\.run_id \}\}/.test(v1) && /run: sh scripts\/mercado-diario\.sh v1\n/.test(v1) && /run: sh scripts\/mercado-diario\.sh resumen-v1/.test(v1) && !/cache\/save/.test(v1), JSON.stringify(p))
   const envV1 = v1.slice(v1.indexOf('    env:'), v1.indexOf('    steps:'))
   oraculo('MV1D', "D · tope del job v1: vars.MERCADO_V1_TOPE_BYTES o '0' (sin descargas); su env sin runner.*", /MERCADO_TOPE_BYTES: \$\{\{ vars\.MERCADO_V1_TOPE_BYTES \|\| '0' \}\}/.test(envV1) && !/runner\./.test(envV1), envV1)
-  const al = spawnSync('actionlint', ['-no-color', path.join(REPO, '.github/workflows/mercado-diario.yml')], { encoding: 'utf8' })
+  titulo('E · ORDEN 1-195 (H5, a) y 1-196: el primer llenado, en un workflow aparte')
+  const LLF = path.join(REPO, '.github/workflows/mercado-v1-llenado.yml')
+  const ll = fs.existsSync(LLF) ? fs.readFileSync(LLF, 'utf8') : ''
+  const onLl = ll.slice(ll.indexOf('\non:\n'), ll.indexOf('\nconcurrency:\n'))
+  oraculo('MV1D', 'E · mercado-v1-llenado.yml: SOLO workflow_dispatch y SIN entradas (ni schedule, ni push); mercado-diario.yml sin entradas ni job de llenado',
+    !!ll && onLl === '\non:\n  workflow_dispatch:\n' && !/inputs/.test(ll) && !/inputs|llenado:|mercado-v1-llenado/.test(y), onLl)
+  const CONC = '\nconcurrency:\n  group: actualizar-velas\n  cancel-in-progress: false\n'
+  oraculo('MV1D', 'E · el mismo grupo de concurrencia que el diario (actualizar-velas, sin cancelar) y nada mira como se lanzo',
+    ll.includes(CONC) && y.includes(CONC) && !/github\.event_name|github\.event\.|GITHUB_EVENT_NAME|inputs\./.test(ll), '')
+  const jobsLl = [...ll.matchAll(/^  ([a-z0-9-]+):\n/gm)].map(m => m[1])
+  oraculo('MV1D', 'E · un solo job, sin needs, con plazo propio de 60 min', JSON.stringify(jobsLl) === '["llenado"]' && !/\n    needs:/.test(ll) && /\n    timeout-minutes: 60\n/.test(ll), JSON.stringify(jobsLl))
+  const envLl = ll.slice(ll.indexOf('    env:'), ll.indexOf('    steps:'))
+  const TOPE_LL = Number(/MERCADO_TOPE_BYTES: '(\d+)'/.exec(envLl)?.[1])
+  oraculo('MV1D', 'E · su tope PROPIO, fijo: 800.000.000 bytes ≥ 706.113.642 (2024–2025) + 39.302.655 (2026 .gz) medidos; sin vars ni runner.*',
+    TOPE_LL === 800000000 && TOPE_LL >= 706113642 + 39302655 && !/vars\./.test(envLl) && !/runner\./.test(envLl), envLl)
+  const pl = pasos(ll)
+  const CLAVE = 'key: mercado-anual-${{ steps.espacio.outputs.proyecto }}-forex-data-${{ github.run_id }}'
+  const FAM = 'restore-keys: mercado-anual-${{ steps.espacio.outputs.proyecto }}-forex-data-\n'
+  const GUARDA = 'uses: actions/cache/save@v4\n        with:\n          path: .cache-mercado\n          ' + CLAVE + '\n'
+  oraculo('MV1D', 'E · restaura la ultima, corre v1, GUARDA la cache con la MISMA clave que lee el job mercado-v1, y despues resumen-v1',
+    pl.indexOf('Restaurar la cache de los ficheros anuales') >= 0 && pl.indexOf('Restaurar la cache de los ficheros anuales') < pl.indexOf('Mercado v1 (llenado de la cache y los dias nuevos)')
+      && pl.indexOf('Mercado v1 (llenado de la cache y los dias nuevos)') < pl.indexOf('Guardar la cache de los ficheros anuales') && pl.indexOf('Guardar la cache de los ficheros anuales') < pl.indexOf('Resumen del mercado v1 (llenado)')
+      && ll.includes(FAM) && v1.includes(FAM) && v1.includes(CLAVE) && ll.includes(GUARDA)
+      && /run: sh scripts\/mercado-diario\.sh v1\n/.test(ll) && /run: sh scripts\/mercado-diario\.sh resumen-v1/.test(ll), JSON.stringify(pl))
+  {
+    // el paso v1 con el tope del llenado: el publicador recibe el tope entero (nadie ha gastado antes en ese job)
+    const d2 = fs.mkdtempSync(path.join(os.tmpdir(), 'mv1ll-'))
+    const nodo = path.join(d2, 'node'), est = path.join(d2, 'est')
+    fs.writeFileSync(nodo, `#!/bin/sh\necho "$* tope=$MERCADO_TOPE_BYTES" >> "${d2}/llamadas"\nexit 0\n`, { mode: 0o755 })
+    const r = spawnSync('sh', [path.join(REPO, 'scripts/mercado-diario.sh'), 'v1'], { encoding: 'utf8', env: { PATH: process.env.PATH, MERCADO_NODE: nodo, MERCADO_ESTADO: est, MERCADO_TOPE_BYTES: String(TOPE_LL), MERCADO_ESPERA: 'true' } })
+    const ult = (() => { try { return fs.readFileSync(path.join(d2, 'llamadas'), 'utf8').trim().split('\n').at(-1) } catch { return '' } })()
+    oraculo('MV1D', 'E · el paso v1 con el tope del llenado: el publicador recibe los 800000000 enteros, con --cache-diario --incremental --publica',
+      r.status === 0 && /scripts\/mercado-v1-publica\.mjs --cache-diario --incremental --publica tope=800000000$/.test(ult), ult + ' · ' + r.stdout.slice(-200))
+    fs.rmSync(d2, { recursive: true, force: true })
+  }
+  const al = spawnSync('actionlint', ['-no-color', path.join(REPO, '.github/workflows/mercado-diario.yml'), LLF], { encoding: 'utf8' })
   if (al.error) ver('actionlint no esta (lo valida la tanda si lo esta)', true)
-  else oraculo('MV1D', 'D · actionlint acepta el workflow', al.status === 0, (al.stdout + al.stderr).slice(0, 300))
+  else oraculo('MV1D', 'D/E · actionlint acepta los dos workflows (el diario y el del llenado)', al.status === 0, (al.stdout + al.stderr).slice(0, 300))
 }
 fs.rmSync(dir, { recursive: true, force: true })
 fin()

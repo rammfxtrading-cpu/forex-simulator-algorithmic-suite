@@ -140,13 +140,15 @@ class Q {
   range(desde, hasta) { this.rango = [desde, hasta]; return this }
   single() { this.modo = 'single'; return this }
   maybeSingle() { this.modo = 'maybe'; return this }
+  // orden 1-195 (H8): la cabecera de UNA peticion (supabase-js PostgrestBuilder.setHeader); queda en el log (cabeceras)
+  setHeader(k, v) { (this.cabeceras ??= {})[String(k).toLowerCase()] = v; return this }
   then(ok, ko) { return this.ejecuta().then(async r => {
     if (db.pierde && await db.pierde(this.ctx)) return { data: null, error: { message: 'TypeError: Failed to fetch', code: '', details: null, hint: null }, count: null }
     return r
   }).then(ok, ko) }
   async ejecuta() {
     await tick()
-    const ctx = { cliente: quien, tabla: this.tabla, op: this.op, payload: copia(this.payload ?? null), filtros: [...this.desc],
+    const ctx = { cliente: quien, tabla: this.tabla, op: this.op, payload: copia(this.payload ?? null), filtros: [...this.desc], ...(this.cabeceras ? { cabeceras: { ...this.cabeceras } } : {}),
       orden: this.orden.map(([c, asc, nf]) => `${c}.${asc ? 'asc' : 'desc'}.${nf ? 'nullsfirst' : 'nullslast'}`) }
     db.log.push(ctx)
     this.ctx = ctx
