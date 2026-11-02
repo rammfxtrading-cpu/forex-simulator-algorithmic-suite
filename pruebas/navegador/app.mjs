@@ -155,7 +155,7 @@ export async function abreSesion(app, { doble = dobleSupabase(), tope = 240000, 
           return llena(requestId, 200, {})
         }
         if (u.origin === app.url) return cdp('Fetch.continueRequest', { requestId })
-        if (u.origin === SUPA) { const r = doble.responde(request); return llena(requestId, r.estado, r.cuerpo, [{ name: 'content-range', value: '0-0/*' }]) }
+        if (u.origin === SUPA) { const r = await doble.responde(request); return llena(requestId, r.estado, r.cuerpo, [{ name: 'content-range', value: '0-0/*' }]) }
         fuera.push(request.url); return cdp('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' })
       })
       if (red) await red(cdp, on)

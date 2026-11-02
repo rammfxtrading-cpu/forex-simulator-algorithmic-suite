@@ -89,7 +89,31 @@ async function velasMotor({ par = 'EURUSD', desde, hasta }) {
   const n = x => Number(IN.deTicks(par, x))
   return { fijado: FU.mercadoEfectivo(car.versiones, par), cursor: car.reloj.cursor, velas: fu.tramo(null, hasta, { desde }).velas.map(v => ({ time: v.time, open: n(v.open), high: n(v.high), low: n(v.low), close: n(v.close) })) }
 }
-const ops = { prepara, api, fila: () => fila(), caducaEscritor, velasMotor, cierra: () => { pg.cierra(); return true } }
+// orden 1-197 (PSIMM8-01, el caso de Astra): una escritura de session_drawings que la pagina mando, con SUS cabeceras, en
+// la base real como el alumno (authenticated, su uid, request.headers con su x-sim-cliente), con sim-005/007/008 aplicadas
+// (la primera vez que se pide: las demas pruebas de Chrome no las ven). Responde como PostgREST: 200 con las filas o 400 con
+// el error (P0001 de sim_v1_cerrada)
+let conSim008 = false
+const dibujoReal = ({ metodo, body, sid, pair, cab }) => {
+  if (!conSim008) {
+    for (const f of ['sql/sim-005-progreso-monotono.sql', 'sql/sim-007-cierre-v0-sin-v1.sql', 'sql/sim-008-v1-cerradas-y-mantenimiento.sql']) {
+      const r = pg.comoEjecutor(d, deEnsayo(fuente(f))); if (!r.ok) throw new Error(f + ': ' + r.err.slice(0, 300))
+    }
+    conSim008 = true
+  }
+  const cols = Object.keys(body)
+  if (cols.some(x => !['session_id', 'user_id', 'pair', 'data', 'updated_at'].includes(x))) throw new Error('campo inesperado: ' + cols.join(','))
+  const q = metodo === 'PATCH'
+    ? `update public.session_drawings set ${cols.map(k => k + '=' + L(body[k])).join(',')} where session_id=${L(sid)} and pair=${L(pair)} returning session_id;`
+    : `insert into public.session_drawings (${cols.join(',')}) values (${cols.map(k => L(body[k])).join(',')}) returning session_id;`
+  const r = pg.pg.psql(`begin;set local role authenticated;select set_config('request.jwt.claim.sub',${L(USUARIO)},true),set_config('request.headers',${L(JSON.stringify(cab == null ? {} : { 'x-sim-cliente': cab }))},true) \\g /dev/null
+${q}
+commit;`, d)
+  return r.ok ? { estado: 200, cuerpo: r.out ? r.out.split('\n').filter(Boolean).map(session_id => ({ session_id })) : [] }
+    : { estado: 400, cuerpo: { code: /ERROR:\s+23505|duplicate key/.test(r.err) ? '23505' : 'P0001', message: r.err.split('ERROR:')[1]?.split('CONTEXT:')[0]?.trim() || r.err } }
+}
+const leeDibujos = () => JSON.parse(uno("select coalesce(jsonb_agg(jsonb_build_object('session_id', session_id, 'pair', pair)), '[]'::jsonb) from public.session_drawings"))
+const ops = { prepara, api, fila: () => fila(), caducaEscritor, velasMotor, dibujoReal, leeDibujos, cierra: () => { pg.cierra(); return true } }
 process.on('message', async ({ id, op, arg }) => {
   try { const valor = await ops[op](arg); process.send({ id, ok: true, valor }); if (op === 'cierra') process.exit(0) }
   catch (e) { process.send({ id, ok: false, error: String(e?.stack ?? e) }) }

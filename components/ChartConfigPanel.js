@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../lib/supabase'
 import { avisa, avisaSiError } from '../lib/sim/avisos'
-import { firmaV1 } from '../lib/sim/v1/bandera'
+import { escribeFirmada } from '../lib/sim/v1/firma-sesion'
 
 const DEFAULT_CONFIG = {
   bullCandleBody:   '#26a69a',
@@ -17,8 +17,9 @@ const DEFAULT_CONFIG = {
   grid:             false,
 }
 
-// sesion (orden 1-195, H8): la de la pagina; en modo v1, session_chart_config se guarda con la cabecera de la pantalla v1
-export function useChartConfig({ sessionId, userId, sesion = null }) {
+// orden 1-195 (H8) y 1-197 (PSIMM8-01): session_chart_config se guarda firmada con la sesion A LA QUE VA (sessionId), no con
+// la cargada en la pagina (que va por detras al cambiar de sesion): lib/sim/v1/firma-sesion.js
+export function useChartConfig({ sessionId, userId }) {
   const [config, setConfig] = useState(DEFAULT_CONFIG)
   const [loaded, setLoaded] = useState(false)
 
@@ -53,10 +54,10 @@ export function useChartConfig({ sessionId, userId, sesion = null }) {
   const saveConfig = async (newConfig) => {
     setConfig(newConfig)
     if (!sessionId || !userId) return
-    firmaV1(supabase.from('session_chart_config').upsert(
+    escribeFirmada(sessionId, () => supabase.from('session_chart_config').upsert(
       { session_id: sessionId, user_id: userId, config: newConfig, updated_at: new Date().toISOString() },
       { onConflict: 'session_id' }
-    ), sesion).then(avisaSiError('la configuración del gráfico')).catch(()=>avisa('No se ha podido guardar la configuración del gráfico. Comprueba tu conexión.'))
+    )).then(avisaSiError('la configuración del gráfico')).catch(()=>avisa('No se ha podido guardar la configuración del gráfico. Comprueba tu conexión.'))
     supabase.from('user_chart_config').upsert(
       { user_id: userId, config: newConfig, updated_at: new Date().toISOString() },
       { onConflict: 'user_id' }

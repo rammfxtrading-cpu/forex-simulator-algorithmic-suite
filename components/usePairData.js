@@ -19,6 +19,8 @@ import { conPlazo, VENCIDO } from '../lib/sim/plazo'
 import { progresoMonotono, siembraProgreso } from '../lib/sim/progreso'
 import { puedeEscribir } from '../lib/sim/servicio'
 import { avisa, avisaSiError } from '../lib/sim/avisos'
+import { modoV1 } from '../lib/sim/v1/bandera'
+import { sesionDe, resuelveSesion, escribeFirmada } from '../lib/sim/v1/firma-sesion'
 import { fetchSessionCandles, setSeriesData, setMasterTime, getMasterTime } from '../lib/sessionData'
 import { fronteraContexto } from '../lib/fronteraContexto'
 import { captureSavedRange, initVisibleRange, restoreSavedRange, restoreOnNewBar } from '../lib/chartViewport'
@@ -35,8 +37,11 @@ export default function usePairData({ id, session, activePair, pairState, chartM
     // guardado es una escritura economica (last_timestamp): antes, el estado del
     // servicio; despues, el {error}, que solo avisa
     if(sessionRef.current?.legado===true) return
-    // modo v1: el avance lo guarda el servidor (el cursor del estado confirmado); last_timestamp no se escribe
-    if(v1Ref?.current) return
+    // modo v1: el avance lo guarda el servidor (el cursor del estado confirmado); last_timestamp no se escribe. Orden 1-197
+    // (PSIMM8-01): se decide por la sesion A LA QUE VA (id), no por la pantalla montada (v1Ref va por detras o por delante
+    // al cambiar de sesion); si esa sesion aun no se conoce, como antes
+    const sesDestino=sesionDe(id)
+    if(sesDestino ? modoV1(sesDestino) : v1Ref?.current) return
     // GOTODESP1-02 (Astra; orden 1-099): el guardado va por la COLA de la sesion, como los cierres (lib/sim/cola.js): ninguna
     // escritura de last_timestamp sale hasta que termina la anterior, y su valor se calcula al salir (el mayor hasta
     // entonces). Asi una peticion antigua no llega despues de una nueva. Lo que no cubre (otra pestaña, otro navegador)
@@ -46,8 +51,11 @@ export default function usePairData({ id, session, activePair, pairState, chartM
         // orden 1-117: con plazo; sin respuesta, la cola sigue (el progreso se vuelve a guardar en el siguiente)
         const p=await conPlazo(puedeEscribir())
         if(p===VENCIDO||!p.permitido) return
+        // orden 1-197: si la sesion de este id no estaba anotada, se lee (por su id) y una v1 tampoco se escribe aqui
+        const ses=sesDestino??await resuelveSesion(id)
+        if(modoV1(ses)) return
         // nunca hacia atras (SIMGOTO2-02, lib/sim/progreso.js)
-        const r=await conPlazo(supabase.from('sim_sessions').update({last_timestamp:progresoMonotono(id,ts),timeframe:pairTfRef.current[activePairRef.current]||"H1"}).eq('id',id))
+        const r=await conPlazo(escribeFirmada(id,()=>supabase.from('sim_sessions').update({last_timestamp:progresoMonotono(id,ts),timeframe:pairTfRef.current[activePairRef.current]||"H1"}).eq('id',id),ses))
         if(r===VENCIDO){ avisa('No se ha podido guardar el avance de la sesión. Comprueba tu conexión.'); return }
         avisaSiError('el avance de la sesión')(r)
       }catch(e){ avisa('No se ha podido guardar el avance de la sesión. Comprueba tu conexión.') }

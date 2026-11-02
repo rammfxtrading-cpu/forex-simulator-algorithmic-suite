@@ -232,7 +232,9 @@ try {
   recorre(path.join(REPO, 'pages')); recorre(path.join(REPO, 'components'))
   // orden 1-127 (i): tambien el modal de reto (crea el reto v1 por /api/sim/crear con la bandera encendida)
   // orden 1-195 (H8): y la configuracion del grafico (firmaV1: con la bandera apagada, la consulta tal cual)
-  const ENCENDIDO = ['components/_SessionInner.js', 'components/useChallengeFlow.js', 'components/useSesionV1.js', 'components/useTradingActions.js', 'pages/dashboard.js', 'components/ChallengeSetupModal.js', 'components/ChartConfigPanel.js']
+  // orden 1-197 (PSIMM8-01): y el progreso (usePairData: la firma y la guarda v1 por la sesion de su id, lib/sim/v1/firma-sesion.js;
+  // con la bandera apagada, modoV1 es falso y la consulta sale tal cual)
+  const ENCENDIDO = ['components/_SessionInner.js', 'components/useChallengeFlow.js', 'components/useSesionV1.js', 'components/useTradingActions.js', 'pages/dashboard.js', 'components/ChallengeSetupModal.js', 'components/ChartConfigPanel.js', 'components/usePairData.js']
   const BA = await importa('lib/sim/v1/bandera.js').catch(() => null)
   const antes = process.env.NEXT_PUBLIC_SIM_V1_PANTALLA; delete process.env.NEXT_PUBLIC_SIM_V1_PANTALLA
   const apagada = BA ? BA.pantallaV1() === false : true

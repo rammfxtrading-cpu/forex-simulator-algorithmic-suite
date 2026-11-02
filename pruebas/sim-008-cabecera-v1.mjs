@@ -13,8 +13,10 @@
  *   3 · useChartConfig REAL (ChartConfigPanel.js): con una sesion v1 y la bandera encendida, session_chart_config se guarda con
  *       la cabecera; user_chart_config (no es de una sesion) y una sesion v0, sin ella
  *   4 · INVENTARIO (lo medido en 1-194 H8): toda escritura directa del cliente sobre sim_sessions, sim_trades, session_drawings
- *       o session_chart_config pasa por firmaV1(…) (las seis de la pantalla v1) o es de las DOS solo-v0 declaradas, con su
- *       guarda: usePairData.js (progreso: `if(v1Ref?.current) return`) y el INSERT del dashboard (nace v0: solo sin bandera)
+ *       o session_chart_config pasa por firmaV1(…) o, desde la orden 1-197 (PSIMM8-01), por escribeFirmada(<id>, () => …)
+ *       (lib/sim/v1/firma-sesion.js: la firma de la sesion A LA QUE VA): las seis de la pantalla v1 y el progreso; sin firma
+ *       solo el INSERT del dashboard (nace v0: solo sin bandera). El progreso conserva su guarda (en modo v1 no se escribe),
+ *       ahora decidida por la sesion de su id. Lo de 1-197, entero, en pruebas/psimm8-firma-de-la-sesion.mjs
  * Contra r4g (60803e5) sale en ROJO: alli no hay cabecera propia (revisiones-suite/2026-11-02-simulador-r4h-evidencias/).
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs'
@@ -111,27 +113,28 @@ titulo('4 · inventario: toda escritura directa del cliente sobre las tablas de 
     const t = readFileSync(path.join(REPO, f), 'utf8')
     for (const m of t.matchAll(re)) {
       const linea = t.slice(0, m.index).split('\n').length
-      const antes = t.slice(Math.max(0, m.index - 12), m.index).replace(/\s+/g, '')
-      halladas.push({ f, linea, tabla: m[1], op: m[2], firmada: /firmaV1\($/.test(antes) })
+      const antes = t.slice(Math.max(0, m.index - 60), m.index).replace(/\s+/g, '')
+      halladas.push({ f, linea, tabla: m[1], op: m[2], firmada: /(firmaV1\(|escribeFirmada\([\w.]+,\(\)=>)$/.test(antes) })
     }
   }
   const firmadas = halladas.filter(h => h.firmada).map(h => `${h.f} ${h.op} ${h.tabla}`)
   const sinFirma = halladas.filter(h => !h.firmada)
-  console.log(`  (medido) ${halladas.length} escrituras directas: ${tx(halladas.map(h => `${h.f}:${h.linea} ${h.op} ${h.tabla}${h.firmada ? ' · firmaV1' : ''}`))}`)
-  oraculo('S8C', '4 · las SEIS de la pantalla v1 pasan por firmaV1: dibujos (update e insert), marco (2), configuracion y borrar del dashboard',
+  console.log(`  (medido) ${halladas.length} escrituras directas: ${tx(halladas.map(h => `${h.f}:${h.linea} ${h.op} ${h.tabla}${h.firmada ? ' · firmada' : ''}`))}`)
+  oraculo('S8C', '4 · las SEIS de la pantalla v1 y el progreso pasan por firmaV1/escribeFirmada: dibujos (update e insert), marco (2), configuracion, borrar del dashboard y el avance (1-197)',
     tx(firmadas.sort()) === tx([
       'components/ChartConfigPanel.js upsert session_chart_config',
       'components/_SessionInner.js insert session_drawings',
       'components/_SessionInner.js update session_drawings',
       'components/_SessionInner.js update sim_sessions',
       'components/_SessionInner.js update sim_sessions',
+      'components/usePairData.js update sim_sessions',
       'pages/dashboard.js delete sim_sessions',
     ]), tx(firmadas))
   const pd = readFileSync(path.join(REPO, 'components/usePairData.js'), 'utf8'), da = readFileSync(path.join(REPO, 'pages/dashboard.js'), 'utf8')
-  const iGuarda = pd.indexOf('if(v1Ref?.current) return'), iProg = pd.indexOf(".from('sim_sessions').update({last_timestamp")
+  const iGuarda = pd.indexOf('if(sesDestino ? modoV1(sesDestino) : v1Ref?.current) return'), iProg = pd.indexOf(".from('sim_sessions').update({last_timestamp")
   const iV1 = da.indexOf('if (pantallaV1()) {'), iIns = da.indexOf(".from('sim_sessions').insert(")
-  oraculo('S8C', '4 · sin firma, SOLO las dos solo-v0 declaradas, con su guarda delante: el progreso (usePairData: en modo v1 no se escribe) y el INSERT del dashboard (con la bandera, /api/sim/crear y return)',
-    tx(sinFirma.map(h => `${h.f} ${h.op} ${h.tabla}`).sort()) === tx(['components/usePairData.js update sim_sessions', 'pages/dashboard.js insert sim_sessions'])
+  oraculo('S8C', '4 · sin firma, SOLO el INSERT del dashboard (con la bandera, /api/sim/crear y return); el progreso, con su guarda delante (en modo v1 de la sesion de su id no se escribe)',
+    tx(sinFirma.map(h => `${h.f} ${h.op} ${h.tabla}`).sort()) === tx(['pages/dashboard.js insert sim_sessions'])
       && iGuarda > 0 && iProg > iGuarda && iV1 > 0 && iIns > iV1 && /creaSesionV1\(/.test(da.slice(iV1, iIns)) && /return\s*\n\s*}/.test(da.slice(iV1, iIns)), tx(sinFirma))
   ver('control: el inventario ve las ocho de 1-194 H8 (y la del borrado, que es la misma ruta)', halladas.length === 8, String(halladas.length))
 }
