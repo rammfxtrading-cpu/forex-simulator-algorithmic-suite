@@ -64,7 +64,8 @@ titulo('4 · W-01 (Astra, 7-oct): reintentar el cierre de un reto ya cerrado')
 // iErr: ReferenceError y 500 en vez del 409 controlado. Reintento sobre una fase
 // cerrada de cada tipo y la respuesta perdida (el cierre se aplico; se repite).
 const advance = (await importa('pages/api/challenge/advance.js')).default
-const escrituras = () => db.log.filter(l => ['insert', 'update', 'delete', 'upsert'].includes(l.op) && !String(l.tabla).startsWith('storage')).length
+// orden 1-205: el pase de fase escribe por la RPC sim_avanzar_fase_v0 (sim-009): tambien cuenta
+const escrituras = () => db.log.filter(l => (['insert', 'update', 'delete', 'upsert'].includes(l.op) || l.tabla === 'rpc:sim_avanzar_fase_v0') && !String(l.tabla).startsWith('storage')).length
 const retoCerrado = status => { escenario({ perfiles: [perfil(A)], sim_sessions: [sesionSim({ id: 'reto-c', challenge_type: '2F', challenge_phase: 1, capital: 100000, balance: 110000, status })], sim_trades: [tradeSim({ session_id: 'reto-c', pnl: 10000, result: 'WIN', closed_at: '2025-03-04T12:00:00Z' })] }) }
 const avanza = (id, outcome = 'pass') => llama(advance, { method: 'POST', token: tok(A), body: { session_id: id, outcome, end_timestamp: 1741100000 } })
 const vistos409 = {}
@@ -149,7 +150,7 @@ const casos = [
   ['challenge/advance', 'sin end_timestamp', 'POST', A, { session_id: 'reto', outcome: 'pass' }, 400], ['challenge/advance', 'end_timestamp futuro', 'POST', A, { ...AV, end_timestamp: 4102444800 }, 400], ['challenge/advance', 'no existe', 'POST', A, { ...AV, session_id: 'nada' }, 404],
   ['challenge/advance', 'ajena', 'POST', A, { ...AV, session_id: 'ajena' }, 403], ['challenge/advance', 'no es reto', 'POST', A, { ...AV, session_id: 'normal' }, 400], ['challenge/advance', 'ya cerrada (W-01)', 'POST', A, { ...AV, session_id: 'cerrado' }, 409],
   ['challenge/advance', 'tipo raro', 'POST', A, { ...AV, session_id: 'raro' }, 500], ['challenge/advance', 'trades en error', 'POST', A, AV, 503, falla(c => String(c.tabla).startsWith('rpc:sim_trades'))], ['challenge/advance', 'sin llegar al objetivo', 'POST', A, { ...AV, session_id: 'reto-bajo' }, 400],
-  ['challenge/advance', 'cierre en error', 'POST', A, AV, 500, falla(c => c.tabla === 'sim_sessions' && c.op === 'update')], ['challenge/advance', 'fase siguiente en error', 'POST', A, AV, 500, falla(c => c.tabla === 'sim_sessions' && c.op === 'insert')],
+  ['challenge/advance', 'cierre en error', 'POST', A, AV, 500, falla(c => (c.tabla === 'sim_sessions' && c.op === 'update') || c.tabla === 'rpc:sim_avanzar_fase_v0')], ['challenge/advance', 'fase siguiente en error', 'POST', A, AV, 500, falla(c => (c.tabla === 'sim_sessions' && c.op === 'insert') || c.tabla === 'rpc:sim_avanzar_fase_v0')],
   ['challenge/create', 'metodo', 'GET', A, CR, 405], ['challenge/create', 'sin token', 'POST', null, CR, 401], ['challenge/create', 'tipo raro', 'POST', A, { ...CR, challenge_type: 'ZZ' }, 400], ['challenge/create', 'capital raro', 'POST', A, { ...CR, capital: 7 }, 400],
   ['challenge/create', 'sin par', 'POST', A, { ...CR, pair: '' }, 400], ['challenge/create', 'sin timeframe', 'POST', A, { ...CR, timeframe: '' }, 400], ['challenge/create', 'sin desde', 'POST', A, { ...CR, date_from: '' }, 400], ['challenge/create', 'sin hasta', 'POST', A, { ...CR, date_to: '' }, 400],
   ['challenge/create', 'fechas al reves', 'POST', A, { ...CR, date_from: '2025-03-07', date_to: '2025-03-03' }, 400], ['challenge/create', 'insercion en error', 'POST', A, CR, 500, falla(c => c.tabla === 'sim_sessions' && c.op === 'insert')],

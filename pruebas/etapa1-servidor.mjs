@@ -31,7 +31,10 @@ import { titulo, ver, oraculo, fin, escenario, sesionSim, tradeSim, importa, db,
 import { llama } from './supabase-falso.mjs'
 
 const RUTAS = { create: 'pages/api/challenge/create.js', advance: 'pages/api/challenge/advance.js', wipe: 'pages/api/admin/wipe-simulador.js' }
-const escrituras = () => db.log.filter(l => ['insert', 'update', 'delete', 'upsert'].includes(l.op) && !String(l.tabla).startsWith('storage')).length
+// orden 1-205: el pase de fase escribe por la RPC sim_avanzar_fase_v0 (sim-009): cuenta como escritura y es el punto de escritura de advance
+const RPC_FASE = 'rpc:sim_avanzar_fase_v0'
+const escrituras = () => db.log.filter(l => (['insert', 'update', 'delete', 'upsert'].includes(l.op) || l.tabla === RPC_FASE) && !String(l.tabla).startsWith('storage')).length
+const escribeAdvance = ctx => (ctx.tabla === 'sim_sessions' && ctx.op === 'update') || ctx.tabla === RPC_FASE
 
 // los tres casos, con un cuerpo valido para cada endpoint (los de ap01 y d06)
 const CASOS = {
@@ -119,7 +122,7 @@ const hijasCas = () => db.tablas.sim_sessions.filter(x => x.challenge_parent_id 
 async function conCarrera(h, c) {
   montaReto(c)
   const g = puerta(); let retenido = false
-  db.pausa = ctx => ctx.tabla === 'sim_sessions' && ctx.op === 'update' && !retenido ? (retenido = true, g.p) : null
+  db.pausa = ctx => escribeAdvance(ctx) && !retenido ? (retenido = true, g.p) : null
   const r = pideAdvance(h, c); await asienta(40)
   db.tablas.sim_trades.push(tradeSim({ session_id: 'cas', pnl: 1, result: 'WIN', closed_at: '2025-03-04T18:00:00Z' }))
   madreCas().balance = Number(madreCas().balance) + 1
@@ -147,15 +150,19 @@ for (const [k, c] of Object.entries(RETOS)) {
   rmSync(d, { recursive: true, force: true }); cpSync(path.join(REPO, 'lib'), path.join(d, 'lib'), { recursive: true })
   mkdirSync(path.dirname(path.join(d, p)), { recursive: true }); writeFileSync(path.join(d, p), txt.replace(linea, '\n').replace(lineaRev, '\n'))
   const mut = (await import(pathToFileURL(path.join(d, p)).href)).default
+  // orden 1-205: el CAS del pase de fase (passed_phase) ya no esta en advance.js sino en la transaccion de la base
+  // (sim_avanzar_fase_v0, sim-009): quitar estos WHERE no lo toca. Su mutante (la funcion sin el CAS) lo ve pruebas/sim-009.mjs
   const vistos = []
-  for (const [k, c] of Object.entries(RETOS)) { const x = await conCarrera(mut, c); vistos.push(k + ':' + x.estado + ':' + x.status) }
-  oraculo('CAS-MUT-sin-where', 'sin los WHERE de balance y rev_saldo, con la carrera los tres escriben (y el oraculo de carrera lo ve)', vistos.every(v => !/:409:active$/.test(v)), vistos.join(' · '))
+  for (const [k, c] of Object.entries(RETOS)) if (k !== 'passed_phase') { const x = await conCarrera(mut, c); vistos.push(k + ':' + x.estado + ':' + x.status) }
+  oraculo('CAS-MUT-sin-where', 'sin los WHERE de balance y rev_saldo, con la carrera los dos caminos con el CAS en advance (passed_all, fail) escriben (y el oraculo de carrera lo ve)', vistos.length === 2 && vistos.every(v => !/:409:active$/.test(v)), vistos.join(' · '))
 }
 
 titulo('4 · ronda 3: el contador rev_saldo (E1R2-01) y status NULL (E1R2-02)')
 const CI = await importa('lib/sim/cierre.js')
 const SV = await importa('lib/sim/servicio.js')
 // la sesion de Astra: un +11.000 (pass) o un −6.000 (fail) ya guardado
+// orden 1-205: el pase de la ULTIMA fase (passed_all) sigue con su CAS en advance.js; el pase de fase intermedio, en sim-009
+const RONDA3_ULTIMA = { ses: { challenge_phase: 2, balance: 111000 }, trades: [{ pnl: 11000, result: 'WIN', closed_at: '2025-03-04T12:00:00Z' }], outcome: 'pass' }
 const RONDA3 = {
   pass: { ses: { challenge_phase: 1, balance: 111000 }, trades: [{ pnl: 11000, result: 'WIN', closed_at: '2025-03-04T12:00:00Z' }], outcome: 'pass' },
   fail: { ses: { challenge_phase: 1, balance: 94000 }, trades: [{ pnl: -6000, result: 'LOSS', closed_at: '2025-03-04T12:00:00Z' }], outcome: 'fail' },
@@ -168,7 +175,7 @@ async function aba(h, c, orden, { status } = {}) {
   if (status !== undefined) madreCas().status = status
   CI.fijaSaldoConfirmado('cas', Number(c.ses.balance)); await SV.leeServicio()
   const g = puerta(); let retenido = false
-  db.pausa = ctx => ctx.tabla === 'sim_sessions' && ctx.op === 'update' && !retenido ? (retenido = true, g.p) : null
+  db.pausa = ctx => escribeAdvance(ctx) && !retenido ? (retenido = true, g.p) : null
   const r = pideAdvance(h, c); await asienta(40)
   const rev0 = madreCas().rev_saldo
   const cierres = []
@@ -185,6 +192,11 @@ for (const [k, c] of Object.entries(RONDA3)) for (const orden of ['-+', '+-']) {
     x.retenido && x.cierres === 'guardado,guardado' && x.trades === 3 && Number(x.balance) === Number(c.ses.balance) && x.estado === 409 && x.code === 'saldo_cambiado'
     && x.status === 'active' && x.hijas === 0 && x.rev === '0→4', JSON.stringify(x))
 }
+{ // orden 1-205: el ABA tambien sobre el pase de la ULTIMA fase (passed_all), cuyo CAS sigue en advance.js
+  const x = await aba(adv, RONDA3_ULTIMA, '-+')
+  oraculo('R3-ABA-ultima--+', 'pass de la ultima fase, −7.000 y +7.000 guardados mientras advance espera: 409, sigue activa; el contador subio 4',
+    x.retenido && x.cierres === 'guardado,guardado' && x.estado === 409 && x.code === 'saldo_cambiado' && x.status === 'active' && x.hijas === 0 && x.rev === '0→4', JSON.stringify(x))
+}
 { // mutante: advance sin el filtro rev_saldo → el ABA concede
   const p = RUTAS.advance, txt = readFileSync(path.join(REPO, p), 'utf8')
   const lineaRev = /\n[^\n]*\.eq\('rev_saldo', session\.rev_saldo\)[^\n]*\n/
@@ -192,9 +204,10 @@ for (const [k, c] of Object.entries(RONDA3)) for (const orden of ['-+', '+-']) {
   rmSync(d, { recursive: true, force: true }); cpSync(path.join(REPO, 'lib'), path.join(d, 'lib'), { recursive: true })
   mkdirSync(path.dirname(path.join(d, p)), { recursive: true }); writeFileSync(path.join(d, p), txt.replace(lineaRev, '\n'))
   const mut = lineaRev.test(txt) ? (await import(pathToFileURL(path.join(d, p)).href)).default : null
-  const x = mut ? await aba(mut, RONDA3.pass, '-+') : null
-  oraculo('R3-MUT-sin-rev', 'mutante de advance sin el filtro rev_saldo: el ABA vuelve a conceder la fase (200 y una hija) → el oraculo R3-ABA lo ve',
-    !!x && x.estado === 200 && x.status === 'passed_phase' && x.hijas === 1, JSON.stringify(x))
+  // orden 1-205: sobre el pase de la ULTIMA fase (su CAS sigue en advance.js); el del pase intermedio lo prueba sim-009.mjs
+  const x = mut ? await aba(mut, RONDA3_ULTIMA, '-+') : null
+  oraculo('R3-MUT-sin-rev', 'mutante de advance sin el filtro rev_saldo: el ABA vuelve a conceder la ultima fase (200 passed_all) → el oraculo R3-ABA-ultima lo ve',
+    !!x && x.estado === 200 && x.status === 'passed_all' && x.hijas === 0, JSON.stringify(x))
 }
 // status NULL = activa (o.14.2)
 for (const [k, c] of Object.entries(RONDA3)) {
@@ -206,7 +219,7 @@ for (const [k, c] of Object.entries(RONDA3)) {
 { // NULL que otro decide entre la lectura y el UPDATE
   const c = RONDA3.pass; montaReto(c); madreCas().status = null
   const g = puerta(); let retenido = false
-  db.pausa = ctx => ctx.tabla === 'sim_sessions' && ctx.op === 'update' && !retenido ? (retenido = true, g.p) : null
+  db.pausa = ctx => escribeAdvance(ctx) && !retenido ? (retenido = true, g.p) : null
   const r = pideAdvance(adv, c); await asienta(40)
   madreCas().status = 'failed_dd_daily'
   g.abrir(); const res = await r; db.pausa = null
@@ -227,10 +240,16 @@ for (const [k, c] of Object.entries(RONDA3)) {
   const i = (pred, desde = 0) => db.log.findIndex((x, j) => j >= desde && pred(x))
   const iSes = i(x => x.tabla === 'sim_sessions' && x.op === 'select')
   const iHist = i(x => x.tabla === 'rpc:sim_trades_de_sesion' || (x.tabla === 'sim_trades' && x.op === 'select'))
-  const iUpd = i(x => x.tabla === 'sim_sessions' && x.op === 'update')
+  const iUpd = i(escribeAdvance)
   const otras = db.log.filter((x, j) => j > iSes && j < iUpd && x.tabla === 'sim_sessions' && x.op === 'select').length
   oraculo('R3-orden', 'advance: lectura de la sesion (balance::text, rev_saldo, status) → lectura del historial → UPDATE con CAS, en ese orden y sin otra lectura de la sesion en medio',
     res.estado === 200 && iSes > -1 && iHist > iSes && iUpd > iHist && otras === 0, db.log.map(x => x.tabla + ':' + x.op).join(' → '))
+  // orden 1-205: el pase de fase lleva a la transaccion de la base (sim_avanzar_fase_v0) EXACTAMENTE lo leido en el paso 1
+  // (el contador y el saldo como texto), que es con lo que la base hace el CAS (pruebas/sim-009.mjs)
+  const pedida = db.log.find(x => x.tabla === RPC_FASE)?.payload
+  oraculo('R3-rpc-cas', 'el pase de fase manda a sim_avanzar_fase_v0 el rev_saldo y el saldo (texto) LEIDOS, y la hija que arma (colgada de la madre)',
+    pedida?.p_session_id === 'cas' && pedida?.p_rev_saldo === 0 && pedida?.p_balance_leido === '111000' && pedida?.p_last_timestamp === 1741100000 && pedida?.p_hija?.challenge_parent_id === 'cas' && pedida?.p_hija?.challenge_phase === 2,
+    JSON.stringify(pedida && { ...pedida, p_hija: pedida.p_hija && Object.keys(pedida.p_hija).length + ' claves' }))
 }
 
 titulo('5 · ronda 3 bis: toda escritura de sim_trades sube el contador (CTO 13-oct)')
@@ -239,7 +258,7 @@ titulo('5 · ronda 3 bis: toda escritura de sim_trades sube el contador (CTO 13-
   for (const [k, c] of Object.entries(RONDA3)) {
     montaReto(c)
     const g = puerta(); let retenido = false
-    db.pausa = ctx => ctx.tabla === 'sim_sessions' && ctx.op === 'update' && !retenido ? (retenido = true, g.p) : null
+    db.pausa = ctx => escribeAdvance(ctx) && !retenido ? (retenido = true, g.p) : null
     const r = pideAdvance(adv, c); await asienta(40)
     const rev0 = madreCas().rev_saldo, saldo0 = madreCas().balance
     const ins = await supabase.from('sim_trades').insert({ id: idR3(), session_id: 'cas', user_id: A, pair: 'EUR/USD', side: 'BUY', lots: 1, pnl: -7000, result: 'LOSS', closed_at: '2025-03-05T12:00:00Z' })

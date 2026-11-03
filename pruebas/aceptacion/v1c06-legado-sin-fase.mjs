@@ -19,7 +19,8 @@ import { banco } from '../banco-motor.mjs'
 
 const TEXTO = 'Esta sesión es del Simulador anterior: solo lectura.'
 const adv = (await importa('pages/api/challenge/advance.js')).default
-const escrituras = () => db.log.filter(l => ['insert', 'update', 'delete', 'upsert'].includes(l.op) && !String(l.tabla).startsWith('storage')).length
+// orden 1-205: el pase de fase escribe por la RPC sim_avanzar_fase_v0 (sim-009): tambien cuenta
+const escrituras = () => db.log.filter(l => (['insert', 'update', 'delete', 'upsert'].includes(l.op) || l.tabla === 'rpc:sim_avanzar_fase_v0') && !String(l.tabla).startsWith('storage')).length
 const tx = x => JSON.stringify(x)
 const madre = extra => sesionSim({ id: 'reto-p', challenge_type: '2F', challenge_phase: 1, capital: 100000, balance: 110000, ...extra })
 const monta = extra => escenario({ perfiles: [perfil(A)], sim_sessions: [madre(extra)], sim_trades: [tradeSim({ session_id: 'reto-p', pnl: 10000, result: 'WIN', closed_at: '2025-03-04T12:00:00Z' })] })

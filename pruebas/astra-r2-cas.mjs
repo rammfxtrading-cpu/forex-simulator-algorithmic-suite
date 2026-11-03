@@ -7,7 +7,7 @@ const initial=()=>escenario({sim_sessions:[sesionSim({id:sid,challenge_type:'2F'
 const request=()=>llama(adv,{method:'POST',token:tok(A),body:{session_id:sid,outcome:'pass',end_timestamp:1741266000}})
 initial();CI.fijaSaldoConfirmado(sid,111000)
 const gate=puerta();let retenido=false
-db.pausa=c=>c.tabla==='sim_sessions'&&c.op==='update'&&!retenido?(retenido=true,gate.p):null
+db.pausa=c=>((c.tabla==='sim_sessions'&&c.op==='update')||c.tabla==='rpc:sim_avanzar_fase_v0')&&!retenido?(retenido=true,gate.p):null
 const r=request();await asienta(50);ver('advance detenido antes de UPDATE',retenido)
 let i=0;const result=[]
 for (const [pnl,time] of [[-7000,'2025-03-05T12:00:00Z'],[7000,'2025-03-05T13:00:00Z']]) {

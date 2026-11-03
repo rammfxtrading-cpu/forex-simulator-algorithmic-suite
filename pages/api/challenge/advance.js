@@ -267,8 +267,10 @@ export default async function handler(req, res) {
   }
 
   // ── Pass parcial: cerrar fase actual y crear la siguiente.
-  //     Transacción manual: marcamos la actual y luego insertamos la siguiente.
-  //     Si el insert falla, revertimos el update (best-effort).
+  //     Orden 1-205 (D07 / PSIMM11-03): las dos escrituras (la madre a passed_phase con el CAS de hoy y la hija) van en
+  //     UNA transaccion de la base, public.sim_avanzar_fase_v0 (sql/sim-009-avanzar-fase-v0.sql): o las dos o ninguna.
+  //     Idempotente por la madre: si ya esta passed_phase con hija (respuesta perdida y reintento, o dos peticiones a la
+  //     vez), devuelve esa hija sin crear otra. Antes era un UPDATE + INSERT + rollback best-effort a mano.
 
   // B1: loggear flotantes descartados antes de cerrar la fase. NO se persisten
   // en sim_trades ni se contabilizan en balance. La hija nace virgen.
@@ -280,16 +282,6 @@ export default async function handler(req, res) {
       discarded_positions: open_positions.length,
     })
   }
-  const { data: closed, error: uErr, cambiado } = await cierraConCAS({
-    status: 'passed_phase',
-    balance: evaluation.balanceNow,
-    last_timestamp: end_timestamp,   // B4: persistir endTime real del cierre
-  })
-
-  if (uErr) {
-    return (registra('challenge/advance', uErr), res.status(500).json({ error: 'Error cerrando fase' }))
-  }
-  if (cambiado) return res.status(409).json(SALDO_CAMBIADO)
 
   const nextPhase = currentPhase + 1
   const nextName = `${stripPhaseSuffix(session.name)} · Fase ${nextPhase}`
@@ -316,30 +308,37 @@ export default async function handler(req, res) {
     last_timestamp: end_timestamp,
   }
 
-  const { data: nextSession, error: iErr } = await supabaseAdmin
-    .from('sim_sessions')
-    .insert(nextPayload)
-    .select('*')
-    .single()
+  // el CAS: el contador y el saldo (como TEXTO de la base: numeric exacto) de la lectura del paso 1
+  const { data: paso, error: aErr } = await supabaseAdmin.rpc('sim_avanzar_fase_v0', {
+    p_session_id: session_id,
+    p_rev_saldo: session.rev_saldo,
+    p_balance_leido: session.balance_texto,
+    p_balance: evaluation.balanceNow,
+    p_last_timestamp: end_timestamp,   // B4: persistir endTime real del cierre
+    p_hija: nextPayload,
+  })
 
-  if (iErr) {
-    registra('challenge/advance', iErr)
-    // Revertir: volver al status que tenia la fase que acabamos de cerrar (active o NULL).
-    await supabaseAdmin
-      .from('sim_sessions')
-      .update({ status: session.status ?? null })
-      .eq('id', session_id)
-
-    return res.status(500).json({
-      error: 'Error creando siguiente fase (se ha revertido el cierre de la actual)',
-    })
+  // un error (o una respuesta que no llega): la transaccion se aplico entera o no se aplico; no se sabe cual,
+  // asi que no se promete nada. Un reintento ve la fase ya pasada (409 con su estado) o la pasa ahora
+  if (aErr || !paso || typeof paso !== 'object') {
+    registra('challenge/advance', aErr ?? new Error('sim_avanzar_fase_v0 sin respuesta'))
+    return res.status(500).json({ error: 'Error pasando a la fase siguiente. Prueba de nuevo.' })
+  }
+  if (paso.resultado === 'saldo_cambiado') return res.status(409).json(SALDO_CAMBIADO)
+  if (paso.resultado === 'cerrada') {
+    return res.status(409).json({ error: 'La sesión ya está cerrada', currentStatus: paso.status })
+  }
+  if (paso.resultado === 'no_existe') return res.status(404).json({ error: 'Sesión no encontrada' })
+  if ((paso.resultado !== 'avanzada' && paso.resultado !== 'ya_avanzada') || !paso.session || !paso.next_session) {
+    registra('challenge/advance', new Error('sim_avanzar_fase_v0: respuesta inesperada'))
+    return res.status(500).json({ error: 'Error pasando a la fase siguiente. Prueba de nuevo.' })
   }
 
   return res.status(200).json({
     ok: true,
     action: 'phase_passed',
-    session: closed,
-    next_session: nextSession,
+    session: paso.session,
+    next_session: paso.next_session,
   })
 }
 

@@ -368,6 +368,34 @@ const RPCS = {
     if (a.p_last_timestamp != null) ses.last_timestamp = a.p_last_timestamp
     return { valor: a.p_trade.id }
   },
+  // sim_avanzar_fase_v0 (sql/sim-009-avanzar-fase-v0.sql, orden 1-205, D07): el pase de fase v0 en UNA transaccion. Aqui,
+  // sincrona (nada se intercala dentro: o todo o nada, como la transaccion con la madre bloqueada). Idempotente por la
+  // madre (ya passed_phase con hija → esa hija), el CAS de hoy, la lista cerrada de claves de la hija. db.falla aplica
+  // ANTES (nada cambia) y db.pierde DESPUES (se aplica y la respuesta no llega), con tabla 'rpc:sim_avanzar_fase_v0'.
+  // ⚠️ Sin grants ni el FOR UPDATE real: los prueba pruebas/sim-009.mjs en PostgreSQL. Lo que modela es el contrato
+  sim_avanzar_fase_v0: a => {
+    const filas = (db.tablas.sim_sessions ??= [])
+    const madre = filas.find(x => x.id === a?.p_session_id)
+    if (!madre) return { valor: { resultado: 'no_existe' } }
+    if (madre.motor_version === 1 || madre.challenge_type == null) return { error: { code: 'P0001', message: `sim_avanzar_fase_v0: la sesion ${madre.id} no es un reto del simulador de hoy; no se ha cambiado nada` } }
+    if (madre.status === 'passed_phase') {
+      const hija = filas.find(h => h.challenge_parent_id === madre.id)
+      if (hija) return { valor: { resultado: 'ya_avanzada', session: copia(madre), next_session: copia(hija) } }
+    }
+    if (madre.status != null && madre.status !== 'active') return { valor: { resultado: 'cerrada', status: madre.status } }
+    if (!igual(madre.rev_saldo ?? 0, a.p_rev_saldo) || !igual(madre.balance, a.p_balance_leido)) return { valor: { resultado: 'saldo_cambiado' } }
+    const CLAVES = 'balance,capital,challenge_parent_id,challenge_phase,challenge_type,date_from,date_to,last_timestamp,name,pair,status,timeframe,user_id'
+    const h = a.p_hija
+    if (!h || typeof h !== 'object' || Object.keys(h).sort().join(',') !== CLAVES) return { error: { code: 'P0001', message: 'sim_avanzar_fase_v0: la fila de la fase siguiente no trae exactamente sus claves; no se ha cambiado nada' } }
+    if (h.challenge_parent_id !== madre.id || h.user_id !== madre.user_id) return { error: { code: 'P0001', message: `sim_avanzar_fase_v0: la fase siguiente no cuelga de la sesion ${madre.id} o no es de su alumna; no se ha cambiado nada` } }
+    const antes = { balance: madre.balance, rev_saldo: madre.rev_saldo }
+    Object.assign(madre, { status: 'passed_phase', balance: a.p_balance, last_timestamp: a.p_last_timestamp })
+    contadorSaldo(madre, antes)
+    const hija = { id: randomUUID(), created_at: new Date().toISOString(), ...copia(h) }
+    contadorSaldo(hija, null)
+    filas.push(hija)
+    return { valor: { resultado: 'avanzada', session: copia(madre), next_session: copia(hija) } }
+  },
 }
 async function rpc(nombre, args = {}) {
   await tick()

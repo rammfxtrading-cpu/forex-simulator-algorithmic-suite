@@ -419,14 +419,15 @@ async function pideFase(b, sid, { primero, pendiente, falla, pierde, incierto })
 
 // ═══════════════════════════════════════════════════════════════════════
 titulo('5 · CAS de advance: el 409 vuelve a pasar por la barrera')
-// la otra pestaña guarda un cierre (trade + saldo) mientras advance espera su UPDATE (veces = cuantas veces)
+// la otra pestaña guarda un cierre (trade + saldo) mientras advance espera su UPDATE (veces = cuantas veces). Orden 1-205: el
+// punto de escritura de advance es el UPDATE con status (fail, ultima fase) o la RPC sim_avanzar_fase_v0 (pase de fase, sim-009)
 async function faseConOtraPestana(sid, pnlOtra, veces = 1, antes = null) {
   const b = await reto(sid)
   retenApi.antes = antes   // despues de reto(): escenario() lo pone a null
   await cierreReto(sid, 11000, 1); await asienta(20)
   let n = 0
   db.pausa = c => {
-    if (!(c.tabla === 'sim_sessions' && c.op === 'update' && c.payload?.status && n < veces)) return null
+    if (!(((c.tabla === 'sim_sessions' && c.op === 'update' && c.payload?.status) || c.tabla === 'rpc:sim_avanzar_fase_v0') && n < veces)) return null
     n++
     db.tablas.sim_trades.push({ ...tradeReto(pnlOtra, 30 + n), session_id: sid })
     madre(sid).balance = Number(madre(sid).balance) + pnlOtra
@@ -467,7 +468,7 @@ async function faseConOtraPestana(sid, pnlOtra, veces = 1, antes = null) {
   await cierreReto(sid, 11000, 1); await asienta(20)
   let hecho = false
   db.pausa = c => {
-    if (!(c.tabla === 'sim_sessions' && c.op === 'update' && c.payload?.status && !hecho)) return null
+    if (!(((c.tabla === 'sim_sessions' && c.op === 'update' && c.payload?.status) || c.tabla === 'rpc:sim_avanzar_fase_v0') && !hecho)) return null
     hecho = true
     for (const [pnl, hora] of [[-7000, '2025-03-04T12:00:00Z'], [7000, '2025-03-04T13:00:00Z']]) {
       db.tablas.sim_trades.push({ ...tradeReto(pnl, 0), closed_at: hora, session_id: sid })
@@ -492,7 +493,7 @@ async function faseConOtraPestana(sid, pnlOtra, veces = 1, antes = null) {
   const { supabase } = await importa('lib/supabase.js')
   let hecho = false
   db.pausa = c => {
-    if (!(c.tabla === 'sim_sessions' && c.op === 'update' && c.payload?.status && !hecho)) return null
+    if (!(((c.tabla === 'sim_sessions' && c.op === 'update' && c.payload?.status) || c.tabla === 'rpc:sim_avanzar_fase_v0') && !hecho)) return null
     hecho = true
     return supabase.from('sim_trades').insert({ ...tradeReto(-7000, 0), closed_at: '2025-03-04T12:00:00Z', session_id: sid }).then(() => null)
   }
