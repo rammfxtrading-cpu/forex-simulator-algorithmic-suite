@@ -98,8 +98,9 @@ titulo('B · la cola de dibujos: el cuerpo REAL de escribeDibujos con la sesion 
 titulo('C · la cola de dibujos: lo encolado lleva la sesion de SU sid')
 {
   const src = readFileSync(path.join(REPO, 'components/_SessionInner.js'), 'utf8')
-  const set = (src.match(/g\.pendientes\.set\(`\$\{sid\}\|\$\{pair\}`,\s*\{[^}]*\}\)/) ?? [''])[0]
-  oraculo('PS8', 'C · g.pendientes.set(…) captura sesionGuardado: sesionDe(sid) (por el id del guardado, no sessionRef)',
+  // orden 1-203: la cola es una por sesion y par (pideGuardadoDibujos); antes, g.pendientes.set de la pagina
+  const set = (src.match(/(?:g\.pendientes\.set|pideGuardadoDibujos)\(`\$\{sid\}\|\$\{pair\}`,\s*\{[^}]*\}/) ?? [''])[0]
+  oraculo('PS8', 'C · lo encolado (g.pendientes.set o pideGuardadoDibujos) captura sesionGuardado: sesionDe(sid) (por el id del guardado, no sessionRef)',
     /sesionGuardado:\s*sesionDe\(sid\)/.test(set) && !/sessionRef/.test(set), set)
   const load = src.indexOf("supabase.from('sim_sessions').select(COLUMNAS_SESION).eq('id',id)")
   oraculo('PS8', 'C · la carga de la sesion la anota en el registro (anotaSesion(data)) junto a sessionRef.current=data',

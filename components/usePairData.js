@@ -21,7 +21,7 @@ import { puedeEscribir } from '../lib/sim/servicio'
 import { avisa, avisaSiError } from '../lib/sim/avisos'
 import { modoV1 } from '../lib/sim/v1/bandera'
 import { sesionDe, resuelveSesion, escribeFirmada } from '../lib/sim/v1/firma-sesion'
-import { esDeLaSesionMontada } from '../lib/sim/sesion-montada'
+import { esDeLaSesionMontada, sesionMontada } from '../lib/sim/sesion-montada'
 import { fetchSessionCandles, setSeriesData, setMasterTime, getMasterTime } from '../lib/sessionData'
 import { fronteraContexto } from '../lib/fronteraContexto'
 import { captureSavedRange, initVisibleRange, restoreSavedRange, restoreOnNewBar } from '../lib/chartViewport'
@@ -50,6 +50,9 @@ export default function usePairData({ id, session, activePair, pairState, chartM
     // orden 1-199 (PSIMM9-04): el marco de ESTE guardado, tomado al pedirlo (antes, al salir de la cola: el de la pantalla
     // de ese momento, que podia ser ya otra sesion); y solo para la sesion montada
     const marcoGuardado=pairTfRef.current[activePairRef.current]||"H1"
+    // orden 1-203 (PSIMM10-02): al ENVIAR, si su sesion sigue montada, el marco de ese momento (un cambio de marco posterior en
+    // la misma sesion no se revierte); si la pantalla ya es de otra sesion (o no se sabe), el tomado al pedirlo (PSIMM9-04)
+    const marcoAlEnviar=()=>{const m=sesionMontada();return m!=null&&m===String(id)?(pairTfRef.current[activePairRef.current]||"H1"):marcoGuardado}
     if(!esDeLaSesionMontada(id,'el avance de la sesión')) return
     return encola(id, async()=>{
       try{
@@ -60,7 +63,7 @@ export default function usePairData({ id, session, activePair, pairState, chartM
         const ses=sesDestino??await resuelveSesion(id)
         if(modoV1(ses)) return
         // nunca hacia atras (SIMGOTO2-02, lib/sim/progreso.js)
-        const r=await conPlazo(escribeFirmada(id,()=>supabase.from('sim_sessions').update({last_timestamp:progresoMonotono(id,ts),timeframe:marcoGuardado}).eq('id',id),ses))
+        const r=await conPlazo(escribeFirmada(id,()=>supabase.from('sim_sessions').update({last_timestamp:progresoMonotono(id,ts),timeframe:marcoAlEnviar()}).eq('id',id),ses))
         if(r===VENCIDO){ avisa('No se ha podido guardar el avance de la sesión. Comprueba tu conexión.'); return }
         avisaSiError('el avance de la sesión')(r)
       }catch(e){ avisa('No se ha podido guardar el avance de la sesión. Comprueba tu conexión.') }

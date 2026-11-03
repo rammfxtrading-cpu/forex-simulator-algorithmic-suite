@@ -49,6 +49,7 @@ import { esLegado, ETIQUETA_LEGADO } from '../lib/sim/legado'
 import { v0CerradaParaV1, TEXTO_SESION_V1_CERRADA } from '../lib/sim/v1/bandera'
 import { anotaSesion, sesionDe, resuelveSesion, escribeFirmada } from '../lib/sim/v1/firma-sesion'
 import { fijaSesionMontada, esDeLaSesionMontada } from '../lib/sim/sesion-montada'
+import { pideGuardadoDibujos, escenaPendienteDibujos } from '../lib/sim/cola-dibujos'
 import { COLUMNAS_SESION } from '../lib/sim/columnas'
 import CloseModal from './CloseModal'
 import PositionOverlay from './PositionOverlay'
@@ -428,7 +429,6 @@ export default function SessionPage({ idDeLaPagina }){
   const saveDrawingsRef = useRef(null)
   // Upsert manual: UPDATE primero, INSERT solo si no existía la fila (sin suponer la clave unica en la base). Si el INSERT
   // choca con ella (23505: otra pestaña la creo entre medias), se vuelve a hacer el UPDATE: lo ultimo queda guardado
-  const guardadoDibujosRef = useRef({ pendientes: new Map(), enVuelo: null })
   const escribeDibujos = async ({ uid, sid, pair, combined, sesionGuardado }) => {
     try {
       // orden 1-195 (H8): en modo v1, con la cabecera de la pantalla v1. Orden 1-197 (PSIMM8-01): firmada con la sesion
@@ -442,16 +442,17 @@ export default function SessionPage({ idDeLaPagina }){
         .eq('pair', pair)
         .select('session_id'), ses)
       const { data: updated, error: upErr } = await actualiza()
-      if (upErr) { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return }
-      if (updated && updated.length > 0) return
+      if (upErr) { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return false }
+      if (updated && updated.length > 0) return true
       const r = await escribeFirmada(sid, () => supabase.from('session_drawings').insert(
         { session_id: sid, user_id: uid, pair, data: combined, updated_at: new Date().toISOString() }
       ), ses)
-      if (!r?.error) return
-      if (r.error.code !== '23505') { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return }
+      if (!r?.error) return true
+      if (r.error.code !== '23505') { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return false }
       const r2 = await actualiza()
-      if (r2?.error) avisa('No se han podido guardar los dibujos. Comprueba tu conexión.')
-    } catch (e) { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.') }
+      if (r2?.error) { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return false }
+      return true
+    } catch (e) { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return false }
   }
   const saveSessionDrawings = useCallback(async () => {
     const uid = userIdRef.current
@@ -476,15 +477,9 @@ export default function SessionPage({ idDeLaPagina }){
       // dos guardados a la vez (el plugin avisa dos veces); sin fila todavia, los dos UPDATE no encontraban nada, los dos
       // hacian INSERT y el segundo chocaba con la clave unica (session_id, pair): 409. Lo que se guarda se toma AQUI (al
       // pedirlo), no al escribir: el de la salida de la pagina no puede leer un grafico ya destruido
-      const g = guardadoDibujosRef.current
-      // orden 1-197: la sesion de ESTE sid (por su id, no la cargada), capturada aqui y llevada en la cola
-      g.pendientes.set(`${sid}|${pair}`, { uid, sid, pair, combined, sesionGuardado: sesionDe(sid) })
-      if (g.enVuelo) return g.enVuelo
-      g.enVuelo = (async () => {
-        try { while (g.pendientes.size) { const [k, v] = g.pendientes.entries().next().value; g.pendientes.delete(k); await escribeDibujos(v) } }
-        finally { g.enVuelo = null }
-      })()
-      return g.enVuelo
+      // orden 1-197: la sesion de ESTE sid (por su id, no la cargada), capturada aqui y llevada en la cola. Orden 1-203
+      // (PSIMM10-01): la cola es UNA por sesion y par (lib/sim/cola-dibujos.js), compartida por las paginas de esa sesion
+      return pideGuardadoDibujos(`${sid}|${pair}`, { uid, sid, pair, combined, sesionGuardado: sesionDe(sid) }, escribeDibujos)
     } catch(e) {}
   }, [exportTools, customDrawingsToJSON, id])
   useEffect(() => { saveDrawingsRef.current = saveSessionDrawings }, [saveSessionDrawings])
@@ -508,9 +503,12 @@ export default function SessionPage({ idDeLaPagina }){
         if (normPair(activePairRef.current) !== loadPairKey) return
         // Pasado el stale-guard: marcamos cargado (solo ahora, no antes del await).
         drawingsLoadedRef.current[`${id}:${loadPairKey}`] = true
-        if(!data?.data || data.data === '[]') return
+        // orden 1-203 (PSIMM10-01): si otra pagina de esta sesion (la que se fue) pidio guardar una escena que la base aun no
+        // tiene confirmada, se parte de esa (es mas nueva que lo leido)
+        const escena = escenaPendienteDibujos(`${id}|${loadPairKey}`) ?? data?.data
+        if(!escena || escena === '[]') return
         try {
-          const parsed = JSON.parse(data.data)
+          const parsed = JSON.parse(escena)
           if(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.v) {
             if(parsed.v && parsed.v !== '[]') importTools(parsed.v)
             if(parsed.c && parsed.c !== '[]') customDrawingsFromJSON(parsed.c)
