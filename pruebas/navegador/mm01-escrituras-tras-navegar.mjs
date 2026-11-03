@@ -11,8 +11,8 @@
  *   2 · en B, el marco por la BARRA (H1) → a B (control: este usa el id del render)
  *   3 · en B, un dibujo → session_drawings de B
  *   4 · en B, un dibujo y, sin esperar al guardado (sale a los 100 ms), router.push a A → ninguna escritura de
- *       session_drawings a A con lo dibujado en B. Se apunta (LIMITE, no cuenta) si ese ultimo dibujo se guarda en B o se
- *       pierde: medido en b5c0410 y en r4j, no se guarda en ninguna de las dos (anterior al arreglo; para el CTO)
+ *       session_drawings a A con lo dibujado en B; y ese ultimo dibujo SE GUARDA EN B (orden 1-201: el «no se guarda» de
+ *       r4j era de esta prueba, que solo miraba los 120 primeros caracteres de data; ahora mira los id de todos)
  * Codigo 0 verde (no hay fallo), 1 rojo (el fallo existe; se apunta a donde fue cada escritura), 2 control roto.
  */
 import { setTimeout as espera } from 'node:timers/promises'
@@ -49,7 +49,10 @@ try {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.url.includes('/rest/v1/')) {
       const u = new URL(req.url), tabla = u.pathname.slice(9), cuerpo = req.postData ? JSON.parse(req.postData) : null
       const destino = (u.searchParams.get('id') ?? u.searchParams.get('session_id') ?? '').replace(/^eq\./, '') || (Array.isArray(cuerpo) ? cuerpo[0] : cuerpo)?.session_id || null
-      esc.push({ metodo: req.method, tabla, destino, cuerpo: tabla === 'session_drawings' ? { data: String(cuerpo?.data ?? '').slice(0, 120) } : cuerpo })
+      // orden 1-201: de session_drawings, los id de TODOS sus dibujos (antes se apuntaban solo los 120 primeros caracteres de
+      // data y el paso 4 no veia un segundo dibujo: falso «no guardado», el R4j-1 que no existia)
+      const ids = (() => { try { return JSON.parse(JSON.parse(cuerpo?.data ?? '{}').v || '[]').map(t => t.id) } catch { return ['(ilegible)'] } })()
+      esc.push({ metodo: req.method, tabla, destino, cuerpo: tabla === 'session_drawings' ? { ids } : cuerpo })
     }
     return original(req)
   }
@@ -101,12 +104,12 @@ try {
   console.log(`    (medido) 4 · escrituras de session_drawings tras dibujar en B y saltar a A: ${JSON.stringify(carrera)}`)
   oraculo('4 · ninguna escritura de session_drawings a A con lo dibujado en B (el guardado sale tras el salto)', carrera.every(e => e.destino !== 'A'), JSON.stringify(carrera.filter(e => e.destino === 'A')))
   // orden 1-199: lo dibujado en B justo antes de salir, nunca en silencio: o se guarda en B o la pantalla lo avisa
-  const enB4 = carrera.some(e => e.destino === 'B' && ultimo && e.cuerpo?.data?.includes(ultimo))
+  const enB4 = carrera.some(e => e.destino === 'B' && ultimo && e.cuerpo?.ids?.includes(ultimo))
   const avisado = /era de otra sesión/.test(await g.E('document.body.innerText'))
   control('4 · el ultimo dibujo de B tiene id', !!ultimo, String(ultimo))
-  // LIMITE medido (anterior a r4j: en b5c0410 tampoco se guardaba, ni en A ni en B): un dibujo terminado menos de ~100 ms
-  // antes de saltar de sesion no se guarda ni se avisa. Se apunta, no cuenta como rojo; para el CTO (orden 1-199, informe)
-  console.log(`    (LIMITE medido, no cuenta) 4 · lo dibujado en B justo antes de salir: ${enB4 ? 'guardado en B' : avisado ? 'no guardado, con aviso' : 'NO guardado y SIN aviso'} · ${JSON.stringify({ ultimo, enB4, avisado })}`)
+  // orden 1-201: con los id completos (control positivo: el primer dibujo se ve en las escrituras del paso 3)
+  control('4 · control positivo: el detector de id ve el dibujo del paso 3 en sus escrituras', dibB.some(e => e.cuerpo?.ids?.length > 0), JSON.stringify(dibB.map(e => e.cuerpo?.ids)))
+  oraculo('4 · lo dibujado en B justo antes de salir se guarda en B (o, si no, se avisa: nunca en silencio)', enB4 || avisado, JSON.stringify({ ultimo, enB4, avisado }))
   console.log(`    (informativo) todas las escrituras REST desde la llegada a B: ${JSON.stringify(esc.map(e => ({ ...e, destino: a(e.destino) })))}`.slice(0, 3000))
 } catch (e) { control('la prueba corrio entera', false, e.stack) }
 sale()
