@@ -19,6 +19,9 @@ const useChallengeFlow = (await importa('components/useChallengeFlow.js')).defau
 // pieza 6 (orden 1-125): la pantalla v1, solo si la prueba la pide (banco({ v1 })); en el codigo de antes no existe
 const useSesionV1 = await importa('components/useSesionV1.js').then(m => m.default, () => null)
 const { nextSessionOpen } = await importa('lib/killzonesDomain.js')
+// orden 1-199: el banco hace de pagina de UNA sesion: como _SessionInner al montarse, fija su sesion montada (en el codigo de
+// antes de r4j no existe: nada)
+const fijaSesionMontada = await importa('lib/sim/sesion-montada.js').then(m => m.fijaSesionMontada, () => null)
 // antes de la orden 1-080 (historicas.sh, contra c470c8f) no existe: irA es el Go to de entonces
 const saltaA = await importa('lib/sim/salto.js').then(m => m.saltaA, () => null)
 const pasoConFrontera = await importa('lib/sim/salto.js').then(m => m.pasoConFrontera ?? null, () => null)
@@ -58,6 +61,7 @@ export function velasEnStorage(par, velas, anios = [], { tramoAbierto = false } 
 // espia(nombre, fn): envuelve las funciones que la pagina pone en las refs puente (checkSLTP, checkLimitOrders,
 // checkChallengeBreach, closePosition) para contar sus llamadas (SIMMOTOR1-01)
 export async function banco({ sesion, par = sesion.pair, balance = Number(sesion.balance), userId = null, v1 = null, espia = null }) {
+  fijaSesionMontada?.(sesion.id)
   const refs = {
     pairState: { current: {} }, chartMap: { current: {} }, sessionRef: { current: sesion }, activePairRef: { current: par },
     pairTfRef: { current: { [par]: 'M1' } }, speedRef: { current: 1 },

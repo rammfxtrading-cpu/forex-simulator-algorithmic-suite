@@ -48,6 +48,7 @@ import { avisa, avisaSiError } from '../lib/sim/avisos'
 import { esLegado, ETIQUETA_LEGADO } from '../lib/sim/legado'
 import { v0CerradaParaV1, TEXTO_SESION_V1_CERRADA } from '../lib/sim/v1/bandera'
 import { anotaSesion, sesionDe, resuelveSesion, escribeFirmada } from '../lib/sim/v1/firma-sesion'
+import { fijaSesionMontada, esDeLaSesionMontada } from '../lib/sim/sesion-montada'
 import { COLUMNAS_SESION } from '../lib/sim/columnas'
 import CloseModal from './CloseModal'
 import PositionOverlay from './PositionOverlay'
@@ -68,9 +69,11 @@ import Estrellas from './Estrellas'
 // duplicar este mapa en otros sitios.
 const TF_SECS = {M1:60, M3:180, M5:300, M15:900, M30:1800, H1:3600, H4:14400, D1:86400}
 
-export default function SessionPage(){
+export default function SessionPage({ idDeLaPagina }){
   const router=useRouter()
-  const {id}=router.query
+  // ORDEN 1-199: el id de ESTA pagina, fijo (pages/session/[id].js la monta con key=id); router.query solo si no llega
+  const id=idDeLaPagina??router.query.id
+  useEffect(()=>{ fijaSesionMontada(id) },[id])
 
   // Auth + check de acceso al Simulador
   const { user: authUser, profile, loading: authLoading, hasAccess, error: authError } = useAuth('simulador_activo')
@@ -452,12 +455,14 @@ export default function SessionPage(){
   }
   const saveSessionDrawings = useCallback(async () => {
     const uid = userIdRef.current
-    const sid = router.query?.id
+    // orden 1-199 (PSIMM9-02): el id de ESTA pagina, no el de router.query (el callback guardaba el router de su creacion)
+    const sid = id
     // Fuente per-par: par ACTIVO (no el principal de sesion), normalizado sin barra.
     // Fallback al par principal si activePairRef aun no se sincronizo (arranca null)
     // -> garantiza no-null para la columna NOT NULL.
     const pair = normPair(activePairRef.current || sessionRef.current?.pair)
     if(!uid || !sid) return
+    if(!esDeLaSesionMontada(sid, 'los dibujos')) return
     try {
       const vendorJson = exportTools()
       const customJson = customDrawingsToJSON()
@@ -481,7 +486,7 @@ export default function SessionPage(){
       })()
       return g.enVuelo
     } catch(e) {}
-  }, [exportTools, customDrawingsToJSON])
+  }, [exportTools, customDrawingsToJSON, id])
   useEffect(() => { saveDrawingsRef.current = saveSessionDrawings }, [saveSessionDrawings])
 
   // Load session drawings — wait for plugin to be fully ready (async init)
@@ -744,7 +749,7 @@ export default function SessionPage(){
           if(tf&&activePairRef.current){
             const n={...pairTfRef.current,[activePairRef.current]:tf}
             pairTfRef.current=n;setPairTf(n)
-            if(id) escribeFirmada(id,()=>supabase.from("sim_sessions").update({timeframe:tf}).eq("id",id)).then(avisaSiError('el marco temporal')).catch(()=>avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.'))
+            if(id&&esDeLaSesionMontada(id,'el marco temporal')) escribeFirmada(id,()=>supabase.from("sim_sessions").update({timeframe:tf}).eq("id",id)).then(avisaSiError('el marco temporal')).catch(()=>avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.'))
           }
           return ''
         })
@@ -755,7 +760,8 @@ export default function SessionPage(){
     }
     window.addEventListener('keydown',onKey)
     return()=>window.removeEventListener('keydown',onKey)
-  },[])
+    // orden 1-199 (PSIMM9-01): atado al id de ESTA pagina (antes [], con el id de la primera carga)
+  },[id])
 
   // ── Session load ──────────────────────────────────────────────────────────────
   useEffect(()=>{
@@ -1915,7 +1921,7 @@ export default function SessionPage(){
       <div className="vidrio" style={s.tfBar}>
         {TF_LIST.map(tf=>(
           <button key={tf} style={{...s.tfBtn,...(activeTf===tf?s.tfActive:{})}}
-            onClick={()=>{const n={...pairTfRef.current,[activePair]:tf};pairTfRef.current=n;setPairTf(n);if(id)escribeFirmada(id,()=>supabase.from("sim_sessions").update({timeframe:tf}).eq("id",id)).then(avisaSiError('el marco temporal')).catch(()=>avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.'))}}
+            onClick={()=>{const n={...pairTfRef.current,[activePair]:tf};pairTfRef.current=n;setPairTf(n);if(id&&esDeLaSesionMontada(id,'el marco temporal'))escribeFirmada(id,()=>supabase.from("sim_sessions").update({timeframe:tf}).eq("id",id)).then(avisaSiError('el marco temporal')).catch(()=>avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.'))}}
           >{tf}</button>
         ))}
         <div style={{flex:1}}/>

@@ -79,7 +79,7 @@ const m = {
   btn: { background: 'linear-gradient(135deg, #1E90FF, #0060cc)', color: '#fff', border: 'none', borderRadius: 8, padding: '12px 28px', fontSize: 13, fontWeight: 700, cursor: 'pointer', letterSpacing: 0.5, boxShadow: '0 4px 30px #1E90FF40', transition: 'opacity .15s' },
 }
 
-export default function SessionPage() {
+export default function SessionPage({ id }) {
   // null = ancho aún desconocido (primer render / SSR) → no renderizar nada
   // para evitar que el simulador parpadee en móvil.
   const [isMobile, setIsMobile] = useState(null)
@@ -93,7 +93,9 @@ export default function SessionPage() {
 
   if (isMobile === null) return null
   if (isMobile) return <MobileNotice />
-  return <SessionInner />
+  // ORDEN 1-199 (PSIMM9-01..04): una pagina por sesion. Con key, al pasar de A a B (router.push, p. ej. el paso de fase del
+  // reto) la de A se desmonta entera (teclado, colas, escena de dibujos, temporizadores) y la de B nace limpia, con su id fijo
+  return <SessionInner key={id} idDeLaPagina={id} />
 }
 
 export async function getServerSideProps(context) {

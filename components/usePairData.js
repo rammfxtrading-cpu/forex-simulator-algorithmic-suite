@@ -21,6 +21,7 @@ import { puedeEscribir } from '../lib/sim/servicio'
 import { avisa, avisaSiError } from '../lib/sim/avisos'
 import { modoV1 } from '../lib/sim/v1/bandera'
 import { sesionDe, resuelveSesion, escribeFirmada } from '../lib/sim/v1/firma-sesion'
+import { esDeLaSesionMontada } from '../lib/sim/sesion-montada'
 import { fetchSessionCandles, setSeriesData, setMasterTime, getMasterTime } from '../lib/sessionData'
 import { fronteraContexto } from '../lib/fronteraContexto'
 import { captureSavedRange, initVisibleRange, restoreSavedRange, restoreOnNewBar } from '../lib/chartViewport'
@@ -46,6 +47,10 @@ export default function usePairData({ id, session, activePair, pairState, chartM
     // escritura de last_timestamp sale hasta que termina la anterior, y su valor se calcula al salir (el mayor hasta
     // entonces). Asi una peticion antigua no llega despues de una nueva. Lo que no cubre (otra pestaña, otro navegador)
     // lo cierra la sim-005 en la base
+    // orden 1-199 (PSIMM9-04): el marco de ESTE guardado, tomado al pedirlo (antes, al salir de la cola: el de la pantalla
+    // de ese momento, que podia ser ya otra sesion); y solo para la sesion montada
+    const marcoGuardado=pairTfRef.current[activePairRef.current]||"H1"
+    if(!esDeLaSesionMontada(id,'el avance de la sesión')) return
     return encola(id, async()=>{
       try{
         // orden 1-117: con plazo; sin respuesta, la cola sigue (el progreso se vuelve a guardar en el siguiente)
@@ -55,7 +60,7 @@ export default function usePairData({ id, session, activePair, pairState, chartM
         const ses=sesDestino??await resuelveSesion(id)
         if(modoV1(ses)) return
         // nunca hacia atras (SIMGOTO2-02, lib/sim/progreso.js)
-        const r=await conPlazo(escribeFirmada(id,()=>supabase.from('sim_sessions').update({last_timestamp:progresoMonotono(id,ts),timeframe:pairTfRef.current[activePairRef.current]||"H1"}).eq('id',id),ses))
+        const r=await conPlazo(escribeFirmada(id,()=>supabase.from('sim_sessions').update({last_timestamp:progresoMonotono(id,ts),timeframe:marcoGuardado}).eq('id',id),ses))
         if(r===VENCIDO){ avisa('No se ha podido guardar el avance de la sesión. Comprueba tu conexión.'); return }
         avisaSiError('el avance de la sesión')(r)
       }catch(e){ avisa('No se ha podido guardar el avance de la sesión. Comprueba tu conexión.') }

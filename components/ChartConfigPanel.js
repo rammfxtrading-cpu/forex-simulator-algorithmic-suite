@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../lib/supabase'
 import { avisa, avisaSiError } from '../lib/sim/avisos'
 import { escribeFirmada } from '../lib/sim/v1/firma-sesion'
+import { esDeLaSesionMontada } from '../lib/sim/sesion-montada'
 
 const DEFAULT_CONFIG = {
   bullCandleBody:   '#26a69a',
@@ -25,6 +26,8 @@ export function useChartConfig({ sessionId, userId }) {
 
   useEffect(() => {
     if (!sessionId || !userId) return
+    // orden 1-199 (PSIMM9-03): una lectura de OTRA sesion que llega tarde no pisa la configuracion de esta
+    let vigente = true
     const load = async () => {
       // Try session config first
       const { data: sc } = await supabase
@@ -32,6 +35,7 @@ export function useChartConfig({ sessionId, userId }) {
         .select('config')
         .eq('session_id', sessionId)
         .maybeSingle()
+      if (!vigente) return
       if (sc?.config && Object.keys(sc.config).length > 0) {
         setConfig({ ...DEFAULT_CONFIG, ...sc.config })
         setLoaded(true)
@@ -43,17 +47,20 @@ export function useChartConfig({ sessionId, userId }) {
         .select('config')
         .eq('user_id', userId)
         .maybeSingle()
+      if (!vigente) return
       if (uc?.config && Object.keys(uc.config).length > 0) {
         setConfig({ ...DEFAULT_CONFIG, ...uc.config })
       }
       setLoaded(true)
     }
     load()
+    return () => { vigente = false }
   }, [sessionId, userId])
 
   const saveConfig = async (newConfig) => {
     setConfig(newConfig)
     if (!sessionId || !userId) return
+    if (!esDeLaSesionMontada(sessionId, 'la configuración del gráfico')) return
     escribeFirmada(sessionId, () => supabase.from('session_chart_config').upsert(
       { session_id: sessionId, user_id: userId, config: newConfig, updated_at: new Date().toISOString() },
       { onConflict: 'session_id' }
