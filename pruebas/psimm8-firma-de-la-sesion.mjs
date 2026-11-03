@@ -77,21 +77,36 @@ titulo('B · la cola de dibujos: el cuerpo REAL de escribeDibujos con la sesion 
   const i = src.indexOf('  const escribeDibujos = '), j = src.indexOf('  const saveSessionDrawings =', i)
   ver('control: el cuerpo de escribeDibujos esta en _SessionInner.js', i > 0 && j > i)
   const cuerpo = src.slice(i, j)
-  for (const etapa of [0, 1, 2]) {
-    const envios = [], avisos = [], sessionRef = { current: { id: 'sA', motor_version: 1 } }
-    let n = 0
+  // orden 1-204 (r4l): escribeDibujos con concurrencia optimista; si el cuerpo es el de antes de r4l (sin versionDibujos), la
+  // secuencia de antes (UPDATE vacio → INSERT 23505 → UPDATE); si no, los dos caminos nuevos: CONFLICTO (UPDATE con el
+  // updated_at esperado → 0 filas → relectura → UPDATE) y FILA YA EXISTENTE (INSERT → 23505 → relectura → UPDATE)
+  const CD = await opcional('lib/sim/cola-dibujos.js')
+  const optimista = /versionDibujos\(/.test(cuerpo) && CD?.versionDibujos
+  const caminos = optimista ? [['conflicto', k => CD.confirmaDibujos(k, '{"v":"[]"}', '2026-11-03T08:00:00.000Z')], ['fila-existente', k => CD.marcaAusenteDibujos(k)]] : [['antes', () => {}]]
+  for (const [camino, prepara] of caminos) for (const etapa of [0, 1, 2]) {
+    const envios = [], avisos = [], sessionRef = { current: { id: 'sA', motor_version: 1 } }, sid = `sA-${camino}-${etapa}`
+    prepara(`${sid}|EURUSD`)
+    let n = 0, escrituras = 0
     const sb = { from() {
-      const q = { op: null, h: 'etapa1-1', update() { q.op = 'update'; return q }, insert() { q.op = 'insert'; return q }, eq() { return q }, select() { return q },
+      const q = { op: null, h: 'etapa1-1', update() { q.op = 'update'; return q }, insert() { q.op = 'insert'; return q }, eq() { return q }, select() { return q }, maybeSingle() { return q },
         setHeader(k, v) { if (k === 'x-sim-cliente') q.h = v; return q },
-        then(ok, ko) { n++; envios.push([q.op, q.h]); if (etapa === n) sessionRef.current = { id: 'sB', motor_version: 0 }
-          return Promise.resolve(n === 1 ? { data: [], error: null } : n === 2 ? { data: null, error: { code: '23505' } } : { data: [{ session_id: 'sA' }], error: null }).then(ok, ko) } }
+        then(ok, ko) {
+          let r
+          if (q.op === null) r = { data: { data: '{"v":"[]"}', updated_at: '2026-11-03T08:00:01.000Z' }, error: null }          // la relectura
+          else {
+            escrituras++; envios.push([q.op, q.h]); if (etapa === escrituras) sessionRef.current = { id: 'sB', motor_version: 0 }
+            if (!optimista) r = escrituras === 1 ? { data: [], error: null } : escrituras === 2 ? { data: null, error: { code: '23505' } } : { data: [{ session_id: sid }], error: null }
+            else if (q.op === 'insert') r = { data: null, error: { code: '23505' } }
+            else r = escrituras === 1 && camino === 'conflicto' ? { data: [], error: null } : { data: [{ session_id: sid, updated_at: '2026-11-03T08:00:02.000Z' }], error: null }
+          }
+          n++; return Promise.resolve(r).then(ok, ko) } }
       return q } }
-    // lo que el cuerpo use, real: firmaV1 (r4h) o escribeFirmada/resuelveSesion (r4i)
-    const fun = new Function('supabase', 'firmaV1', 'sessionRef', 'avisa', 'escribeFirmada', 'resuelveSesion', cuerpo + ';return escribeDibujos')(
-      sb, BA.firmaV1, sessionRef, x => avisos.push(x), FS?.escribeFirmada, FS?.resuelveSesion)
-    await fun({ uid: A, sid: 'sA', pair: 'EURUSD', combined: '[]', sesionGuardado: { id: 'sA', motor_version: 1 } })
-    oraculo('PS8', `B · UPDATE vacio → INSERT 23505 → UPDATE, la cargada pasa a una v0 ${etapa ? `tras el await ${etapa}` : '(sin cambio: control)'}: los tres con v1/1 y sin aviso`,
-      envios.length === 3 && envios.every(e => e[1] === V1) && avisos.length === 0, tx({ envios, avisos }))
+    const fun = new Function('supabase', 'firmaV1', 'sessionRef', 'avisa', 'escribeFirmada', 'resuelveSesion', 'versionDibujos', 'confirmaDibujos', 'marcaAusenteDibujos', 'fusionaEscenas', cuerpo + ';return escribeDibujos')(
+      sb, BA.firmaV1, sessionRef, x => avisos.push(x), FS?.escribeFirmada, FS?.resuelveSesion, CD?.versionDibujos, CD?.confirmaDibujos, CD?.marcaAusenteDibujos, CD?.fusionaEscenas)
+    const ok = await fun({ uid: A, sid, pair: 'EURUSD', combined: '{"v":"[]"}', sesionGuardado: { id: sid, motor_version: 1 } })
+    const espera = optimista ? 2 : 3
+    oraculo('PS8', `B · ${camino === 'antes' ? 'UPDATE vacio → INSERT 23505 → UPDATE' : camino === 'conflicto' ? 'UPDATE con version → 0 filas → relectura → UPDATE' : 'INSERT → 23505 → relectura → UPDATE'}, la cargada pasa a una v0 ${etapa ? `tras la escritura ${etapa}` : '(sin cambio: control)'}: las ${espera} escrituras con v1/1, guardado y sin aviso`,
+      envios.length === espera && envios.every(e => e[1] === V1) && avisos.length === 0 && ok !== false, tx({ envios, avisos, ok }))
   }
 }
 
@@ -99,7 +114,7 @@ titulo('C · la cola de dibujos: lo encolado lleva la sesion de SU sid')
 {
   const src = readFileSync(path.join(REPO, 'components/_SessionInner.js'), 'utf8')
   // orden 1-203: la cola es una por sesion y par (pideGuardadoDibujos); antes, g.pendientes.set de la pagina
-  const set = (src.match(/(?:g\.pendientes\.set|pideGuardadoDibujos)\(`\$\{sid\}\|\$\{pair\}`,\s*\{[^}]*\}/) ?? [''])[0]
+  const set = (src.match(/(?:g\.pendientes\.set|pideGuardadoDibujos)\((?:`\$\{sid\}\|\$\{pair\}`|claveD),\s*\{[^}]*\}/) ?? [''])[0]
   oraculo('PS8', 'C · lo encolado (g.pendientes.set o pideGuardadoDibujos) captura sesionGuardado: sesionDe(sid) (por el id del guardado, no sessionRef)',
     /sesionGuardado:\s*sesionDe\(sid\)/.test(set) && !/sessionRef/.test(set), set)
   const load = src.indexOf("supabase.from('sim_sessions').select(COLUMNAS_SESION).eq('id',id)")
@@ -118,7 +133,7 @@ titulo('D · useChartConfig real: la sesion de sessionId, no la del estado de la
     db.log.length = 0
     await caja.valor.saveConfig({ bgColor: '#000000' })
     await asienta(40)
-    const sc = db.log.filter(l => l.tabla === 'session_chart_config' && l.op === 'upsert')
+    const sc = db.log.filter(l => l.tabla === 'session_chart_config' && (l.op === 'upsert' || l.op === 'update' || l.op === 'insert'))
     oraculo('PS8', `D · ${que}: session_chart_config de sessionId ${espera ? `con ${espera}` : 'sin cabecera propia'}`,
       sc.length === 1 && cab(sc[0]) === espera, tx(sc.map(l => [l.op, cab(l)])))
     caja.raiz.desmonta?.()

@@ -61,8 +61,8 @@ titulo('B · PSIMM9-03: useChartConfig real, la lectura tardia de A no pisa la c
   oraculo('PS9', 'B · al llegar tarde la lectura de A, la configuracion sigue siendo la de B (#112233)', caja.valor.config.bgColor === '#112233', tx(caja.valor.config))
   db.log.length = 0
   await caja.valor.saveConfig({ ...caja.valor.config, grid: true }); await asienta(50)
-  const env = db.log.filter(x => x.tabla === 'session_chart_config' && x.op === 'upsert')
-  oraculo('PS9', 'B · el guardado de B (cuadricula) va a B con el color de B, no el de A', env.length === 1 && env[0].payload.session_id === b.id && env[0].payload.config.bgColor === '#112233' && env[0].payload.config.grid === true, tx(env.map(e => e.payload)))
+  const env = db.log.filter(x => x.tabla === 'session_chart_config' && (x.op === 'upsert' || x.op === 'update' || x.op === 'insert'))
+  oraculo('PS9', 'B · el guardado de B (cuadricula) va a B con el color de B, no el de A', env.length === 1 && (env[0].payload.session_id ?? (env[0].filtros.find(f => f.startsWith('session_id=eq.')) ?? '').slice(14)) === b.id && env[0].payload.config.bgColor === '#112233' && env[0].payload.config.grid === true, tx(env.map(e => e.payload)))
   db.pausa = null; caja.raiz.desmonta?.()
 }
 
@@ -101,7 +101,7 @@ titulo('D · la aserción: con B montada, una escritura pedida para A no sale y 
   const { caja } = montaProgreso(a, 'M15'); await asienta(30)
   fija(b.id); AV.vaciaAvisos(); db.log.length = 0
   await cc.valor.saveConfig({ bgColor: '#000000' }); await caja.valor.saveProgress(1772532000); await asienta(40)
-  const sc = db.log.filter(x => x.tabla === 'session_chart_config' && x.op === 'upsert'), up = db.log.filter(x => x.tabla === 'sim_sessions' && x.op === 'update')
+  const sc = db.log.filter(x => x.tabla === 'session_chart_config' && (x.op === 'upsert' || x.op === 'update' || x.op === 'insert')), up = db.log.filter(x => x.tabla === 'sim_sessions' && x.op === 'update')
   oraculo('PS9', 'D · configuracion y progreso de A con B montada: ninguna escritura a session_chart_config ni a sim_sessions, y dos avisos',
     sc.length === 0 && up.length === 0 && leeAvisos().some(t => /la configuración del gráfico: era de otra sesión/.test(t)) && leeAvisos().some(t => /el avance de la sesión: era de otra sesión/.test(t)),
     tx({ sc: sc.length, up: up.length, avisos: leeAvisos() }))
@@ -112,7 +112,7 @@ titulo('E · PSIMM9-01/02 en el texto: una pagina por sesion, el id de la pagina
 {
   const pg = readFileSync(path.join(REPO, 'pages/session/[id].js'), 'utf8'), si = readFileSync(path.join(REPO, 'components/_SessionInner.js'), 'utf8')
   oraculo('PS9', 'E · pages/session/[id].js: SessionPage({ id }) y <SessionInner key={id} idDeLaPagina={id} />', /export default function SessionPage\(\{ id \}\)/.test(pg) && /<SessionInner key=\{id\} idDeLaPagina=\{id\} \/>/.test(pg), '')
-  oraculo('PS9', 'E · _SessionInner: el id es idDeLaPagina (router.query solo si no llega) y fija la sesion montada', /const id=idDeLaPagina\?\?router\.query\.id/.test(si) && /useEffect\(\(\)=>\{ fijaSesionMontada\(id\) \},\[id\]\)/.test(si), '')
+  oraculo('PS9', 'E · _SessionInner: el id es idDeLaPagina (router.query solo si no llega) y fija la sesion montada', /const id=idDeLaPagina\?\?router\.query\.id/.test(si) && /useEffect\(\(\)=>\{ fijaSesionMontada\(id(,\{.*\})?\) \},\[id\]\)/.test(si), '')
   const iK = si.indexOf("window.addEventListener('keydown',onKey)"), tras = si.slice(iK, iK + 400)
   oraculo('PS9', 'E · la tecla del marco: su efecto depende de [id] (antes [], con el id de la primera carga)', iK > 0 && /\n  \},\[id\]\)/.test(tras), tras.slice(0, 200))
   const i = si.indexOf('  const saveSessionDrawings = useCallback'), j = si.indexOf('  useEffect(() => { saveDrawingsRef.current = saveSessionDrawings }', i), cuerpo = si.slice(i, j).replace(/\/\/[^\n]*/g, '')   // sin comentarios

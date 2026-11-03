@@ -77,7 +77,7 @@ for (const destino of ['misma', 'otra']) {
 titulo('C · el texto: la cola por sesion y par en el guardado y en la carga')
 {
   const si = readFileSync(path.join(REPO, 'components/_SessionInner.js'), 'utf8')
-  oraculo('PS10', 'C · saveSessionDrawings encola con pideGuardadoDibujos(`${sid}|${pair}`, …) y ya no hay una cola por pagina (guardadoDibujosRef)', /return pideGuardadoDibujos\(`\$\{sid\}\|\$\{pair\}`, \{ uid, sid, pair, combined, sesionGuardado: sesionDe\(sid\) \}, escribeDibujos\)/.test(si) && !/guardadoDibujosRef/.test(si), '')
-  oraculo('PS10', 'C · la carga de dibujos adopta la escena pendiente de esa sesion y par antes que la de la base', /const escena = escenaPendienteDibujos\(`\$\{id\}\|\$\{loadPairKey\}`\) \?\? data\?\.data/.test(si), '')
+  oraculo('PS10', 'C · saveSessionDrawings encola con pideGuardadoDibujos(`${sid}|${pair}`, …) y ya no hay una cola por pagina (guardadoDibujosRef)', /return pideGuardadoDibujos\((`\$\{sid\}\|\$\{pair\}`|claveD), \{ uid, sid, pair, combined, (base: baseD, )?sesionGuardado: sesionDe\(sid\) \}, escribeDibujos\)/.test(si) && /const claveD = `\$\{sid\}\|\$\{pair\}`|`\$\{sid\}\|\$\{pair\}`, \{/.test(si) && !/guardadoDibujosRef/.test(si), '')
+  oraculo('PS10', 'C · la carga de dibujos adopta la escena pendiente de esa sesion y par antes que la de la base (desde r4l, por lecturaDibujos, que ademas descarta una lectura mas vieja que la version conocida)', /const escena = (escenaPendienteDibujos\(`\$\{id\}\|\$\{loadPairKey\}`\) \?\? data\?\.data|lecturaDibujos\(`\$\{id\}\|\$\{loadPairKey\}`, data\))/.test(si), '')
 }
 fin()

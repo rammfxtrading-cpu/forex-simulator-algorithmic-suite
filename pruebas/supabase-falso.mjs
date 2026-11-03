@@ -123,6 +123,8 @@ class Q {
   delete(o = {}) { this.op = 'delete'; if (o.count) this.contar = true; return this }
   eq(c, v) { this.desc.push(`${c}=eq.${v}`); this.filtros.push(f => igual(f[c], v)); return this }
   neq(c, v) { this.desc.push(`${c}=neq.${v}`); this.filtros.push(f => f[c] !== v); return this }
+  // is(col, null) de PostgREST (col=is.null): NULL casa (orden 1-204, r4l: la condicion sobre un updated_at nulo)
+  is(c, v) { this.desc.push(`${c}=is.${v}`); this.filtros.push(f => v === null ? f[c] == null : f[c] === v); return this }
   in(c, a) { this.desc.push(`${c}=in.(${a})`); this.filtros.push(f => a.includes(f[c])); return this }
   // comparaciones como el orden de este doble (texto): ISO-8601 y uuid ordenan igual
   // que en Postgres si todos tienen el mismo formato. NULL no casa con nada.

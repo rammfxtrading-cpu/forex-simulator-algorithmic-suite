@@ -49,7 +49,7 @@ import { esLegado, ETIQUETA_LEGADO } from '../lib/sim/legado'
 import { v0CerradaParaV1, TEXTO_SESION_V1_CERRADA } from '../lib/sim/v1/bandera'
 import { anotaSesion, sesionDe, resuelveSesion, escribeFirmada } from '../lib/sim/v1/firma-sesion'
 import { fijaSesionMontada, esDeLaSesionMontada } from '../lib/sim/sesion-montada'
-import { pideGuardadoDibujos, escenaPendienteDibujos } from '../lib/sim/cola-dibujos'
+import { pideGuardadoDibujos, versionDibujos, confirmaDibujos, marcaAusenteDibujos, lecturaDibujos, fusionaEscenas } from '../lib/sim/cola-dibujos'
 import { COLUMNAS_SESION } from '../lib/sim/columnas'
 import CloseModal from './CloseModal'
 import PositionOverlay from './PositionOverlay'
@@ -74,7 +74,10 @@ export default function SessionPage({ idDeLaPagina }){
   const router=useRouter()
   // ORDEN 1-199: el id de ESTA pagina, fijo (pages/session/[id].js la monta con key=id); router.query solo si no llega
   const id=idDeLaPagina??router.query.id
-  useEffect(()=>{ fijaSesionMontada(id) },[id])
+  // orden 1-204 (PSIMM11-02): la generacion de ESTE montaje y como leer su marco (el progreso de una pagina vieja de esta sesion
+  // lo usa, lib/sim/sesion-montada.js)
+  const generacionRef=useRef(null); if(!generacionRef.current) generacionRef.current={}
+  useEffect(()=>{ fijaSesionMontada(id,{gen:generacionRef.current,marco:()=>pairTfRef.current?.[activePairRef.current]||"H1"}) },[id])
 
   // Auth + check de acceso al Simulador
   const { user: authUser, profile, loading: authLoading, hasAccess, error: authError } = useAuth('simulador_activo')
@@ -429,30 +432,52 @@ export default function SessionPage({ idDeLaPagina }){
   const saveDrawingsRef = useRef(null)
   // Upsert manual: UPDATE primero, INSERT solo si no existía la fila (sin suponer la clave unica en la base). Si el INSERT
   // choca con ella (23505: otra pestaña la creo entre medias), se vuelve a hacer el UPDATE: lo ultimo queda guardado
-  const escribeDibujos = async ({ uid, sid, pair, combined, sesionGuardado }) => {
+  // orden 1-204 (r4l): por sesion y par, la ultima escena de ESTA pagina (la cargada o la ultima pedida): la base de su siguiente guardado
+  const baseDibujosRef = useRef({})
+  const escribeDibujos = async ({ uid, sid, pair, combined, base, sesionGuardado }) => {
+    // orden 1-195 (H8): en modo v1, con la cabecera de la pantalla v1. Orden 1-197 (PSIMM8-01): firmada con la sesion A LA QUE
+    // VA (sid), capturada al pedir el guardado. Orden 1-204 (r4l, PSIMM11-01): CONCURRENCIA OPTIMISTA sobre updated_at: cada
+    // UPDATE lleva el updated_at que espera (lib/sim/cola-dibujos.js); si la base ya tiene otro (otra pestaña), se relee, se
+    // fusiona (tres vias por id) y se reintenta. Nunca se pisa algo mas nuevo. Sin fila, INSERT (y si choca, 23505, se relee)
+    const clave = `${sid}|${pair}`
+    const falla = () => { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return false }
     try {
-      // orden 1-195 (H8): en modo v1, con la cabecera de la pantalla v1. Orden 1-197 (PSIMM8-01): firmada con la sesion
-      // A LA QUE VA (sid), capturada al pedir el guardado (sesionGuardado), nunca con la que este cargada al salir
-      // (sessionRef cambia si se navega a otra sesion con el guardado pendiente). El UPDATE, el INSERT y el reintento, igual
       const ses = sesionGuardado ?? await resuelveSesion(sid)
-      const actualiza = () => escribeFirmada(sid, () => supabase
-        .from('session_drawings')
-        .update({ user_id: uid, pair, data: combined, updated_at: new Date().toISOString() })
-        .eq('session_id', sid)
-        .eq('pair', pair)
-        .select('session_id'), ses)
-      const { data: updated, error: upErr } = await actualiza()
-      if (upErr) { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return false }
-      if (updated && updated.length > 0) return true
-      const r = await escribeFirmada(sid, () => supabase.from('session_drawings').insert(
-        { session_id: sid, user_id: uid, pair, data: combined, updated_at: new Date().toISOString() }
-      ), ses)
-      if (!r?.error) return true
-      if (r.error.code !== '23505') { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return false }
-      const r2 = await actualiza()
-      if (r2?.error) { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return false }
-      return true
-    } catch (e) { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return false }
+      const lee = async () => { const r = await supabase.from('session_drawings').select('data,updated_at').eq('session_id', sid).eq('pair', pair).maybeSingle(); return r }
+      // lo que la pagina cambio respecto de SU base, sobre la version conocida (lo que otras pestañas guardaron no se borra)
+      const v0 = versionDibujos(clave)
+      let escena = base !== undefined && v0?.existe && v0.combined !== base ? fusionaEscenas(base, combined, v0.combined) : combined
+      for (let intento = 0; intento < 8; intento++) {
+        const v = versionDibujos(clave), ahora = new Date().toISOString()
+        if (!v) {   // nunca leida: primero la fila (y su updated_at); sin base, lo local manda y lo nuevo de la base se conserva
+          const { data: fila, error } = await lee()
+          if (error) return falla()
+          if (fila) { escena = fusionaEscenas(null, escena, fila.data); confirmaDibujos(clave, fila.data, fila.updated_at) } else marcaAusenteDibujos(clave)
+          continue
+        }
+        if (v.existe) {   // la fila existe: UPDATE con el updated_at esperado (o is null si la fila no lo tiene)
+          const r = await escribeFirmada(sid, () => { const q = supabase.from('session_drawings')
+            .update({ user_id: uid, pair, data: escena, updated_at: ahora })
+            .eq('session_id', sid).eq('pair', pair)
+            return (v.updated_at ? q.eq('updated_at', v.updated_at) : q.is('updated_at', null)).select('session_id,updated_at') }, ses)
+          if (r?.error) return falla()
+          if (r?.data?.length) { confirmaDibujos(clave, escena, r.data[0].updated_at ?? ahora); return true }
+        } else {
+          const r = await escribeFirmada(sid, () => supabase.from('session_drawings').insert(
+            { session_id: sid, user_id: uid, pair, data: escena, updated_at: ahora }
+          ).select('session_id,updated_at'), ses)
+          if (!r?.error) { const f = Array.isArray(r.data) ? r.data[0] : r.data; confirmaDibujos(clave, escena, f?.updated_at ?? ahora); return true }
+          if (r.error.code !== '23505') return falla()
+        }
+        // otra escritura por medio (0 filas con el updated_at esperado, o la fila ya existia): releer y fusionar sobre la base
+        const { data: fila, error } = await lee()
+        if (error) return falla()
+        if (!fila) { marcaAusenteDibujos(clave); continue }
+        escena = fusionaEscenas(v.combined, escena, fila.data)
+        confirmaDibujos(clave, fila.data, fila.updated_at)
+      }
+      return falla()
+    } catch (e) { return falla() }
   }
   const saveSessionDrawings = useCallback(async () => {
     const uid = userIdRef.current
@@ -479,7 +504,10 @@ export default function SessionPage({ idDeLaPagina }){
       // pedirlo), no al escribir: el de la salida de la pagina no puede leer un grafico ya destruido
       // orden 1-197: la sesion de ESTE sid (por su id, no la cargada), capturada aqui y llevada en la cola. Orden 1-203
       // (PSIMM10-01): la cola es UNA por sesion y par (lib/sim/cola-dibujos.js), compartida por las paginas de esa sesion
-      return pideGuardadoDibujos(`${sid}|${pair}`, { uid, sid, pair, combined, sesionGuardado: sesionDe(sid) }, escribeDibujos)
+      // orden 1-204 (r4l): con su BASE (la escena de la que partia esta pagina para esta sesion y par)
+      const claveD = `${sid}|${pair}`, baseD = baseDibujosRef.current[claveD]
+      baseDibujosRef.current[claveD] = combined
+      return pideGuardadoDibujos(claveD, { uid, sid, pair, combined, base: baseD, sesionGuardado: sesionDe(sid) }, escribeDibujos)
     } catch(e) {}
   }, [exportTools, customDrawingsToJSON, id])
   useEffect(() => { saveDrawingsRef.current = saveSessionDrawings }, [saveSessionDrawings])
@@ -496,16 +524,17 @@ export default function SessionPage({ idDeLaPagina }){
       // en el mismo flush -> el ref aun apuntaria al par viejo.
       const loadPairKey = normPair(activePair)
       try {
-        const { data } = await supabase.from('session_drawings').select('data').eq('session_id', id).eq('pair', loadPairKey).order('updated_at', { ascending: false }).limit(1).maybeSingle()
+        const { data } = await supabase.from('session_drawings').select('data,updated_at').eq('session_id', id).eq('pair', loadPairKey).order('updated_at', { ascending: false }).limit(1).maybeSingle()
         // Stale-guard: si el usuario cambio de par durante el await, abortar
         // para no inyectar drawings del par viejo en el plugin del nuevo.
         // Aqui si el ref: tras el await ya esta sincronizado.
         if (normPair(activePairRef.current) !== loadPairKey) return
         // Pasado el stale-guard: marcamos cargado (solo ahora, no antes del await).
         drawingsLoadedRef.current[`${id}:${loadPairKey}`] = true
-        // orden 1-203 (PSIMM10-01): si otra pagina de esta sesion (la que se fue) pidio guardar una escena que la base aun no
-        // tiene confirmada, se parte de esa (es mas nueva que lo leido)
-        const escena = escenaPendienteDibujos(`${id}|${loadPairKey}`) ?? data?.data
+        // orden 1-203 (PSIMM10-01) y 1-204 (PSIMM11-01): la escena que vale: la pendiente sin confirmar de otra pagina de esta
+        // sesion, o la version conocida si es mas nueva que lo leido (una lectura vieja se descarta), o lo leido
+        const escena = lecturaDibujos(`${id}|${loadPairKey}`, data)
+        baseDibujosRef.current[`${id}|${loadPairKey}`] = escena ?? undefined
         if(!escena || escena === '[]') return
         try {
           const parsed = JSON.parse(escena)
@@ -815,6 +844,7 @@ export default function SessionPage({ idDeLaPagina }){
   // Datos y chart del par: saveProgress, loadPair y updateChart viven en usePairData
   // (Fase 7, Corte E). API devuelta con los mismos nombres: ningún call-site cambia.
   const { saveProgress, loadPair, updateChart, ponAlDia } = usePairData({
+    generacion: generacionRef.current,
     id, session, activePair,
     pairState, chartMap, sessionRef, activePairRef, pairTfRef, speedRef,
     checkSLTPRef, checkLimitOrdersRef, checkChallengeBreachRef,

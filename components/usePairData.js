@@ -21,7 +21,7 @@ import { puedeEscribir } from '../lib/sim/servicio'
 import { avisa, avisaSiError } from '../lib/sim/avisos'
 import { modoV1 } from '../lib/sim/v1/bandera'
 import { sesionDe, resuelveSesion, escribeFirmada } from '../lib/sim/v1/firma-sesion'
-import { esDeLaSesionMontada, sesionMontada } from '../lib/sim/sesion-montada'
+import { esDeLaSesionMontada, instanciaMontada } from '../lib/sim/sesion-montada'
 import { fetchSessionCandles, setSeriesData, setMasterTime, getMasterTime } from '../lib/sessionData'
 import { fronteraContexto } from '../lib/fronteraContexto'
 import { captureSavedRange, initVisibleRange, restoreSavedRange, restoreOnNewBar } from '../lib/chartViewport'
@@ -29,7 +29,7 @@ import { applyFullRender, applyTickUpdate, applyNewBarUpdate } from '../lib/char
 import { computePhantomsNeeded } from '../lib/sessionUi'
 import { fechaCorta, listaDiasCortos } from '../lib/mercado/calidad.mjs'
 
-export default function usePairData({ id, session, activePair, pairState, chartMap, sessionRef, activePairRef, pairTfRef, speedRef, checkSLTPRef, checkLimitOrdersRef, checkChallengeBreachRef, setIsPlaying, setCurrentTime, setProgress, setCurrentPrice, setDataReady, setTick, exportTools, refrescaReto, v1Ref }){
+export default function usePairData({ generacion, id, session, activePair, pairState, chartMap, sessionRef, activePairRef, pairTfRef, speedRef, checkSLTPRef, checkLimitOrdersRef, checkChallengeBreachRef, setIsPlaying, setCurrentTime, setProgress, setCurrentPrice, setDataReady, setTick, exportTools, refrescaReto, v1Ref }){
   // el refresco del reto con hora (useChallengeFlow), para el salto al volver a un par (orden 1-081)
   const refrescaRetoRef=useRef(refrescaReto); refrescaRetoRef.current=refrescaReto
   const saveProgress=useCallback(async(ts)=>{
@@ -52,7 +52,9 @@ export default function usePairData({ id, session, activePair, pairState, chartM
     const marcoGuardado=pairTfRef.current[activePairRef.current]||"H1"
     // orden 1-203 (PSIMM10-02): al ENVIAR, si su sesion sigue montada, el marco de ese momento (un cambio de marco posterior en
     // la misma sesion no se revierte); si la pantalla ya es de otra sesion (o no se sabe), el tomado al pedirlo (PSIMM9-04)
-    const marcoAlEnviar=()=>{const m=sesionMontada();return m!=null&&m===String(id)?(pairTfRef.current[activePairRef.current]||"H1"):marcoGuardado}
+    // orden 1-204 (PSIMM11-02): si la montada es la MISMA pagina (o no se sabe cual), su marco de ese momento; si es OTRA pagina de
+    // esta misma sesion (se volvio A → B → A), el marco de la montada (sus refs, no las de esta pagina vieja)
+    const marcoAlEnviar=()=>{const m=instanciaMontada();if(!m||m.id!==String(id))return marcoGuardado;if(m.gen===undefined||m.gen===generacion)return pairTfRef.current[activePairRef.current]||"H1";return m.marco?.()??marcoGuardado}
     if(!esDeLaSesionMontada(id,'el avance de la sesión')) return
     return encola(id, async()=>{
       try{

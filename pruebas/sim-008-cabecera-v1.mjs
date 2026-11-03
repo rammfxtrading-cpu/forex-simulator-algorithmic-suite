@@ -91,7 +91,7 @@ titulo('3 · useChartConfig real (ChartConfigPanel.js)')
     db.log.length = 0
     await caja.valor.saveConfig({ bgColor: '#000000' })
     await asienta(40)
-    const sc = db.log.filter(l => l.tabla === 'session_chart_config' && l.op === 'upsert'), uc = db.log.filter(l => l.tabla === 'user_chart_config' && l.op === 'upsert')
+    const sc = db.log.filter(l => l.tabla === 'session_chart_config' && (l.op === 'upsert' || l.op === 'update' || l.op === 'insert')), uc = db.log.filter(l => l.tabla === 'user_chart_config' && l.op === 'upsert')
     oraculo('S8C', `3 · sesion ${que}: session_chart_config ${espera ? `con x-sim-cliente ${espera}` : 'sin cabecera propia'}; user_chart_config sin ella`,
       sc.length === 1 && cab(sc[0]) === espera && uc.length === 1 && cab(uc[0]) === null, tx({ sc, uc }))
     caja.raiz.desmonta?.()
@@ -114,7 +114,7 @@ titulo('4 · inventario: toda escritura directa del cliente sobre las tablas de 
     for (const m of t.matchAll(re)) {
       const linea = t.slice(0, m.index).split('\n').length
       const antes = t.slice(Math.max(0, m.index - 60), m.index).replace(/\s+/g, '')
-      halladas.push({ f, linea, tabla: m[1], op: m[2], firmada: /(firmaV1\(|escribeFirmada\([\w.]+,\(\)=>)$/.test(antes) })
+      halladas.push({ f, linea, tabla: m[1], op: m[2], firmada: /(firmaV1\(|escribeFirmada\([\w.]+,\(\)=>(\{constq=)?)$/.test(antes) })
     }
   }
   const firmadas = halladas.filter(h => h.firmada).map(h => `${h.f} ${h.op} ${h.tabla}`)
@@ -122,7 +122,9 @@ titulo('4 · inventario: toda escritura directa del cliente sobre las tablas de 
   console.log(`  (medido) ${halladas.length} escrituras directas: ${tx(halladas.map(h => `${h.f}:${h.linea} ${h.op} ${h.tabla}${h.firmada ? ' · firmada' : ''}`))}`)
   oraculo('S8C', '4 · las SEIS de la pantalla v1 y el progreso pasan por firmaV1/escribeFirmada: dibujos (update e insert), marco (2), configuracion, borrar del dashboard y el avance (1-197)',
     tx(firmadas.sort()) === tx([
-      'components/ChartConfigPanel.js upsert session_chart_config',
+      // orden 1-204 (r4l): la configuracion, con concurrencia optimista: UPDATE con el updated_at esperado o INSERT (antes upsert)
+      'components/ChartConfigPanel.js insert session_chart_config',
+      'components/ChartConfigPanel.js update session_chart_config',
       'components/_SessionInner.js insert session_drawings',
       'components/_SessionInner.js update session_drawings',
       'components/_SessionInner.js update sim_sessions',
@@ -136,6 +138,6 @@ titulo('4 · inventario: toda escritura directa del cliente sobre las tablas de 
   oraculo('S8C', '4 · sin firma, SOLO el INSERT del dashboard (con la bandera, /api/sim/crear y return); el progreso, con su guarda delante (en modo v1 de la sesion de su id no se escribe)',
     tx(sinFirma.map(h => `${h.f} ${h.op} ${h.tabla}`).sort()) === tx(['pages/dashboard.js insert sim_sessions'])
       && iGuarda > 0 && iProg > iGuarda && iV1 > 0 && iIns > iV1 && /creaSesionV1\(/.test(da.slice(iV1, iIns)) && /return\s*\n\s*}/.test(da.slice(iV1, iIns)), tx(sinFirma))
-  ver('control: el inventario ve las ocho de 1-194 H8 (y la del borrado, que es la misma ruta)', halladas.length === 8, String(halladas.length))
+  ver('control: el inventario ve las ocho de 1-194 H8 (y la del borrado, que es la misma ruta), con la configuracion en dos desde r4l (update e insert): nueve', halladas.length === 9, String(halladas.length))
 }
 fin()
