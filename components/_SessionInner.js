@@ -764,7 +764,12 @@ export default function SessionPage({ idDeLaPagina }){
     // anterior, porque resumeReal lo prioriza sobre date_from.
     clearCurrentTime()
     const marcaLectura=marcaMarco()
+    // ORDEN 1-230 (r4n, D2 del contrato del marco de Astra, CM33): la lectura es de ESTA sesion y de ESTE montaje. Si se sale (otra
+    // sesion por SPA, o la pagina se desmonta) antes de que conteste, lo que traiga no pinta ni apunta nada (ni la sesion, ni el saldo,
+    // ni el marco, ni los pares, ni las operaciones). Con key={id} (r4j) el montaje viejo ya se desmonta; esto no depende de ello
+    let vigente=true
     supabase.from('sim_sessions').select(COLUMNAS_SESION).eq('id',id).maybeSingle().then(async ({data, error})=>{
+      if(!vigente) return
       // C04 (4-oct-2026): antes, sin datos se quitaba el cargador y la pagina se
       // quedaba esperando velas para siempre. Ahora se dice que pasa.
       if(error){setErrorSesion('No se ha podido cargar la sesión. Comprueba tu conexión y vuelve a intentarlo.');setLoading(false);return}
@@ -792,6 +797,7 @@ export default function SessionPage({ idDeLaPagina }){
       // todas, paginadas y con el total comprobado (C04)
       // bloque G, punto 1 (Astra BD-04): en UNA sentencia (sql/sim-002); el orden de cierre, despues
       const { data: prevTrades, error: prevErr } = await tradesDeSesion(supabase, id, { ordena: porColumnas([['closed_at','asc'],['id','asc']]) })
+      if(!vigente) return
       if(prevErr){setErrorSesion('No se han podido cargar las operaciones de esta sesión. Comprueba tu conexión y vuelve a intentarlo.');setLoading(false);return}
       if(prevTrades?.length){
         // Put them in pairState so allTrades shows them
@@ -806,6 +812,7 @@ export default function SessionPage({ idDeLaPagina }){
       }
       setLoading(false)
     })
+    return ()=>{ vigente=false }
   },[id])
 
   // Datos y chart del par: saveProgress, loadPair y updateChart viven en usePairData
