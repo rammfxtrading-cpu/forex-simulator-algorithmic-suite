@@ -50,7 +50,7 @@ import { v0CerradaParaV1, TEXTO_SESION_V1_CERRADA } from '../lib/sim/v1/bandera'
 import { anotaSesion, sesionDe, resuelveSesion, escribeFirmada } from '../lib/sim/v1/firma-sesion'
 import { fijaSesionMontada, esDeLaSesionMontada } from '../lib/sim/sesion-montada'
 import { creaPantallaDibujos } from '../lib/sim/cola-dibujos'
-import { eligeMarco, marcaMarco, marcoAlCargar } from '../lib/sim/marco-sesion'
+import { eligeMarco, marcaMarco, marcoAlCargar, apuntaPublicado, marcoDelPar as marcoDelParSesion } from '../lib/sim/marco-sesion'
 import { COLUMNAS_SESION } from '../lib/sim/columnas'
 import CloseModal from './CloseModal'
 import PositionOverlay from './PositionOverlay'
@@ -743,7 +743,14 @@ export default function SessionPage({ idDeLaPagina }){
 
   // ORDEN 1-226 (r4m, PSIMM12b-02): el marco tiene UN escritor, el selector (botones y atajo), por la cola de la sesion
   // (lib/sim/marco-sesion.js); el progreso ya no lo escribe
-  const guardaMarco=(tf)=>eligeMarco(id,tf,async t=>{try{const r=await escribeFirmada(id,()=>supabase.from("sim_sessions").update({timeframe:t}).eq("id",id));avisaSiError('el marco temporal')(r);return r}catch(e){avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.');return {error:e}}})
+  const escribeMarco=async t=>{try{const r=await escribeFirmada(id,()=>supabase.from("sim_sessions").update({timeframe:t}).eq("id",id));avisaSiError('el marco temporal')(r);return r}catch(e){avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.');return {error:e}}}
+  const guardaMarco=(tf)=>eligeMarco(id,tf,escribeMarco)
+  // ORDEN 1-229 (r4n, PSIMM13-01): TODO cambio explicito de par del alumno (la pestaña, el alta o seleccion desde el menu, el par
+  // que queda al cerrar el activo) publica, por el mismo escritor (guardaMarco → eligeMarco), el marco del par que pasa a verse.
+  // Solo si es otro que el ultimo publicado en esta pagina (el leido al cargar o el ultimo elegido): nada de un H1 provisional
+  // desde un efecto de montaje, y el progreso sigue sin escribir el marco
+  const marcoDelPar=(pair,tfMap=pairTfRef.current)=>{ if(!id||!pair) return; if(!esDeLaSesionMontada(id,'el marco temporal')) return; marcoDelParSesion(id,tfMap[pair]||'H1',escribeMarco) }
+  const seleccionaPar=(pair)=>{ setActivePair(pair); marcoDelPar(pair) }
   // ── Session load ──────────────────────────────────────────────────────────────
   useEffect(()=>{
     if(!id) return
@@ -773,6 +780,7 @@ export default function SessionPage({ idDeLaPagina }){
       balanceRef.current = savedBalance
       // orden 1-226: el marco leido, salvo una eleccion de esta pestaña mas nueva que la lectura (lib/sim/marco-sesion.js)
       const p=data.pair||'EUR/USD', tf=marcoAlCargar(id,data.timeframe,marcaLectura)||'H1'
+      apuntaPublicado(id,marcoAlCargar(id,data.timeframe,marcaLectura))   // lo publicado: la fila o la eleccion de esta pestaña mas nueva (la carga no escribe)
       let _savedPairs=[p]
       try{ const _sp=JSON.parse(localStorage.getItem('simPairs:'+id)||'[]'); if(Array.isArray(_sp)&&_sp.length){ _savedPairs=Array.from(new Set([p,..._sp])) } }catch{}
       setActivePairs(_savedPairs); setActivePair(p)
@@ -1319,10 +1327,10 @@ export default function SessionPage({ idDeLaPagina }){
 
   const addPair=useCallback((pair)=>{
     setAddingPair(false)
-    if(activePairs.includes(pair)){setActivePair(pair);return}
+    if(activePairs.includes(pair)){seleccionaPar(pair);return}
     const nxt={...pairTfRef.current,[pair]:'H1'};pairTfRef.current=nxt;setPairTf(nxt)
     const _next=[...activePairs,pair]
-    setActivePairs(_next);setActivePair(pair)
+    setActivePairs(_next);setActivePair(pair);marcoDelPar(pair,nxt)
     try{ localStorage.setItem('simPairs:'+id, JSON.stringify(_next)) }catch{}
   },[activePairs,id])
 
@@ -1340,7 +1348,7 @@ export default function SessionPage({ idDeLaPagina }){
     delete pairState.current[pair]
     const next=activePairs.filter(p=>p!==pair);setActivePairs(next)
     try{ localStorage.setItem('simPairs:'+id, JSON.stringify(next)) }catch{}
-    if(activePair===pair)setActivePair(next[0])
+    if(activePair===pair)seleccionaPar(next[0])
   },[activePairs,activePair,id])
 
   // ── Shift+Click → activate ruler ─────────────────────────────────────────────
@@ -1901,7 +1909,7 @@ export default function SessionPage({ idDeLaPagina }){
 
       {/* TOP BAR — extraído a SessionTopBar (Fase 7, Corte C) */}
       <SessionTopBar
-        session={session} activePairs={activePairs} activePair={activePair} setActivePair={setActivePair}
+        session={session} activePairs={activePairs} activePair={activePair} setActivePair={seleccionaPar}
         pairState={pairState} removePair={removePair} addPair={addPair}
         addingPair={addingPair} setAddingPair={setAddingPair}
       />

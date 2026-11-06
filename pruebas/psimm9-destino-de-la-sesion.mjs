@@ -119,6 +119,7 @@ titulo('E · PSIMM9-01/02 en el texto: una pagina por sesion, el id de la pagina
   const i = si.indexOf('  const saveSessionDrawings = useCallback'), j = si.indexOf('  useEffect(() => { saveDrawingsRef.current = saveSessionDrawings }', i), cuerpo = si.slice(i, j).replace(/\/\/[^\n]*/g, '')   // sin comentarios
   oraculo('PS9', 'E · saveSessionDrawings: sid = id de la pagina (no router.query), comprueba la sesion montada antes de encolar y depende de [id]',
     i > 0 && /const sid = id\n/.test(cuerpo) && !/router\.query/.test(cuerpo) && /esDeLaSesionMontada\(sid, 'los dibujos'\)/.test(cuerpo) && /\}, \[exportTools, customDrawingsToJSON, id\]\)/.test(cuerpo), '')
-  oraculo('PS9', 'E · el marco (tecla y barra) comprueba la sesion montada antes de escribir', (si.match(/esDeLaSesionMontada\(id,'el marco temporal'\)/g) ?? []).length === 2, '')
+  // orden 1-229 (r4n): y el cambio de par (marcoDelPar: pestaña, alta y cerrar el activo), la tercera via del marco
+  oraculo('PS9', 'E · el marco (tecla, barra y cambio de par) comprueba la sesion montada antes de escribir', (si.match(/esDeLaSesionMontada\(id,'el marco temporal'\)/g) ?? []).length === 3, '')
 }
 fin()

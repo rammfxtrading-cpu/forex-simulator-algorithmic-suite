@@ -34,7 +34,7 @@ const CD = await importa('lib/sim/cola-dibujos.js')
 const VC = await importa('lib/sim/version-config.js')
 const MS = await importa('lib/sim/marco-sesion.js')
 
-const SECUENCIAS = Number(process.env.SECUENCIAS ?? 500), SECUENCIAS_PG = Number(process.env.SECUENCIAS_PG ?? 300), SEMILLA = 20261106
+const SECUENCIAS = Number(process.env.SECUENCIAS ?? 2000), SECUENCIAS_PG = Number(process.env.SECUENCIAS_PG ?? 300), SEMILLA = 20261106
 const azar = semilla => () => { semilla |= 0; semilla = (semilla + 0x6D2B79F5) | 0; let t = Math.imul(semilla ^ (semilla >>> 15), 1 | semilla); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
 // RELOJ VIRTUAL determinista (como la r4l): las esperas, en cola por (tiempo, orden); el conductor las suelta de una en una. Con
 // PostgreSQL, mientras haya una peticion en la base (real.n > 0), el reloj no avanza: se espera a la base de verdad
@@ -74,9 +74,11 @@ const MUTANTES = {
   'progreso-escribe-marco': { progresoMarco: true },
   'quitar-par-sin-olvidar': { quitaSinOlvidar: true },
   'sin-carga-al-estar-el-plugin': { sinCargaAlEstarListo: true },
+  'cambio-de-par-sin-marco': { sinMarcoAlCambiarDePar: true },
 }
 
 let NSESION = 0
+const marcoMirado = { n: 0 }
 const CON_REV_T = new Set(['session_drawings', 'session_chart_config'])
 async function secuencia(n, { pg = null, mut = {} } = {}) {
   const r = azar(SEMILLA + n * 7919 + (pg ? 1 : 0)), avisos = [], fallos = [], tareas = [], traza = []
@@ -106,6 +108,7 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     if (mut.lecturaVieja) { const ad = t.almD.adopta; t.almD.adopta = (k, f) => { if (f) { const c = mapa.get(k); if (c) { if (c.conocida?.existe && Number(f.rev) < c.conocida.rev) globalThis.__viejas = (globalThis.__viejas ?? 0) + 1; c.conocida = { existe: true, rev: Number(f.rev), valor: f.valor }; return c.conocida } } return ad(k, f) } }
     t.sb = dbDe(t)
     if (mut.fallidoEnBase) for (const al of [t.almD, t.almC]) { al.enCurso = al.sinConfirmar; al.fallido = () => null }   // REV-V4 sin arreglar
+    if (process.env.SOLO != null) { const pd = t.almD.pide, idsT = x => { try { const e = CD.leeEscena(x); return [...e.v, ...e.c].map(y => y.id).join(',') } catch { return '?' } }; t.almD.pide = (k, it, e, f) => { traza.push(`${ahoraV} PIDE-DIB P${p} ${k.slice(-9)} base=${idsT(it.base)} local=${idsT(it.local)} fallido=${!!t.almD.fallido(k)}`); return pd(k, it, async v => { const ok = await e(v); traza.push(`${ahoraV} ESCRIBIO P${p} ${k.slice(-9)} base=${idsT(v.base)} local=${idsT(v.local)} ok=${ok}`); return ok }, f) } }
     if (process.env.SOLO != null) { const pc = t.almC.pide; t.almC.pide = (k, it, e) => { traza.push(`${ahoraV} PIDE-CFG P${p} ${k.slice(-1)} base=${JSON.stringify(it.base)} local=${JSON.stringify(it.local)}`); return pc(k, it, e) } }
     pestanas.push(t)
   }
@@ -119,9 +122,9 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
   // una pagina (el modelo de _SessionInner.js: los dibujos del plugin por par; los propios y la visibilidad, de la pagina)
   const monta = (t, sid) => {
     traza.push(`${ahoraV} MONTA P${t.p} ${sid.slice(-1)}`)
-    const pgn = { sid, activo: PARES[0], plugins: Object.fromEntries(PARES.map(x => [x, new Map()])), customs: [], tfMap: {}, cerrada: false, cfgVista: { ...DEF }, marco: null, quitados: new Set(), listos: new Set() }
+    const pgn = { sid, activo: PARES[0], plugins: Object.fromEntries(PARES.map(x => [x, new Map()])), customs: [], tfMap: {}, cerrada: false, cfgVista: { ...DEF }, marco: null, quitados: new Set(), listos: new Set(), tfPar: {}, marcoListo: false }
     pgn.pantalla = CD.creaPantallaDibujos({ almacen: t.almD, sid, uid: () => A, supabase: t.sb, escribeFirmada: (s, h) => h(), avisa: x => avisos.push(`P${t.p} ${x}`),
-      ...(mut.fusiona ? { fusiona: mut.fusiona } : {}),
+      ...(mut.fusiona ? { fusiona: mut.fusiona } : {}), ...(mut.sinAnularLectura ? { _pruebaSinAnularLectura: true } : {}),
       // como la pagina (REV-R1/R2 del revisor interno): solo hay vista del par ACTIVO y con su plugin ya creado
       vista: pair => pgn.cerrada || pgn.quitados.has(pair) || pgn.activo !== pair || !pgn.listos.has(pair) ? null : { v: JSON.stringify([...pgn.plugins[pair].values()]), c: JSON.stringify(pgn.customs), tfMap: { ...pgn.tfMap } },
       aplica: (pair, e, { plugin }) => { if (plugin) for (const x of JSON.parse(e.v)) pgn.plugins[pair].set(x.id, x); pgn.customs = JSON.parse(e.c); pgn.tfMap = { ...e.tfMap } },
@@ -153,11 +156,20 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
       t.cfgSin[sid] = []; if (!pgn.cerrada) pgn.cfgVista = v }))
     // el marco, como la carga de la sesion: la marca antes de pedir, y el leido salvo una eleccion mas nueva de esta pestaña
     const marca = t.marcos.marcaMarco()
-    tareas.push(Promise.resolve(t.sb.from('sim_sessions').select('timeframe').eq('id', sid).maybeSingle()).then(x => { if (!pgn.cerrada) pgn.marco = t.marcos.marcoAlCargar(sid, x.data?.timeframe, marca) || 'H1' }))
+    tareas.push(Promise.resolve(t.sb.from('sim_sessions').select('timeframe').eq('id', sid).maybeSingle()).then(x => { if (pgn.cerrada) return
+      // como la carga de la sesion en _SessionInner.js: el marco del par principal, H1 los demas; lo publicado, al almacen del marco
+      const m = t.marcos.marcoAlCargar(sid, x.data?.timeframe, marca); t.marcos.apuntaPublicado(sid, m)
+      pgn.marco = m || 'H1'; pgn.tfPar = { [PARES[0]]: m || 'H1', [PARES[1]]: 'H1' }; pgn.marcoListo = true }))
     return pgn
   }
+  // ORDEN 1-229 (r4n, PSIMM13-01): el marco que se ve. Cada gesto que cambia el marco visible (el selector, y el cambio de par del
+  // alumno: pestaña, alta, cerrar el activo) lo apunta; lo esperado en la base es el ultimo que se vio (si solo lo toco su pestaña)
+  const vistos = { [S.A]: [], [S.B]: [] }
+  const escribeMarco = (t, sid) => v => t.sb.from('sim_sessions').update({ timeframe: v }).eq('id', sid)
+  const marcoDelPar = (t, pgn) => { if (!pgn.marcoListo) return; const tf = pgn.tfPar[pgn.activo] || 'H1'; vistos[pgn.sid].push({ p: t.p, tf })
+    if (mut.sinMarcoAlCambiarDePar) return; const pr = t.marcos.marcoDelPar(pgn.sid, tf, escribeMarco(t, pgn.sid)); if (pr) tareas.push(pr) }
   const desmonta = t => { const pgn = t.pagina; if (!pgn) return; traza.push(`${ahoraV} DESMONTA P${t.p} ${pgn.sid.slice(-1)}`); tareas.push(Promise.resolve(pgn.pantalla.deja(pgn.activo))); tareas.push(Promise.resolve(pgn.pantalla.sale(pgn.activo))); pgn.cfg.cierra(); pgn.cerrada = true; t.pagina = null }
-  const cambiaPar = (t, a) => { const pgn = t.pagina; tareas.push(Promise.resolve(pgn.pantalla.deja(pgn.activo))); pgn.activo = a; pgn.pantalla.activa(a); if (!pgn.listos.has(a)) pgn.preparaPlugin(a); else luego(Math.floor(r() * 3), () => { if (!pgn.cerrada && pgn.activo === a) pgn.carga(a) }) }
+  const cambiaPar = (t, a) => { const pgn = t.pagina; tareas.push(Promise.resolve(pgn.pantalla.deja(pgn.activo))); pgn.activo = a; pgn.pantalla.activa(a); marcoDelPar(t, pgn); if (!pgn.listos.has(a)) pgn.preparaPlugin(a); else luego(Math.floor(r() * 3), () => { if (!pgn.cerrada && pgn.activo === a) pgn.carga(a) }) }
   const guarda = (t, pgn) => { if (r() < 0.5) tareas.push(Promise.resolve(pgn.pantalla.guarda(pgn.activo))); else luego(1 + Math.floor(r() * 4), () => tareas.push(Promise.resolve(pgn.pantalla.guarda(pgn.activo)))) }
 
   for (const t of pestanas) monta(t, r() < 0.5 ? S.A : S.B)
@@ -176,24 +188,24 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
       if (r() < 0.5) { await espera(5 + Math.floor(r() * 20)); desmonta(t); monta(t, otra) }                    // … → B otra vez antes de cargar
       else await espera(230)                                                                                    // … o esperar en A2 a su lectura tardia
     }
-    else if (x < 0.25) {                                                                                      // quitar el par activo y volver a añadirlo (grafico nuevo, vacio)
+    else if (x < 0.25 && pgn.marcoListo) {                                                                    // quitar el par activo y volver a añadirlo (grafico nuevo, vacio)
       const pr = pgn.activo, otro = pr === PARES[0] ? PARES[1] : PARES[0]
       if (r() < 0.5) {                                                                                        // … el activo
         tareas.push(Promise.resolve(mut.quitaSinOlvidar ? pgn.pantalla.guarda(pr) : pgn.pantalla.quita(pr)))
         pgn.quitados.add(pr); pgn.plugins[pr] = new Map(); pgn.listos.delete(pr)
         cambiaPar(t, otro); await espera(Math.floor(r() * 6))
-        if (!pgn.cerrada) { pgn.quitados.delete(pr); cambiaPar(t, pr) }
+        if (!pgn.cerrada) { pgn.quitados.delete(pr); pgn.tfPar = { ...pgn.tfPar, [pr]: 'H1' }; cambiaPar(t, pr) }
       } else {                                                                                                 // … o el que NO se ve (REV-R1)
         cambiaPar(t, otro); await espera(Math.floor(r() * 4))
         if (!pgn.cerrada && pgn.activo === otro) {
           tareas.push(Promise.resolve(mut.quitaSinOlvidar ? pgn.pantalla.guarda(pr) : pgn.pantalla.olvida(pr)))
           pgn.quitados.add(pr); pgn.plugins[pr] = new Map(); pgn.listos.delete(pr)
           await espera(Math.floor(r() * 4))
-          if (!pgn.cerrada) { pgn.quitados.delete(pr); cambiaPar(t, pr) }
+          if (!pgn.cerrada) { pgn.quitados.delete(pr); pgn.tfPar = { ...pgn.tfPar, [pr]: 'H1' }; cambiaPar(t, pr) }
         }
       }
     }
-    else if (x < 0.29) cambiaPar(t, pgn.activo === PARES[0] ? PARES[1] : PARES[0])                        // cambiar de par (tambien antes de cargar)
+    else if (x < 0.29) { if (pgn.marcoListo) cambiaPar(t, pgn.activo === PARES[0] ? PARES[1] : PARES[0]) }                        // cambiar de par (tambien antes de cargar)
     else if (x >= 0.29 && x < 0.78 && !pgn.listos.has(pgn.activo)) { await espera(2) }                          // sin plugin no se puede dibujar
     else if (x < 0.42) { const h = { id: `t${t.p}-${++contador}`, de: t.p, toolType: 'TrendLine', rev: 1 }; pgn.plugins[pgn.activo].set(h.id, h); esperado[k].set(h.id, JSON.stringify(h)); guarda(t, pgn) }
     else if (x < 0.5) { const h = { id: `c${t.p}-${++contador}`, de: t.p, type: 'text', metadata: { color: '#ffffff' } }; pgn.customs = [...pgn.customs, h]; esperado[k].set(h.id, JSON.stringify(h)); guarda(t, pgn) }
@@ -207,9 +219,9 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     }
     else if (x < 0.85) { const clave = t.p === 1 ? (r() < 0.5 ? 'bgColor' : 'crosshair') : 'grid', v = clave === 'bgColor' ? `#${Math.floor(r() * 0xffffff).toString(16).padStart(6, '0')}` : !pgn.cfgVista[clave]   // el alumno cambia lo que ve
       pgn.cfgVista = { ...pgn.cfgVista, [clave]: v }; if (pgn.cfg.cargada()) esperadoCfg[pgn.sid][clave] = v; else { pgn.cfgSinCarga ??= {}; if (!(t.cfgSin[pgn.sid] ??= []).includes(pgn.cfgSinCarga)) t.cfgSin[pgn.sid].push(pgn.cfgSinCarga); pgn.cfgSinCarga[clave] = v } const pr = pgn.cfg.guarda(pgn.cfgVista); traza.push(`${ahoraV} CFG P${t.p} ${pgn.sid.slice(-1)} ${clave}=${v} cargada=${pgn.cfg.cargada()} pide=${!!pr}`); if (pr) tareas.push(pr) }
-    else if (x < 0.92 && (pgn.sid === S.A) === (t.p === 1)) { const tf = TF[Math.floor(r() * TF.length)]; pgn.marco = tf; esperadoMarco[pgn.sid] = tf; const sid = pgn.sid
-      tareas.push(t.marcos.eligeMarco(sid, tf, v => t.sb.from('sim_sessions').update({ timeframe: v }).eq('id', sid))) }
-    else { const sid = pgn.sid, marco = pgn.marco ?? 'H1'                                                   // el progreso, en vuelo
+    else if (x < 0.92 && pgn.marcoListo && (pgn.sid === S.A) === (t.p === 1)) { const tf = TF[Math.floor(r() * TF.length)]; pgn.marco = tf; pgn.tfPar = { ...pgn.tfPar, [pgn.activo]: tf }; esperadoMarco[pgn.sid] = tf; const sid = pgn.sid
+      vistos[sid].push({ p: t.p, tf }); tareas.push(t.marcos.eligeMarco(sid, tf, escribeMarco(t, sid))) }
+    else { const sid = pgn.sid, marco = pgn.marcoListo ? (pgn.tfPar[pgn.activo] || 'H1') : 'H1'               // el progreso, en vuelo
       tareas.push(Promise.resolve(t.sb.from('sim_sessions').update(mut.progresoMarco ? { last_timestamp: 1000 + paso, timeframe: marco } : { last_timestamp: 1000 + paso }).eq('id', sid))) }
     traza.push(`${ahoraV} P${t.p} x=${x.toFixed(2)} ${t.pagina ? t.pagina.sid.slice(-1) + ' ' + t.pagina.activo + ' cargada=' + t.pagina.pantalla.cargada(t.pagina.activo) : '-'} tf=${JSON.stringify(t.pagina?.tfMap ?? null)}`)
     await espera(Math.floor(r() * 3))
@@ -219,6 +231,15 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
   await drena()
   // al final, cada pestaña abre cada sesion y par (se fusiona lo que quedo apuntado sin carga)
   finalSinFallos = true
+  // la invariante 3 (r4n): el marco guardado es el ultimo que se VIO en la sesion (el selector o un cambio de par), si solo lo toco
+  // la pestaña que la «posee» (entre dos pestañas, el ultimo que llega: R4m-3)
+  for (const sid of Object.values(S)) {
+    const dueno = sid === S.A ? 1 : 2, ev = vistos[sid]
+    if (!ev.length || ev.some(e => e.p !== dueno)) continue
+    marcoMirado.n++
+    const m = (await pestanas[0].sb.from('sim_sessions').select('timeframe').eq('id', sid).maybeSingle()).data?.timeframe
+    if (m !== ev.at(-1).tf) fallos.push({ que: 'marco: se ve uno y se guarda otro', sid, visto: ev.at(-1).tf, guardado: m, vistos: ev.map(e => e.tf).join(',') })
+  }
   for (const t of pestanas) for (const sid of Object.values(S)) {
     const pgn = monta(t, sid); await drena()
     cambiaPar(t, PARES[1]); await drena()
@@ -237,38 +258,38 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     const f = (await pestanas[0].sb.from('session_chart_config').select('config,rev').eq('session_id', sid).maybeSingle()).data
     const cfg = { ...DEF, ...(f?.config ?? {}) }, q = { ...DEF, ...esperadoCfg[sid] }
     if (JSON.stringify(Object.keys(q).sort().map(x => [x, q[x]])) !== JSON.stringify(Object.keys(q).sort().map(x => [x, cfg[x]]))) fallos.push({ que: 'configuracion', sid, quiere: q, tiene: cfg })
-    const m = (await pestanas[0].sb.from('sim_sessions').select('timeframe').eq('id', sid).maybeSingle()).data?.timeframe
-    if (m !== (esperadoMarco[sid] ?? 'H1')) fallos.push({ que: 'marco', sid, quiere: esperadoMarco[sid] ?? 'H1', tiene: m })
   }
   for (const t of pestanas) t.psql?.cierra()
   if (doble) for (const l of doble.log) { if (l.op.tipo === 'select') EST.lecturas++; else if (CON_REV_T.has(l.op.tabla)) { EST.escrituras++; if (l.op.tipo === 'update' && Array.isArray(l.r.data) && !l.r.data.length) EST.ceroFilas++; if (l.r.error?.code === '23505') EST.choques23505++ } }
-  if (process.env.SOLO != null && doble) for (const l of doble.log) if (new RegExp(process.env.TABLA ?? 'session_drawings').test(l.op.tabla)) console.log('LOG', l.t, l.op.tipo, JSON.stringify(l.op.filtros.map(f => String(f[1]).slice(-2))), l.op.cuerpo?.data ? (() => { const e = CD.leeEscena(l.op.cuerpo.data); return [...e.v, ...e.c].map(x => x.id + '@' + (x.rev ?? x.metadata?.color)).join(',') + ' tf=' + JSON.stringify(e.tfMap) })() : JSON.stringify(l.op.cuerpo?.config ?? ''), l.r.data && !Array.isArray(l.r.data) && l.r.data.data ? 'LEE ' + [...CD.leeEscena(l.r.data.data).v, ...CD.leeEscena(l.r.data.data).c].map(x => x.id + '@' + (x.rev ?? '')).join(',') + ' rev' + l.r.data.rev : JSON.stringify(l.r).slice(0, 100))
+  if (process.env.SOLO != null && doble) for (const l of doble.log) if (new RegExp(process.env.TABLA ?? 'session_drawings').test(l.op.tabla)) console.log('LOG', l.t, (l.fallo ? 'FALLA-' : '') + l.op.tipo, JSON.stringify(l.op.filtros.map(f => String(f[1]).slice(-2))), l.op.cuerpo?.data ? (() => { const e = CD.leeEscena(l.op.cuerpo.data); return [...e.v, ...e.c].map(x => x.id + '@' + (x.rev ?? x.metadata?.color)).join(',') + ' tf=' + JSON.stringify(e.tfMap) })() : JSON.stringify(l.op.cuerpo?.config ?? ''), l.r.data && !Array.isArray(l.r.data) && l.r.data.data ? 'LEE ' + [...CD.leeEscena(l.r.data.data).v, ...CD.leeEscena(l.r.data.data).c].map(x => x.id + '@' + (x.rev ?? '')).join(',') + ' rev' + l.r.data.rev : JSON.stringify(l.r).slice(0, 100))
   if (process.env.SOLO != null) console.log('TRAZA\n' + traza.join('\n'))
   return { fallos, avisos }
 }
 
 async function tanda(nombre, cuantas, o) {
-  let malas = 0, conAvisos = 0, primera = null
+  let malas = 0, conAvisos = 0, primera = null, primeraConAviso = null
   const SOLO = process.env.SOLO != null ? Number(process.env.SOLO) : null
   for (let n = SOLO ?? 0; n < (SOLO != null ? SOLO + 1 : cuantas); n++) {
     const { fallos, avisos } = await conduce(secuencia(n, o))
-    if (fallos.length || avisos.length) { if (fallos.length) malas++; if (avisos.length) conAvisos++; primera ??= { n, fallos: fallos.slice(0, 2), avisos: avisos.slice(0, 2) } }
+    if (fallos.length) { malas++; primera ??= { n, fallos: fallos.slice(0, 2), avisos: avisos.slice(0, 2) } }
+    if (avisos.length) { conAvisos++; primeraConAviso ??= { n, avisos: avisos.slice(0, 2) } }
   }
   if (process.env.SOLO != null && primera) console.log('DEPURA', JSON.stringify(primera, null, 1).slice(0, 4000))
-  return { malas, conAvisos, primera }
+  return { malas, conAvisos, primera: primera ?? primeraConAviso }
 }
 const EST = { escrituras: 0, ceroFilas: 0, choques23505: 0, lecturas: 0 }
 const resumen = x => x ? JSON.stringify(x).slice(0, 700) : ''
 
 titulo(`doble con la semantica de la sim-010: ${SECUENCIAS} secuencias, semilla ${SEMILLA}`)
 const d = await tanda('doble', SECUENCIAS, {})
+ver('control: la invariante del marco visible se mira en muchas sesiones (solo la toco su pestaña)', marcoMirado.n > 200, String(marcoMirado.n))
 console.log(`  (medido) en el doble: ${EST.escrituras} escrituras de dibujos y configuracion, ${EST.ceroFilas} UPDATE con 0 filas por la rev esperada, ${EST.choques23505} altas con 23505, ${EST.lecturas} lecturas`)
 ver('control: la prueba ejercita las carreras (escrituras que no casan por la rev, altas que chocan, relecturas)', EST.ceroFilas > 50 && EST.choques23505 > 10 && EST.lecturas > EST.ceroFilas, JSON.stringify(EST))
 oraculo('CG', `doble · las ${SECUENCIAS} secuencias cumplen las invariantes (dibujos, visibilidad, configuracion, marco, lo confirmado a la vista)`, d.malas === 0, d.malas ? `${d.malas} mal; la primera: ${resumen(d.primera)}` : '')
 oraculo('CG', 'doble · ningun guardado ni carga acaba en aviso', d.conAvisos === 0, d.conAvisos ? resumen(d.primera?.avisos) : '')
 titulo('con FALLOS DE RED inyectados (5 % de las escrituras de dibujos y configuracion): 300 secuencias en el doble')
 {
-  const f = await tanda('fallos', 300, { mut: { fallos: 0.05 } })
+  const f = await tanda('fallos', Number(process.env.SECUENCIAS_FALLOS ?? 1000), { mut: { fallos: 0.05 } })
   oraculo('CG', 'con fallos de red, las invariantes 1–4 se cumplen al final (lo que fallo se vuelve a mandar al volver a cargar; los avisos son los de los fallos)', f.malas === 0, f.malas ? `${f.malas} mal; la primera: ${resumen(f.primera)}` : '')
   ver('control: hubo fallos de verdad (secuencias con aviso)', f.conAvisos > 30, String(f.conAvisos))
   const fm = await tanda('fallos-mutante', 300, { mut: { fallos: 0.05, fallidoEnBase: true } })
