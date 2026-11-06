@@ -10,7 +10,8 @@
  *   4 · otro marco (M5): se ve, y NO se escribe sim_sessions
  *   5 · en toda la pagina, NINGUNA escritura en Supabase (ni PATCH, ni POST, ni DELETE, ni RPC)
  *   6 · CONTROL (la misma sesion sin legado): Play avanza, el dibujo y el marco se escriben (los oraculos distinguen)
- *   7 · el dashboard: la tarjeta con la etiqueta «Simulador anterior» y su ✕ la borra por /api/sim/borrar (nunca un DELETE directo)
+ *   (el dashboard, la etiqueta de la tarjeta y su ✕ por /api/sim/borrar, los prueba pruebas/etapa1-cliente.mjs, 12 y 13: el doble
+ *   de app.mjs no sirve el dashboard)
  * Codigo 0 verde, 1 rojo, 2 control roto.
  */
 import fs from 'node:fs'
@@ -29,7 +30,10 @@ let app = null
 const abiertas = []
 const sale = () => { console.log(`\n${rojos} en rojo · ${verdes} en verde · ${rotos} controles rotos`); for (const b of abiertas) { try { b.cierra() } catch {} } ; app?.mata(); process.exit(rotos ? 2 : rojos ? 1 : 0) }
 const captura = async (b, nombre) => { const r = await b.cdp('Page.captureScreenshot', { format: 'png' }); const f = path.join(CAPTURAS, nombre); fs.writeFileSync(f, Buffer.from(r.result.data, 'base64')); console.log(`    captura: ${f}`) }
-const escrituras = doble => doble.log.filter(l => /^(POST|PATCH|PUT|DELETE) \/rest\/v1\//.test(l))
+// las lecturas por RPC (sim-002: sim_trades_de_sesion / sim_trades_de_usuario, POST de solo lectura) no son escrituras
+const escrituras = doble => doble.log.filter(l => /^(POST|PATCH|PUT|DELETE) \/rest\/v1\//.test(l) && !/\/rpc\/sim_trades_de_(sesion|usuario)\b/.test(l))
+// donde esta el replay: el reloj de la pagina (lib/sessionData.js, window.__algSuiteCurrentTime)
+const hora = async g => Number(await g.E('window.__algSuiteCurrentTime ?? 0'))
 const AVISO = 'Esta sesión es del Simulador anterior: solo lectura.'
 // la lista de avisos de la pagina (lib/sim/avisos.js, globalThis.__simAvisos): se vacia antes de cada gesto y se mira despues
 const VACIA = `(()=>{const e=globalThis.__simAvisos;if(e)e.lista=[];return !!e})()`
@@ -46,38 +50,42 @@ async function recorre(legado) {
   r.etiqueta = await E(`document.querySelector('[data-aviso="legado"]')?.innerText ?? ''`)
   const antes = escrituras(g.doble).length
   r.inicial = escrituras(g.doble).slice()
-  // Play (y pausa a los 3 s si arranco)
-  const n0 = await E('window.__algSuiteRealDataLen ?? 0')
-  r.lista = await E(VACIA)
-  await g.play(); await espera(3000)
-  r.avisoPlay = await E(AVISADO) && (await E('document.body.innerText')).includes(AVISO)
-  r.avanzaPlay = (await E('window.__algSuiteRealDataLen ?? 0')) - n0
-  if (!legado) { await g.play(); await espera(800) }
-  // Step
-  const n1 = await E('window.__algSuiteRealDataLen ?? 0')
-  await E(VACIA)
-  await g.boton('Avanzar vela'); await espera(1500)
-  r.avanzaStep = (await E('window.__algSuiteRealDataLen ?? 0')) - n1
-  r.avisoStep = await E(AVISADO)
   // Go to → Londres
-  const n2 = await E('window.__algSuiteRealDataLen ?? 0')
+  const n2 = await hora(g)
   await E(VACIA)
   r.goto = await g.goTo('Londres')
-  r.avanzaGoto = (await E('window.__algSuiteRealDataLen ?? 0')) - n2
+  r.avanzaGoto = (await hora(g)) - n2
   r.avisoGoto = await E(AVISADO)
+  // Play (y pausa a los 3 s si arranco), ya en el lunes de Londres (sin legado; con legado, el Go to no se movio)
+  const n0 = await hora(g)
+  r.lista = await E(VACIA)
+  await g.play(); await espera(8000)
+  r.avisoPlay = await E(AVISADO) && (await E('document.body.innerText')).includes(AVISO)
+  r.avanzaPlay = (await hora(g)) - n0
+  if (!legado) { await g.play(); await espera(800) }
+  // Step
+  const n1 = await hora(g)
+  await E(VACIA)
+  r.step = await g.boton('Avanzar vela'); await espera(3000)
+  r.avanzaStep = (await hora(g)) - n1
+  r.avisoStep = await E(AVISADO)
   // un dibujo Long / Short
   const dt = await g.datos()
-  const a = await g.px(dt.ultima - 12 * dt.iv, dt.close), c = await g.px(dt.ultima - 3 * dt.iv, dt.close * 1.002)
+  const a = await g.px(dt.ultima - 8 * dt.iv, dt.close), c = await g.px(dt.ultima + 4 * dt.iv, dt.close - 0.0030)   // como pl01
   const w0 = escrituras(g.doble).length
   await E(VACIA)
   r.dibujo = await g.dibuja(a, c)
-  await espera(4000)
+  // y se arrastra (como dp03: un cambio del alumno que se guarda)
+  if (r.dibujo) { const de = await g.pxPunto(r.dibujo.t0, r.dibujo.entry); await g.b.arrastra(de, { x: de.x + 60, y: de.y }) }
+  await espera(8000)
   r.escrDibujo = escrituras(g.doble).slice(w0).filter(l => /session_drawings/.test(l))
   r.avisoDibujo = await E(AVISADO)
   // otro marco
   const w1 = escrituras(g.doble).length
   r.marco = await g.boton('M5'); await espera(2500)
   r.escrMarco = escrituras(g.doble).slice(w1).filter(l => /sim_sessions/.test(l))
+  // los dibujos tambien se guardan al cambiar de marco o al salir: se cuentan hasta el final de la pagina
+  r.escrDibujo = escrituras(g.doble).slice(w0).filter(l => /session_drawings/.test(l))
   r.todas = escrituras(g.doble).slice(antes)
   r.fuera = g.fuera
   await captura(g.b, `sa01-${legado ? 'legado' : 'control'}.png`)
@@ -109,29 +117,9 @@ try {
   control('sin legado, Step avanza (sin el aviso)', L0.avanzaStep > 0 && !L0.avisoStep, `avanza=${L0.avanzaStep}`)
   control('sin legado, Go to avanza (sin el aviso)', L0.avanzaGoto > 0 && !L0.avisoGoto, `avanza=${L0.avanzaGoto}`)
   control('sin legado, el dibujo no avisa de solo lectura', !L0.avisoDibujo)
-  control('sin legado, el dibujo escribe session_drawings', L0.escrDibujo.length > 0, L0.escrDibujo.join(' · '))
+  control('sin legado, el dibujo escribe session_drawings', L0.escrDibujo.length > 0, `${L0.escrDibujo.join(' · ')} · dibujo=${JSON.stringify(L0.dibujo)?.slice(0, 120)} · step=${L0.step} · todas=${L0.todas.join(' · ').slice(0, 300)}`)
   control('sin legado, otro marco escribe sim_sessions', L0.escrMarco.length > 0, L0.escrMarco.join(' · '))
   control('sin legado, no se ve la etiqueta', L0.etiqueta === '')
 
-  console.log('\n── 7 · el dashboard: la tarjeta «Simulador anterior» y su ✕')
-  {
-    const doble = dobleSupabase({ sesion: { legado: true, motor_version: 0, name: 'Mi practica de antes' } })
-    const borrados = []
-    const { b } = await abreSesion(app, { doble, ruta: '/dashboard', listo: `/Mi practica de antes/.test(document.body.innerText)`,
-      api: async (u, request) => { if (u.pathname === '/api/sim/borrar') { borrados.push(request.postData); return { estado: 200, cuerpo: { ok: true, http: 200, borrada: SESION, fases: [] } } } return null } })
-    abiertas.push(b)
-    await espera(1500)
-    const etiqueta = await b.evalua(`(()=>{const e=document.querySelector('[data-etiqueta="legado"]');return e?e.innerText:''})()`)
-    oraculo('la tarjeta lleva la etiqueta «Simulador anterior»', etiqueta === 'Simulador anterior', etiqueta)
-    await b.evalua(`window.confirm = () => true`)
-    const pulsado = await b.evalua(`(()=>{const t=document.querySelector('[data-etiqueta="legado"]')?.closest('div')?.parentElement;const x=t&&[...t.querySelectorAll('button')].find(b=>b.innerText.trim()==='✕');if(!x)return false;x.click();return true})()`)
-    control('el ✕ de la tarjeta se pulso', pulsado)
-    await espera(2500)
-    const sigue = await b.evalua(`/Mi practica de antes/.test(document.body.innerText)`)
-    oraculo('el ✕ la borra por /api/sim/borrar (sim_borrar_legacy) y sale de la lista; ningun DELETE directo a Supabase',
-      borrados.length === 1 && JSON.parse(borrados[0]).session_id === SESION && !sigue && escrituras(doble).length === 0, `${borrados.length} · sigue=${sigue} · ${escrituras(doble).join(' · ')}`)
-    await captura(b, 'sa01-dashboard.png')
-    b.cierra()
-  }
 } catch (e) { console.log(`✗ FALLO DE LA PRUEBA: ${e.stack}`); rotos++ }
 sale()
