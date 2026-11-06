@@ -50,7 +50,7 @@ import { v0CerradaParaV1, TEXTO_SESION_V1_CERRADA } from '../lib/sim/v1/bandera'
 import { anotaSesion, sesionDe, resuelveSesion, escribeFirmada } from '../lib/sim/v1/firma-sesion'
 import { fijaSesionMontada, esDeLaSesionMontada } from '../lib/sim/sesion-montada'
 import { creaPantallaDibujos } from '../lib/sim/cola-dibujos'
-import { eligeMarco, marcaMarco, marcoAlCargar, apuntaPublicado, marcoDelPar as marcoDelParSesion } from '../lib/sim/marco-sesion'
+import { eligeMarco, marcaMarco, marcoAlCargar, apuntaPublicado, marcoDelPar as marcoDelParSesion, aseguraMarco } from '../lib/sim/marco-sesion'
 import { COLUMNAS_SESION } from '../lib/sim/columnas'
 import CloseModal from './CloseModal'
 import PositionOverlay from './PositionOverlay'
@@ -221,12 +221,14 @@ export default function SessionPage({ idDeLaPagina }){
 
   // Challenge: estado, lockout, breach y handlers de modales viven en useChallengeFlow
   // (Fase 7, Corte D). API devuelta con los mismos nombres: ningún call-site cambia.
+  // ORDEN 1-229 (r4n, contrato del marco v0 R8): la barrera del paso de fase guarda antes el marco (aseguraMarco, mas abajo)
+  const aseguraMarcoRef = useRef(null)
   const {
     challengeStatus, challengeLocked, challengeModal, setChallengeModal,
     challengeAdvancing, refreshChallengeStatus, checkChallengeBreach,
     handleChallengePass, handleChallengeFail, handleCtaRealChallenge,
     handleGoToDashboard, handleGoToNewChallenge,
-  } = useChallengeFlow({ id, router, session, setSession, sessionRef, currentTime, pairState, balanceRef, closePositionRef, setIsPlaying, v1Ref })
+  } = useChallengeFlow({ id, router, session, setSession, sessionRef, currentTime, pairState, balanceRef, closePositionRef, setIsPlaying, v1Ref, aseguraMarcoRef })
   // Pieza 6 (orden 1-125): con NEXT_PUBLIC_SIM_V1_PANTALLA=encendido y una sesion v1, v1Ref es la pantalla v1 (comandos y
   // estado confirmado del servidor); si no, null y la pagina es la de hoy
   const refrescaRetoRef=useRef(null); refrescaRetoRef.current=refreshChallengeStatus
@@ -745,6 +747,7 @@ export default function SessionPage({ idDeLaPagina }){
   // (lib/sim/marco-sesion.js); el progreso ya no lo escribe
   const escribeMarco=async t=>{try{const r=await escribeFirmada(id,()=>supabase.from("sim_sessions").update({timeframe:t}).eq("id",id));avisaSiError('el marco temporal')(r);return r}catch(e){avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.');return {error:e}}}
   const guardaMarco=(tf)=>eligeMarco(id,tf,escribeMarco)
+  aseguraMarcoRef.current=()=>aseguraMarco(id,escribeMarco)
   // ORDEN 1-229 (r4n, PSIMM13-01): TODO cambio explicito de par del alumno (la pestaña, el alta o seleccion desde el menu, el par
   // que queda al cerrar el activo) publica, por el mismo escritor (guardaMarco → eligeMarco), el marco del par que pasa a verse.
   // Solo si es otro que el ultimo publicado en esta pagina (el leido al cargar o el ultimo elegido): nada de un H1 provisional

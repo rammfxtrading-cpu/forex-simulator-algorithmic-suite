@@ -37,7 +37,7 @@ export function ultimoCierre(pairState) {
   return m
 }
 
-export default function useChallengeFlow({ id, router, session, setSession, sessionRef, currentTime, pairState, balanceRef, closePositionRef, setIsPlaying, v1Ref }){
+export default function useChallengeFlow({ id, router, session, setSession, sessionRef, currentTime, pairState, balanceRef, closePositionRef, setIsPlaying, v1Ref, aseguraMarcoRef }){
   const currentTimeRef = useRef(null) // timestamp de la vela actual del simulador (unix segundos). Se usa en refreshChallengeStatus.
   const lastMadridDayRef = useRef(null) // ultimo dia Madrid detectado para evitar refetch en cada tick
   const [challengeStatus, setChallengeStatus] = useState(null) // FTMO-style: {session,config,evaluation} o null si no es challenge
@@ -349,6 +349,13 @@ export default function useChallengeFlow({ id, router, session, setSession, sess
             challengeModalShownRef.current = false
             setChallengeModal(null)
             avisa(st ? 'Con todos tus cierres guardados, el reto ya no está en ese punto: sigue operando.' : 'No se ha podido comprobar el reto. Inténtalo de nuevo.')
+            return null
+          }
+          // ORDEN 1-229 (r4n, contrato del marco v0 R8: CM05/CM06): la hija hereda el marco de la fila; antes de pasar de fase, el
+          // que se ve tiene que estar guardado (se espera y, si fallo, se reintenta). Si no se puede, no se avanza, se avisa y el
+          // modal sigue abierto para volver a intentarlo
+          if (outcome === 'pass' && aseguraMarcoRef?.current && !(await aseguraMarcoRef.current())) {
+            avisa('No se ha podido guardar el marco temporal: no se pasa de fase. Comprueba tu conexión e inténtalo de nuevo.')
             return null
           }
           return await callChallengeAdvance(outcome)
