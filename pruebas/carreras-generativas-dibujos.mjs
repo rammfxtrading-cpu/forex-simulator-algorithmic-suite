@@ -107,6 +107,7 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     const mapa = new Map(), t = { p, almD: FR.creaAlmacen(mapa), almC: FR.creaAlmacen(), marcos: MS.creaMarcos(), pagina: null, cfgSin: {}, psql: pg ? pg.conecta(A) : null }
     if (mut.lecturaVieja) { const ad = t.almD.adopta; t.almD.adopta = (k, f) => { if (f) { const c = mapa.get(k); if (c) { if (c.conocida?.existe && Number(f.rev) < c.conocida.rev) globalThis.__viejas = (globalThis.__viejas ?? 0) + 1; c.conocida = { existe: true, rev: Number(f.rev), valor: f.valor }; return c.conocida } } return ad(k, f) } }
     t.sb = dbDe(t)
+    if (mut.marcoComoB5162f0) { const m = t.marcos, pub = {}; const ap = m.apuntaPublicado; m.apuntaPublicado = (sid, tf) => { pub[sid] = tf; ap(sid, tf) }; m.marcoDelPar = (sid, tf, e) => { const el = m.eleccionMarco(sid)?.elegido; if (!tf || tf === (el ?? pub[sid] ?? null)) return null; return m.eligeMarco(sid, tf, e) } }
     if (mut.fallidoEnBase) for (const al of [t.almD, t.almC]) { al.enCurso = al.sinConfirmar; al.fallido = () => null }   // REV-V4 sin arreglar
     if (process.env.SOLO != null) { const pd = t.almD.pide, idsT = x => { try { const e = CD.leeEscena(x); return [...e.v, ...e.c].map(y => y.id).join(',') } catch { return '?' } }; t.almD.pide = (k, it, e, f) => { traza.push(`${ahoraV} PIDE-DIB P${p} ${k.slice(-9)} base=${idsT(it.base)} local=${idsT(it.local)} fallido=${!!t.almD.fallido(k)}`); return pd(k, it, async v => { const ok = await e(v); traza.push(`${ahoraV} ESCRIBIO P${p} ${k.slice(-9)} base=${idsT(v.base)} local=${idsT(v.local)} ok=${ok}`); return ok }, f) } }
     if (process.env.SOLO != null) { const pc = t.almC.pide; t.almC.pide = (k, it, e) => { traza.push(`${ahoraV} PIDE-CFG P${p} ${k.slice(-1)} base=${JSON.stringify(it.base)} local=${JSON.stringify(it.local)}`); return pc(k, it, e) } }
@@ -165,7 +166,11 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
   // ORDEN 1-229 (r4n, PSIMM13-01): el marco que se ve. Cada gesto que cambia el marco visible (el selector, y el cambio de par del
   // alumno: pestaña, alta, cerrar el activo) lo apunta; lo esperado en la base es el ultimo que se vio (si solo lo toco su pestaña)
   const vistos = { [S.A]: [], [S.B]: [] }
-  const escribeMarco = (t, sid) => v => t.sb.from('sim_sessions').update({ timeframe: v }).eq('id', sid)
+  // con fallos de red tambien en el marco (mut.fallosMarco): una escritura que falla marca los vistos de antes (los excusa: R4n-2,
+  // el marco fallido no se reintenta solo); lo que se vea DESPUES de un fallo tiene que llegar a la fila (REV-R1 de r4n)
+  const escribeMarco = (t, sid) => async v => { const res = (mut.fallosMarco && !finalSinFallos && r() < mut.fallosMarco) ? { error: { message: 'red caida (inyectado)' } } : await t.sb.from('sim_sessions').update({ timeframe: v }).eq('id', sid)
+    if (res?.error) for (const e of vistos[sid]) e.excusado = true
+    return res }
   const marcoDelPar = (t, pgn) => { if (!pgn.marcoListo) return; const tf = pgn.tfPar[pgn.activo] || 'H1'; vistos[pgn.sid].push({ p: t.p, tf })
     if (mut.sinMarcoAlCambiarDePar) return; const pr = t.marcos.marcoDelPar(pgn.sid, tf, escribeMarco(t, pgn.sid)); if (pr) tareas.push(pr) }
   const desmonta = t => { const pgn = t.pagina; if (!pgn) return; traza.push(`${ahoraV} DESMONTA P${t.p} ${pgn.sid.slice(-1)}`); tareas.push(Promise.resolve(pgn.pantalla.deja(pgn.activo))); tareas.push(Promise.resolve(pgn.pantalla.sale(pgn.activo))); pgn.cfg.cierra(); pgn.cerrada = true; t.pagina = null }
@@ -238,7 +243,7 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     if (!ev.length || ev.some(e => e.p !== dueno)) continue
     marcoMirado.n++
     const m = (await pestanas[0].sb.from('sim_sessions').select('timeframe').eq('id', sid).maybeSingle()).data?.timeframe
-    if (m !== ev.at(-1).tf) fallos.push({ que: 'marco: se ve uno y se guarda otro', sid, visto: ev.at(-1).tf, guardado: m, vistos: ev.map(e => e.tf).join(',') })
+    if (m !== ev.at(-1).tf && !ev.at(-1).excusado) fallos.push({ que: 'marco: se ve uno y se guarda otro', sid, visto: ev.at(-1).tf, guardado: m, vistos: ev.map(e => e.tf).join(',') })
   }
   for (const t of pestanas) for (const sid of Object.values(S)) {
     const pgn = monta(t, sid); await drena()
@@ -292,6 +297,10 @@ titulo('con FALLOS DE RED inyectados (5 % de las escrituras de dibujos y configu
   const f = await tanda('fallos', Number(process.env.SECUENCIAS_FALLOS ?? 1000), { mut: { fallos: 0.05 } })
   oraculo('CG', 'con fallos de red, las invariantes 1–4 se cumplen al final (lo que fallo se vuelve a mandar al volver a cargar; los avisos son los de los fallos)', f.malas === 0, f.malas ? `${f.malas} mal; la primera: ${resumen(f.primera)}` : '')
   ver('control: hubo fallos de verdad (secuencias con aviso)', f.conAvisos > 30, String(f.conAvisos))
+  const fmar = await tanda('fallos-marco', 1000, { mut: { fallosMarco: 0.3 } })
+  oraculo('CG', 'con el 30 % de las escrituras del MARCO fallidas, lo que se ve despues de un fallo llega a la fila (REV-R1 de r4n)', fmar.malas === 0, fmar.malas ? `${fmar.malas} mal; la primera: ${resumen(fmar.primera)}` : '')
+  const fmm = await tanda('fallos-marco-mutante', 1000, { mut: { fallosMarco: 0.3, marcoComoB5162f0: true } })
+  ver('control positivo: con la comparacion de b5162f0 (una eleccion fallida cuenta como publicada), se ve un marco y se guarda otro', fmm.malas > 0, `${fmm.malas} de 1000`)
   const fm = await tanda('fallos-mutante', 300, { mut: { fallos: 0.05, fallidoEnBase: true } })
   ver('control positivo: con lo fallido metido en la base al cargar (REV-V4 sin arreglar), alguna invariante se rompe', fm.malas > 0, `${fm.malas} de 300`)
 }
