@@ -37,7 +37,9 @@ export async function arrancaNext({ env: extra = {} } = {}) {
   vigilaGrupo(p.pid)
   const mata = () => mataGrupo(p.pid)
   const url = `http://localhost:${puerto}`
-  for (let i = 0; i < 600; i++) { if (fallo) { mata(); throw new Error(`arrancaNext: ${fallo.message}`) } try { const r = await fetch(url + '/favicon.ico'); if (r.status) break } catch {} ; await espera(200) }
+  let listo = false
+  for (let i = 0; i < 600 && !listo; i++) { if (fallo) { mata(); throw new Error(`arrancaNext: ${fallo.message}`) } try { const r = await fetch(url + '/favicon.ico'); if (r.status) listo = true } catch {} ; if (!listo) await espera(200) }
+  if (!listo) { mata(); throw new Error('arrancaNext: next dev no contesta en 120 s') }
   return { url, mata }
 }
 

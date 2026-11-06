@@ -47,9 +47,16 @@ BEGIN
     END IF;
     IF OLD.motor_version IS DISTINCT FROM 1 OR NEW.motor_version IS DISTINCT FROM 1 THEN
       IF NOT v_cliente THEN
+        -- REV1233-R2-01/02: un UPDATE del servidor que no cambia nada pasa (sim_borrar_alumno y sim_borrar_legacy vuelven a
+        -- lapidar filas que ya son lapida, con los mismos valores)
+        IF pg_catalog.to_jsonb(NEW) OPERATOR(pg_catalog.=) pg_catalog.to_jsonb(OLD) THEN
+          RETURN NEW;
+        END IF;
         -- la lapida, EXACTAMENTE como la dejan sim_borrar_legacy y sim_borrar_alumno (sim-003): terminal → 'borrada' y, como
-        -- mucho, escritor, estado, mercado, legado_snapshot y last_timestamp a NULL, balance = capital y el +1 de rev_saldo
-        IF NEW.terminal IS NOT DISTINCT FROM 'borrada' AND OLD.terminal IS DISTINCT FROM 'borrada'
+        -- mucho, escritor, estado, mercado, legado_snapshot y last_timestamp a NULL, balance = capital y el +1 de rev_saldo.
+        -- Tambien sobre una lapida que ya lo era (REV1233-R2-02: al borrar la madre se vuelve a lapidar la hija, y su
+        -- last_timestamp, que sim-005 no deja bajar, no llego a NULL la primera vez)
+        IF NEW.terminal IS NOT DISTINCT FROM 'borrada'
            AND (pg_catalog.to_jsonb(NEW) OPERATOR(pg_catalog.-) ARRAY['terminal', 'escritor', 'estado', 'mercado', 'legado_snapshot', 'last_timestamp', 'balance', 'rev_saldo']::text[])
                OPERATOR(pg_catalog.=) (pg_catalog.to_jsonb(OLD) OPERATOR(pg_catalog.-) ARRAY['terminal', 'escritor', 'estado', 'mercado', 'legado_snapshot', 'last_timestamp', 'balance', 'rev_saldo']::text[])
            AND (NEW.escritor IS NULL OR NEW.escritor IS NOT DISTINCT FROM OLD.escritor)
@@ -174,7 +181,7 @@ end;
 $c$;
   SHA_CUPO_VIEJO constant pg_catalog.text := '16cecbd9686b423fa48e75a8a18bfa0a99bff07382c0c5438bc7ba402ae67505';
   SHA_CUPO_NUEVO constant pg_catalog.text := 'd69a71d7debc43b4f560adf9c21ba31758ccb656ff8cbc06de6b2ebb81496716';
-  SHA_CERRADA constant pg_catalog.text := '838c8cb52776729da3009dfccb97217ad4c1039971932b294defd02b3b5241e1';
+  SHA_CERRADA constant pg_catalog.text := 'e8a9d05ec0b9813fac64c5d366635be67790ffc81bed72c29afdf9b332e7ad20';
   DISPARADORES constant pg_catalog.text[] := ARRAY['CREATE TRIGGER sim_legado_cerrada BEFORE INSERT OR DELETE OR UPDATE ON public.sim_sessions FOR EACH ROW EXECUTE FUNCTION public.sim_legado_cerrada()',
     'CREATE TRIGGER sim_legado_cerrada BEFORE INSERT OR DELETE OR UPDATE ON public.sim_trades FOR EACH ROW EXECUTE FUNCTION public.sim_legado_cerrada()',
     'CREATE TRIGGER sim_legado_cerrada BEFORE INSERT OR DELETE OR UPDATE ON public.session_drawings FOR EACH ROW EXECUTE FUNCTION public.sim_legado_cerrada()',

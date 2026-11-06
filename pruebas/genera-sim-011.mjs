@@ -62,9 +62,16 @@ BEGIN
     END IF;
     IF OLD.motor_version IS DISTINCT FROM 1 OR NEW.motor_version IS DISTINCT FROM 1 THEN
       IF NOT v_cliente THEN
+        -- REV1233-R2-01/02: un UPDATE del servidor que no cambia nada pasa (sim_borrar_alumno y sim_borrar_legacy vuelven a
+        -- lapidar filas que ya son lapida, con los mismos valores)
+        IF pg_catalog.to_jsonb(NEW) OPERATOR(pg_catalog.=) pg_catalog.to_jsonb(OLD) THEN
+          RETURN NEW;
+        END IF;
         -- la lapida, EXACTAMENTE como la dejan sim_borrar_legacy y sim_borrar_alumno (sim-003): terminal → 'borrada' y, como
-        -- mucho, escritor, estado, mercado, legado_snapshot y last_timestamp a NULL, balance = capital y el +1 de rev_saldo
-        IF NEW.terminal IS NOT DISTINCT FROM 'borrada' AND OLD.terminal IS DISTINCT FROM 'borrada'
+        -- mucho, escritor, estado, mercado, legado_snapshot y last_timestamp a NULL, balance = capital y el +1 de rev_saldo.
+        -- Tambien sobre una lapida que ya lo era (REV1233-R2-02: al borrar la madre se vuelve a lapidar la hija, y su
+        -- last_timestamp, que sim-005 no deja bajar, no llego a NULL la primera vez)
+        IF NEW.terminal IS NOT DISTINCT FROM 'borrada'
            AND (pg_catalog.to_jsonb(NEW) OPERATOR(pg_catalog.-) ARRAY['terminal', 'escritor', 'estado', 'mercado', 'legado_snapshot', 'last_timestamp', 'balance', 'rev_saldo']::text[])
                OPERATOR(pg_catalog.=) (pg_catalog.to_jsonb(OLD) OPERATOR(pg_catalog.-) ARRAY['terminal', 'escritor', 'estado', 'mercado', 'legado_snapshot', 'last_timestamp', 'balance', 'rev_saldo']::text[])
            AND (NEW.escritor IS NULL OR NEW.escritor IS NOT DISTINCT FROM OLD.escritor)
