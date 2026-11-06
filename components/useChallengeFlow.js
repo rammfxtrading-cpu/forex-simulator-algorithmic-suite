@@ -327,6 +327,17 @@ export default function useChallengeFlow({ id, router, session, setSession, sess
     }
   }, [id])
 
+  // ORDEN 1-229 (r4n, contrato del marco v0 R8): la hija hereda el marco de la fila (v0 y v1). Antes de pasar de fase, el que se
+  // ve tiene que estar guardado: aseguraMarco espera la cola del marco y reintenta el fallido; con el plazo de siempre (PLAZO,
+  // 12 s), porque una escritura que no contesta no puede dejar el boton colgado. Si no queda guardado: no se avanza y se avisa
+  const marcoGuardado = useCallback(async () => {
+    if (!aseguraMarcoRef?.current) return true
+    const ok = await conPlazo(aseguraMarcoRef.current())
+    if (ok === true) return true
+    avisa(ok === VENCIDO ? 'El marco temporal aún no se ha guardado: no se pasa de fase. Inténtalo de nuevo en unos segundos.' : 'No se ha podido guardar el marco temporal: no se pasa de fase. Comprueba tu conexión e inténtalo de nuevo.')
+    return false
+  }, [aseguraMarcoRef])
+
   // E1-04: el paso de fase (pass o fail) solo se manda tras la confirmacion
   // explicita: cola cerrada a cierres nuevos, vacia, sin inciertos y el reto
   // REEVALUADO con todos los cierres guardados. Si ya no esta en ese punto, no se
@@ -354,10 +365,7 @@ export default function useChallengeFlow({ id, router, session, setSession, sess
           // ORDEN 1-229 (r4n, contrato del marco v0 R8: CM05/CM06): la hija hereda el marco de la fila; antes de pasar de fase, el
           // que se ve tiene que estar guardado (se espera y, si fallo, se reintenta). Si no se puede, no se avanza, se avisa y el
           // modal sigue abierto para volver a intentarlo
-          if (outcome === 'pass' && aseguraMarcoRef?.current && !(await aseguraMarcoRef.current())) {
-            avisa('No se ha podido guardar el marco temporal: no se pasa de fase. Comprueba tu conexión e inténtalo de nuevo.')
-            return null
-          }
+          if (outcome === 'pass' && !(await marcoGuardado())) return null
           return await callChallengeAdvance(outcome)
         })
         if (r?.valor?.saldoCambiado) continue
@@ -368,7 +376,7 @@ export default function useChallengeFlow({ id, router, session, setSession, sess
     } finally {
       setChallengeAdvancing(false)
     }
-  }, [id, confirmaReto, callChallengeAdvance])
+  }, [id, confirmaReto, callChallengeAdvance, marcoGuardado])
 
   // Handlers compartidos por los modales
   const handleChallengePass = useCallback(async () => {
@@ -378,6 +386,7 @@ export default function useChallengeFlow({ id, router, session, setSession, sess
     if (v1Ref?.current) {
       setChallengeAdvancing(true)
       try {
+        if (!(await marcoGuardado())) return   // (r4n, R8) la hija v1 tambien hereda el marco de la fila; el modal sigue abierto
         const r = await v1Ref.current.pasaFase()
         if (r?.hija) { router.push(`/session/${r.hija}`); return }
         if (r?.conclusion !== 'confirmado') { challengeModalShownRef.current = false; setChallengeModal(null); avisa('No se ha podido pasar de fase. Inténtalo de nuevo.') }
@@ -395,7 +404,7 @@ export default function useChallengeFlow({ id, router, session, setSession, sess
       // Refrescar status local para reflejar passed_all
       await refreshChallengeStatus()
     }
-  }, [decideFase, router, refreshChallengeStatus])
+  }, [decideFase, router, refreshChallengeStatus, marcoGuardado])
 
   const handleChallengeFail = useCallback(async () => {
     // orden 1-127 (ii): con una madre legado no se marca nada (solo lectura)
