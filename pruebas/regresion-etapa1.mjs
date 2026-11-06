@@ -18,7 +18,13 @@ import path from 'node:path'
 import { titulo, ver, oraculo, fin, REPO } from './lib.mjs'
 const PRODUCCION = '4fc0e17'   // main desplegado (etapa 1 en produccion); etapa1-cliente.mjs igual desde 2983be3
 const tmp = path.join(REPO, 'pruebas', '.regresion-etapa1-produccion.mjs')   // en pruebas/ por sus imports relativos; el punto la deja fuera de la tanda
-writeFileSync(tmp, execFileSync('git', ['-C', REPO, 'show', `${PRODUCCION}:pruebas/etapa1-cliente.mjs`]))
+// orden 1-226 (r4m, PSIMM12b-02): la pausa ya no lleva el marco (el progreso no escribe el marco). En la copia de produccion se
+// cambia SOLO lo que X-pausa espera del cuerpo («last_timestamp,timeframe» → «last_timestamp»); el resto de X-pausa (el servicio
+// ANTES de la pausa, ningun saldo) se sigue mirando entero. (No se acepta su rojo a ojo: HOTFIX5-02 de Astra.)
+const CUERPO_PAUSA = "=== 'last_timestamp,timeframe'"
+const deProduccion = execFileSync('git', ['-C', REPO, 'show', `${PRODUCCION}:pruebas/etapa1-cliente.mjs`], { encoding: 'utf8' })
+const cambiosPausa = deProduccion.split(CUERPO_PAUSA).length - 1
+writeFileSync(tmp, deProduccion.replace(CUERPO_PAUSA, "=== 'last_timestamp'"))
 const env = { PATH: process.env.PATH, HOME: process.env.HOME, TZ: process.env.TZ ?? 'Europe/Madrid' }
 let r
 try {
@@ -37,11 +43,8 @@ ver(`control: la prueba de produccion ha corrido entera (${verdes.length + rojos
 // prueba de produccion ya no encuentra su texto de anclaje. No es un flujo que cambie: es el texto del mutante. El mismo
 // mutante, con el anclaje nuevo, sigue en pruebas/etapa1-cliente.mjs de esta rama (y tiene que salir en verde alli)
 const anclaje = l => l.includes('[MUT-cola]') && l.includes('el texto a cambiar existe')
-// orden 1-226 (r4m, PSIMM12b-02): la pausa ya no lleva el marco (timeframe): el progreso no escribe el marco (un solo escritor, el
-// selector). X-pausa de produccion pide «last_timestamp y timeframe»; aqui vale su rojo SOLO si lo que sale es exactamente
-// last_timestamp (ni saldo, ni marco): el resto del oraculo (el servicio antes) lo mira X-pausa de esta rama (etapa1-cliente.mjs)
-const pausaSinMarco = l => l.includes('[X-pausa]') && /· \[\{"last_timestamp":\d+\}\]\s*$/.test(l)
-oraculo('REG1', 'todos los flujos de la etapa 1 como en produccion: el unico oraculo que cambia es, como mucho, API-503 (y el anclaje del mutante MUT-cola, orden 1-117; y X-pausa solo por no llevar el marco, orden 1-226)', rojos.every(l => l.includes('[API-503]') || anclaje(l) || pausaSinMarco(l)), ids(rojos).join(', ') || '-')
+ver('control: en la copia de produccion, el cuerpo que espera X-pausa se ha cambiado exactamente una vez (orden 1-226)', cambiosPausa === 1, String(cambiosPausa))
+oraculo('REG1', 'todos los flujos de la etapa 1 como en produccion: el unico oraculo que cambia es, como mucho, API-503 (y el anclaje del mutante MUT-cola, orden 1-117)', rojos.every(l => l.includes('[API-503]') || anclaje(l)), ids(rojos).join(', ') || '-')
 const api = rojos.find(l => l.includes('[API-503]'))
 const rutas = api ? api.split('  · ')[1]?.split(' | ') ?? [] : []
 oraculo('REG1', 'API-503 solo difiere en el motivo del cuerpo: las 5 rutas siguen en 503, sin tocar la base ni la autenticacion, con motivo «apagado»', !api || (rutas.length === 5 && rutas.every(x => /: 503 \{"ok":false,"http":503,"motivo":"apagado"\} \/ 503 · 0 ops$/.test(x))), rutas.join(' | ') || '-')
