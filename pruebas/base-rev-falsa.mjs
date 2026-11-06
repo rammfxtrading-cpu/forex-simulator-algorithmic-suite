@@ -66,7 +66,8 @@ export function baseRevFalsa({ retraso = async () => {} } = {}) {
     return { data: op.devuelve ? sel.map(f => proyecta(f, op.devuelve)) : null, error: null }
   }
   const ejecuta = async op => {
-    await retraso('ida', op)
+    // un fallo de red (inyectado por la prueba en retraso): como supabase-js, { error } y nada llega a la base
+    try { await retraso('ida', op) } catch (e) { return { data: null, error: { code: '', message: String(e?.message ?? e) } } }
     const r = aplica(op)
     log.push({ op: copia(op), r: copia(r), t: globalThis.__ahoraV?.() })
     await retraso('vuelta', op, r)

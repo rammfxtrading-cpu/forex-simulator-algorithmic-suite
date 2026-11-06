@@ -76,11 +76,14 @@ const MUTANTES = {
 }
 
 let NSESION = 0
+const CON_REV_T = new Set(['session_drawings', 'session_chart_config'])
 async function secuencia(n, { pg = null, mut = {} } = {}) {
   const r = azar(SEMILLA + n * 7919 + (pg ? 1 : 0)), avisos = [], fallos = [], tareas = [], traza = []
   const ns = String(++NSESION).padStart(10, '0'), S = { A: `10000000-0000-4000-8000-${pg ? 'b' : 'a'}${ns}a`, B: `10000000-0000-4000-8000-${pg ? 'b' : 'a'}${ns}b` }
+  let finalSinFallos = false
   const lenta = new Map(), retener = new Map()   // `${pestaña}|${sid}` → cuantas lecturas de dibujos de esa sesion retener mucho (A → B → A con lectura retenida)
   const retraso = async (fase, op) => {
+    if (mut.fallos && !finalSinFallos && fase === 'ida' && op?.tipo !== 'select' && CON_REV_T.has(op?.tabla) && r() < mut.fallos) throw new Error('red caida (inyectado)')
     const k = `${op?.marca}|${op?.filtros?.find(f => f[0] === 'session_id')?.[1] ?? op?.cuerpo?.session_id}`
     // la escritura de ese guardado llega TARDE a la base (despues de la lectura de A2): asi la lectura de A2 es vieja
     if (fase === 'ida' && op?.tipo !== 'select' && op?.tabla === 'session_drawings' && lenta.get(k) > 0) { lenta.set(k, lenta.get(k) - 1); return espera(25) }
@@ -101,6 +104,7 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     const mapa = new Map(), t = { p, almD: FR.creaAlmacen(mapa), almC: FR.creaAlmacen(), marcos: MS.creaMarcos(), pagina: null, cfgSin: {}, psql: pg ? pg.conecta(A) : null }
     if (mut.lecturaVieja) { const ad = t.almD.adopta; t.almD.adopta = (k, f) => { if (f) { const c = mapa.get(k); if (c) { if (c.conocida?.existe && Number(f.rev) < c.conocida.rev) globalThis.__viejas = (globalThis.__viejas ?? 0) + 1; c.conocida = { existe: true, rev: Number(f.rev), valor: f.valor }; return c.conocida } } return ad(k, f) } }
     t.sb = dbDe(t)
+    if (mut.fallidoEnBase) for (const al of [t.almD, t.almC]) { al.enCurso = al.sinConfirmar; al.fallido = () => null }   // REV-V4 sin arreglar
     if (process.env.SOLO != null) { const pc = t.almC.pide; t.almC.pide = (k, it, e) => { traza.push(`${ahoraV} PIDE-CFG P${p} ${k.slice(-1)} base=${JSON.stringify(it.base)} local=${JSON.stringify(it.local)}`); return pc(k, it, e) } }
     pestanas.push(t)
   }
@@ -114,12 +118,13 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
   // una pagina (el modelo de _SessionInner.js: los dibujos del plugin por par; los propios y la visibilidad, de la pagina)
   const monta = (t, sid) => {
     traza.push(`${ahoraV} MONTA P${t.p} ${sid.slice(-1)}`)
-    const pgn = { sid, activo: PARES[0], plugins: Object.fromEntries(PARES.map(x => [x, new Map()])), customs: [], tfMap: {}, cerrada: false, cfgVista: { ...DEF }, marco: null, quitados: new Set() }
+    const pgn = { sid, activo: PARES[0], plugins: Object.fromEntries(PARES.map(x => [x, new Map()])), customs: [], tfMap: {}, cerrada: false, cfgVista: { ...DEF }, marco: null, quitados: new Set(), listos: new Set() }
     pgn.pantalla = CD.creaPantallaDibujos({ almacen: t.almD, sid, uid: () => A, supabase: t.sb, escribeFirmada: (s, h) => h(), avisa: x => avisos.push(`P${t.p} ${x}`),
       ...(mut.fusiona ? { fusiona: mut.fusiona } : {}),
-      vista: pair => pgn.cerrada || pgn.quitados.has(pair) ? null : { v: JSON.stringify([...pgn.plugins[pair].values()]), c: JSON.stringify(pgn.customs), tfMap: { ...pgn.tfMap } },
+      // como la pagina (REV-R1/R2 del revisor interno): solo hay vista del par ACTIVO y con su plugin ya creado
+      vista: pair => pgn.cerrada || pgn.quitados.has(pair) || pgn.activo !== pair || !pgn.listos.has(pair) ? null : { v: JSON.stringify([...pgn.plugins[pair].values()]), c: JSON.stringify(pgn.customs), tfMap: { ...pgn.tfMap } },
       aplica: (pair, e, { plugin }) => { if (plugin) for (const x of JSON.parse(e.v)) pgn.plugins[pair].set(x.id, x); pgn.customs = JSON.parse(e.c); pgn.tfMap = { ...e.tfMap } },
-      esVigente: pair => !pgn.cerrada && pgn.activo === pair })
+      esVigente: pair => !pgn.cerrada && pgn.activo === pair && pgn.listos.has(pair) && !pgn.quitados.has(pair) })
     if (mut.sinCarga) { const pag = pgn.pantalla.pagina, g = pag.guarda; pag.guarda = (k, local, b0) => pag.cargada(k) ? g(k, local, b0) : { base: t.almD.conocida(k)?.valor ?? CD.ESCENA_VACIA, local } }
     // la invariante 4: al cargar, la pantalla enseña todo lo que ESTA pestaña sabe confirmado (o pedido) de ese par y sigue vivo: lo
     // suyo que la base tiene ahora (una lectura vieja no lo esconde)
@@ -137,7 +142,8 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     pgn.cfg = VC.creaPantallaConfig({ almacen: t.almC, sid, uid: A, supabase: t.sb, escribeFirmada: (s, h) => h(), avisa: x => avisos.push(`P${t.p} ${x}`), porDefecto: DEF })
     t.pagina = pgn
     pgn.pantalla.activa(pgn.activo)
-    luego(Math.floor(r() * 6), () => carga(pgn.activo))
+    pgn.preparaPlugin = a => { carga(a); luego(Math.floor(r() * 8), () => { if (pgn.cerrada || pgn.quitados.has(a)) return; pgn.listos.add(a); if (pgn.activo === a) carga(a) }) }
+    pgn.preparaPlugin(pgn.activo)
     // lo esperado de los cambios hechos SIN CARGAR: cuentan al fusionarse (en la carga siguiente de esa sesion en la pestaña) y solo
     // lo que cambio respecto de lo que la pantalla enseñaba al empezar (la de por defecto); asi lo define la orden («cambios con base
     // desconocida»)
@@ -150,7 +156,7 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     return pgn
   }
   const desmonta = t => { const pgn = t.pagina; if (!pgn) return; traza.push(`${ahoraV} DESMONTA P${t.p} ${pgn.sid.slice(-1)}`); tareas.push(Promise.resolve(pgn.pantalla.deja(pgn.activo))); tareas.push(Promise.resolve(pgn.pantalla.sale(pgn.activo))); pgn.cfg.cierra(); pgn.cerrada = true; t.pagina = null }
-  const cambiaPar = (t, a) => { const pgn = t.pagina; tareas.push(Promise.resolve(pgn.pantalla.deja(pgn.activo))); pgn.activo = a; pgn.pantalla.activa(a); luego(Math.floor(r() * 6), () => { if (!pgn.cerrada && pgn.activo === a) pgn.carga(a) }) }
+  const cambiaPar = (t, a) => { const pgn = t.pagina; tareas.push(Promise.resolve(pgn.pantalla.deja(pgn.activo))); pgn.activo = a; pgn.pantalla.activa(a); if (!pgn.listos.has(a)) pgn.preparaPlugin(a); else luego(Math.floor(r() * 3), () => { if (!pgn.cerrada && pgn.activo === a) pgn.carga(a) }) }
   const guarda = (t, pgn) => { if (r() < 0.5) tareas.push(Promise.resolve(pgn.pantalla.guarda(pgn.activo))); else luego(1 + Math.floor(r() * 4), () => tareas.push(Promise.resolve(pgn.pantalla.guarda(pgn.activo)))) }
 
   for (const t of pestanas) monta(t, r() < 0.5 ? S.A : S.B)
@@ -160,7 +166,7 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     const pgn = t.pagina, k = `${pgn.sid}|${pgn.activo}`
     const mios = [...pgn.plugins[pgn.activo].values()].filter(h => h.de === t.p), misC = pgn.customs.filter(h => h.de === t.p)
     if (x < 0.12) { desmonta(t); monta(t, r() < 0.5 ? S.A : S.B) }                                       // navegar o recargar (tambien antes de cargar)
-    else if (x < 0.16 && pgn.pantalla.cargada(pgn.activo)) {                                                   // A → B → A con la lectura de A2 retenida
+    else if (x < 0.16 && pgn.pantalla.cargada(pgn.activo) && pgn.listos.has(pgn.activo)) {                                                   // A → B → A con la lectura de A2 retenida
       const sid = pgn.sid, otra = sid === S.A ? S.B : S.A
       const h = { id: `t${t.p}-${++contador}`, de: t.p, toolType: 'TrendLine', rev: 1 }; pgn.plugins[pgn.activo].set(h.id, h); esperado[k].set(h.id, JSON.stringify(h))
       tareas.push(Promise.resolve(pgn.pantalla.guarda(pgn.activo)))
@@ -171,12 +177,23 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     }
     else if (x < 0.25) {                                                                                      // quitar el par activo y volver a añadirlo (grafico nuevo, vacio)
       const pr = pgn.activo, otro = pr === PARES[0] ? PARES[1] : PARES[0]
-      tareas.push(Promise.resolve(mut.quitaSinOlvidar ? pgn.pantalla.guarda(pr) : pgn.pantalla.quita(pr)))
-      pgn.quitados.add(pr); pgn.plugins[pr] = new Map()
-      cambiaPar(t, otro); await espera(Math.floor(r() * 6))
-      if (!pgn.cerrada) { pgn.quitados.delete(pr); cambiaPar(t, pr) }
+      if (r() < 0.5) {                                                                                        // … el activo
+        tareas.push(Promise.resolve(mut.quitaSinOlvidar ? pgn.pantalla.guarda(pr) : pgn.pantalla.quita(pr)))
+        pgn.quitados.add(pr); pgn.plugins[pr] = new Map(); pgn.listos.delete(pr)
+        cambiaPar(t, otro); await espera(Math.floor(r() * 6))
+        if (!pgn.cerrada) { pgn.quitados.delete(pr); cambiaPar(t, pr) }
+      } else {                                                                                                 // … o el que NO se ve (REV-R1)
+        cambiaPar(t, otro); await espera(Math.floor(r() * 4))
+        if (!pgn.cerrada && pgn.activo === otro) {
+          tareas.push(Promise.resolve(mut.quitaSinOlvidar ? pgn.pantalla.guarda(pr) : pgn.pantalla.olvida(pr)))
+          pgn.quitados.add(pr); pgn.plugins[pr] = new Map(); pgn.listos.delete(pr)
+          await espera(Math.floor(r() * 4))
+          if (!pgn.cerrada) { pgn.quitados.delete(pr); cambiaPar(t, pr) }
+        }
+      }
     }
     else if (x < 0.29) cambiaPar(t, pgn.activo === PARES[0] ? PARES[1] : PARES[0])                        // cambiar de par (tambien antes de cargar)
+    else if (x >= 0.29 && x < 0.78 && !pgn.listos.has(pgn.activo)) { await espera(2) }                          // sin plugin no se puede dibujar
     else if (x < 0.42) { const h = { id: `t${t.p}-${++contador}`, de: t.p, toolType: 'TrendLine', rev: 1 }; pgn.plugins[pgn.activo].set(h.id, h); esperado[k].set(h.id, JSON.stringify(h)); guarda(t, pgn) }
     else if (x < 0.5) { const h = { id: `c${t.p}-${++contador}`, de: t.p, type: 'text', metadata: { color: '#ffffff' } }; pgn.customs = [...pgn.customs, h]; esperado[k].set(h.id, JSON.stringify(h)); guarda(t, pgn) }
     else if (x < 0.58 && mios.length) { const h = mios[Math.floor(r() * mios.length)], nu = { ...h, rev: h.rev + 1 }; pgn.plugins[pgn.activo].set(h.id, nu); esperado[k].set(h.id, JSON.stringify(nu)); guarda(t, pgn) }
@@ -200,6 +217,7 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
   const drena = async () => { for (let k = 0; k < 60; k++) { await Promise.all(tareas); await espera(20) } }
   await drena()
   // al final, cada pestaña abre cada sesion y par (se fusiona lo que quedo apuntado sin carga)
+  finalSinFallos = true
   for (const t of pestanas) for (const sid of Object.values(S)) {
     const pgn = monta(t, sid); await drena()
     cambiaPar(t, PARES[1]); await drena()
@@ -238,7 +256,7 @@ async function tanda(nombre, cuantas, o) {
   if (process.env.SOLO != null && primera) console.log('DEPURA', JSON.stringify(primera, null, 1).slice(0, 4000))
   return { malas, conAvisos, primera }
 }
-const EST = { escrituras: 0, ceroFilas: 0, choques23505: 0, lecturas: 0 }, CON_REV_T = new Set(['session_drawings', 'session_chart_config'])
+const EST = { escrituras: 0, ceroFilas: 0, choques23505: 0, lecturas: 0 }
 const resumen = x => x ? JSON.stringify(x).slice(0, 700) : ''
 
 titulo(`doble con la semantica de la sim-010: ${SECUENCIAS} secuencias, semilla ${SEMILLA}`)
@@ -247,6 +265,14 @@ console.log(`  (medido) en el doble: ${EST.escrituras} escrituras de dibujos y c
 ver('control: la prueba ejercita las carreras (escrituras que no casan por la rev, altas que chocan, relecturas)', EST.ceroFilas > 50 && EST.choques23505 > 10 && EST.lecturas > EST.ceroFilas, JSON.stringify(EST))
 oraculo('CG', `doble · las ${SECUENCIAS} secuencias cumplen las invariantes (dibujos, visibilidad, configuracion, marco, lo confirmado a la vista)`, d.malas === 0, d.malas ? `${d.malas} mal; la primera: ${resumen(d.primera)}` : '')
 oraculo('CG', 'doble · ningun guardado ni carga acaba en aviso', d.conAvisos === 0, d.conAvisos ? resumen(d.primera?.avisos) : '')
+titulo('con FALLOS DE RED inyectados (5 % de las escrituras de dibujos y configuracion): 300 secuencias en el doble')
+{
+  const f = await tanda('fallos', 300, { mut: { fallos: 0.05 } })
+  oraculo('CG', 'con fallos de red, las invariantes 1–4 se cumplen al final (lo que fallo se vuelve a mandar al volver a cargar; los avisos son los de los fallos)', f.malas === 0, f.malas ? `${f.malas} mal; la primera: ${resumen(f.primera)}` : '')
+  ver('control: hubo fallos de verdad (secuencias con aviso)', f.conAvisos > 30, String(f.conAvisos))
+  const fm = await tanda('fallos-mutante', 300, { mut: { fallos: 0.05, fallidoEnBase: true } })
+  ver('control positivo: con lo fallido metido en la base al cargar (REV-V4 sin arreglar), alguna invariante se rompe', fm.malas > 0, `${fm.malas} de 300`)
+}
 if (process.env.SOLO == null) {
   titulo('controles positivos: cada mutante lo caza el generador (100 secuencias cada uno, en el doble)')
   for (const [nombre, mut] of Object.entries(MUTANTES)) {

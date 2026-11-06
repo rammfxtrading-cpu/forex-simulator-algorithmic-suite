@@ -444,8 +444,13 @@ export default function SessionPage({ idDeLaPagina }){
       vista: (pair) => {
         const cr = chartMap.current[parDeGrafico(pair)]
         if (!cr || cr.dispuesto) return null   // sin grafico (quitado, destruido o aun no creado) no se sabe que hay: nada
+        // REV-R1 (revisor interno, 1-226): los dibujos propios y la visibilidad son de la PAGINA (del par que se ve): de otro par no
+        // se sabe que enseñaria, asi que de un par que no es el activo no hay vista (no se guarda nada suyo)
+        if (normPair(activePairRef.current) !== pair) return null
+        // sin el plugin de ese par (aun no creado) tampoco se sabe que dibujos tiene
+        if (!cr.plugin) return null
         let v = '[]'
-        try { v = cr?.plugin ? (cr.plugin.exportLineTools() || '[]') : '[]' } catch { return null }
+        try { v = cr.plugin.exportLineTools() || '[]' } catch { return null }
         return { v, c: customDrawingsToJSON() || '[]', tfMap: drawingTfMapRef.current || {} }
       },
       aplica: (pair, escena, { plugin }) => {
@@ -469,7 +474,9 @@ export default function SessionPage({ idDeLaPagina }){
           })
         }, 300)
       },
-      esVigente: (pair) => normPair(activePairRef.current) === pair,
+      // REV-R2 (revisor interno, 1-226): la carga solo vale si el par sigue activo Y su plugin existe (al cambiar de par, el efecto de
+      // carga puede correr con el pluginReady del par anterior); si no, el par sigue SIN CARGAR y se carga cuando su plugin este listo
+      esVigente: (pair) => normPair(activePairRef.current) === pair && !!chartMap.current[parDeGrafico(pair)]?.plugin && !chartMap.current[parDeGrafico(pair)]?.dispuesto,
     })
     return pantallaDibujosRef.current
   }
@@ -500,6 +507,8 @@ export default function SessionPage({ idDeLaPagina }){
   // ese par sigue SIN CARGAR (se lee al volver)
   useEffect(() => {
     if(!pluginReady || !id || !userIdRef.current || !activePair) return
+    // REV-R2: con el plugin de ESTE par (pluginReady puede ser aun el del par anterior)
+    if(!chartMap.current[activePair]?.plugin) return
     pantallaDibujos().carga(normPair(activePair))
   }, [pluginReady, id, activePair])
 
@@ -1317,7 +1326,8 @@ export default function SessionPage({ idDeLaPagina }){
     if(parConOperaciones(id,pairState.current[pair]))return
     // orden 1-226 (r4m): antes de destruir su grafico, lo ultimo del par se guarda (si estaba cargado) y el par vuelve a SIN CARGAR:
     // si se vuelve a añadir, su grafico nuevo (vacio) se carga de la base, no se compara con la escena del viejo
-    try { if (esDeLaSesionMontada(id, 'los dibujos')) pantallaDibujos().quita(normPair(pair)); else pantallaDibujos().pagina.olvida(`${id}|${normPair(pair)}`) } catch {}
+    // REV-R1: si el par que se quita NO es el activo, su ultimo cambio ya se guardo al dejar de verse (deja): solo se olvida
+    try { if (normPair(activePairRef.current) === normPair(pair) && esDeLaSesionMontada(id, 'los dibujos')) pantallaDibujos().quita(normPair(pair)); else pantallaDibujos().olvida(normPair(pair)) } catch {}
     const cr=chartMap.current[pair];if(cr){cr.dispuesto=true;try{cr.ro?.disconnect()}catch{};try{cr.chart.remove()}catch{};delete chartMap.current[pair]}
     delete pairState.current[pair]
     const next=activePairs.filter(p=>p!==pair);setActivePairs(next)
