@@ -122,14 +122,15 @@ titulo('4 · inventario: toda escritura directa del cliente sobre las tablas de 
   console.log(`  (medido) ${halladas.length} escrituras directas: ${tx(halladas.map(h => `${h.f}:${h.linea} ${h.op} ${h.tabla}${h.firmada ? ' · firmada' : ''}`))}`)
   oraculo('S8C', '4 · las SEIS de la pantalla v1 y el progreso pasan por firmaV1/escribeFirmada: dibujos (update e insert), marco (2), configuracion, borrar del dashboard y el avance (1-197)',
     tx(firmadas.sort()) === tx([
-      // orden 1-204 (r4l): la configuracion, con concurrencia optimista: UPDATE con el updated_at esperado o INSERT (antes upsert)
-      'components/ChartConfigPanel.js insert session_chart_config',
-      'components/ChartConfigPanel.js update session_chart_config',
-      'components/_SessionInner.js insert session_drawings',
-      'components/_SessionInner.js update session_drawings',
-      'components/_SessionInner.js update sim_sessions',
+      // orden 1-226 (r4m): las escrituras de dibujos y configuracion (con la rev del servidor) viven en lib/sim/cola-dibujos.js y
+      // lib/sim/version-config.js (las redes de las pantallas); y el marco tiene UN escritor (guardaMarco: la tecla y la barra lo
+      // llaman), asi que en _SessionInner.js queda un solo UPDATE de sim_sessions
       'components/_SessionInner.js update sim_sessions',
       'components/usePairData.js update sim_sessions',
+      'lib/sim/cola-dibujos.js insert session_drawings',
+      'lib/sim/cola-dibujos.js update session_drawings',
+      'lib/sim/version-config.js insert session_chart_config',
+      'lib/sim/version-config.js update session_chart_config',
       'pages/dashboard.js delete sim_sessions',
     ]), tx(firmadas))
   const pd = readFileSync(path.join(REPO, 'components/usePairData.js'), 'utf8'), da = readFileSync(path.join(REPO, 'pages/dashboard.js'), 'utf8')
@@ -138,6 +139,7 @@ titulo('4 · inventario: toda escritura directa del cliente sobre las tablas de 
   oraculo('S8C', '4 · sin firma, SOLO el INSERT del dashboard (con la bandera, /api/sim/crear y return); el progreso, con su guarda delante (en modo v1 de la sesion de su id no se escribe)',
     tx(sinFirma.map(h => `${h.f} ${h.op} ${h.tabla}`).sort()) === tx(['pages/dashboard.js insert sim_sessions'])
       && iGuarda > 0 && iProg > iGuarda && iV1 > 0 && iIns > iV1 && /creaSesionV1\(/.test(da.slice(iV1, iIns)) && /return\s*\n\s*}/.test(da.slice(iV1, iIns)), tx(sinFirma))
-  ver('control: el inventario ve las ocho de 1-194 H8 (y la del borrado, que es la misma ruta), con la configuracion en dos desde r4l (update e insert): nueve', halladas.length === 9, String(halladas.length))
+  // orden 1-226: ocho (el marco, una sola escritura: guardaMarco)
+  ver('control: el inventario ve las de 1-194 H8 (y la del borrado), con dibujos y configuracion en dos cada una (update e insert) y el marco en una (orden 1-226): ocho', halladas.length === 8, String(halladas.length))
 }
 fin()
