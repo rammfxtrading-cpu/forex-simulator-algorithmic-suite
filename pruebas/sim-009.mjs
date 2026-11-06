@@ -41,7 +41,7 @@ const S4B = conUidDelMontaje(readFileSync(path.join(REPO, 'sql/sim-004b-contrato
 const ANTES = ['sql/sim-005-progreso-monotono.sql', 'sql/sim-006-tope-de-pasos.sql', 'sql/sim-007-cierre-v0-sin-v1.sql', 'sql/sim-008-v1-cerradas-y-mantenimiento.sql']
 const u = k => `00000000-0000-4000-8000-${String(k).padStart(12, '0')}`
 const A = u(1), B = u(2)
-const M = { normal: u(101), cas: u(102), cerrada: u(103), nula: u(104), carrera: u(105), claves: u(106), v1: u(107), mutcas: u(108), mutlock: u(109), perm: u(110) }
+const M = { normal: u(101), cas: u(102), cerrada: u(103), nula: u(104), carrera: u(105), claves: u(106), v1: u(107), mutcas: u(108), mutlock: u(109), perm: u(110), nula2: u(111) }
 const m = montajeV1()
 const err1 = r => (r.err || '').split('\n').find(l => /ERROR/.test(l)) ?? r.err
 const SP = 'set search_path = pg_catalog, pg_temp;\n'
@@ -208,6 +208,18 @@ try {
   const f8v = foto(d, M.v1), k6 = avanza(d, M.v1, { h: hija(M.v1) })
   oraculo('S9', 'una sesion v1 (motor_version 1): «… no es un reto del simulador de hoy» y nada cambia', !k6.ok && /no es un reto del simulador de hoy/.test(k6.err) && foto(d, M.v1) === f8v, err1(k6))
 
+  titulo('8b · orden 1-226 (la defensa que sugiere Astra en PSIMM12b): un INSERT que no deja fila')
+  // un disparador INVENTADO (no esta en el esquema) BEFORE INSERT que devuelve NULL para la hija de esta madre: sin la defensa,
+  // la funcion devolvia «avanzada» con la hija nula y la madre passed_phase sin hija (lo que vio Astra)
+  m.comoEjecutor(d, `create function public.ensayo_traga_hija() returns trigger language plpgsql as $t$ begin if new.challenge_parent_id = ${L(M.nula2)}::uuid then return null; end if; return new; end $t$;
+    create trigger ensayo_traga_hija before insert on public.sim_sessions for each row execute function public.ensayo_traga_hija();`)
+  const f8b = foto(d, M.nula2), k8b = avanza(d, M.nula2)
+  oraculo('S9', 'con un INSERT que no deja fila: «sim_avanzar_fase_v0: la fase siguiente no se ha creado…» y NADA cambia (la madre sigue activa, sin hija)',
+    !k8b.ok && /la fase siguiente no se ha creado/.test(k8b.err) && foto(d, M.nula2) === f8b && hijas(d, M.nula2) === 0 && madreEn(d, M.nula2) === 'active', k8b.ok ? k8b.out.slice(0, 200) : err1(k8b))
+  m.comoEjecutor(d, `drop trigger ensayo_traga_hija on public.sim_sessions; drop function public.ensayo_traga_hija();`)
+  const k8c = avanza(d, M.nula2)
+  ver('control: sin el disparador inventado, la misma madre avanza con UNA hija', k8c.ok && k8c.j?.resultado === 'avanzada' && hijas(d, M.nula2) === 1, k8c.ok ? k8c.out.slice(0, 120) : err1(k8c))
+
   titulo('9 · mutantes (en una copia): cada oraculo ve su fallo')
   const am = m.comoEjecutor(dm, CCv.rellena(S9, H[dm]))
   ver('control: sim-009 aplicada en la copia de los mutantes', am.ok, err1(am))
@@ -221,6 +233,14 @@ try {
   const x9 = await (async () => { const s = M.carrera; M.carrera = M.mutlock; try { return await carrera(dm) } finally { M.carrera = s } })()
   ver('MUTANTE sin el FOR UPDATE: el oraculo de la carrera lo ve (las dos «avanzada», DOS hijas)', i2.ok && x9.ja?.resultado === 'avanzada' && x9.jb?.resultado === 'avanzada' && hijas(dm, M.mutlock) === 2,
     `${i2.ok ? '' : err1(i2)} ${x9.ja?.resultado}/${x9.jb?.resultado} · ${hijas(dm, M.mutlock)} hija(s) · ${err1(x9.a) || ''}${err1(x9.b) || ''}`)
+
+  const SIN_DEFENSA = /\n  -- orden 1-226 \(defensa[^\n]*\n[^\n]*\n  IF NOT FOUND OR v_hija\.id IS NULL THEN\n[^\n]*\n  END IF;\n/
+  ver('control: la defensa (orden 1-226) esta en el cuerpo', SIN_DEFENSA.test(CUERPO))
+  const i3 = instala(dm, CUERPO.replace(SIN_DEFENSA, '\n'))
+  m.comoEjecutor(dm, `create function public.ensayo_traga_hija() returns trigger language plpgsql as $t$ begin if new.challenge_parent_id = ${L(M.nula2)}::uuid then return null; end if; return new; end $t$;
+    create trigger ensayo_traga_hija before insert on public.sim_sessions for each row execute function public.ensayo_traga_hija();`)
+  const m3 = avanza(dm, M.nula2)
+  ver('MUTANTE sin la defensa: el oraculo 8b lo ve (con el INSERT que no deja fila, «avanzada», la madre passed_phase y NINGUNA hija)', i3.ok && m3.ok && m3.j?.resultado === 'avanzada' && hijas(dm, M.nula2) === 0 && madreEn(dm, M.nula2) === 'passed_phase', i3.ok ? (m3.ok ? m3.out.slice(0, 120) : err1(m3)) : err1(i3))
 
   titulo('10 · reejecutar, otra definicion, vuelta atras')
   const r10 = m.comoEjecutor(d, CCv.rellena(S9, H[d]))

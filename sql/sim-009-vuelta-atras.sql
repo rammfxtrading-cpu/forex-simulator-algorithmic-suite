@@ -68,6 +68,11 @@ BEGIN
   SELECT r.user_id, r.name, r.pair, r.timeframe, r.date_from, r.date_to, r.capital, r.balance, r.status, r.challenge_type, r.challenge_phase, r.challenge_parent_id, r.last_timestamp
     FROM pg_catalog.jsonb_populate_record(NULL::public.sim_sessions, p_hija) r
   RETURNING * INTO v_hija;
+  -- orden 1-226 (defensa que sugiere Astra en PSIMM12b): si el INSERT no deja fila (p. ej. un disparador BEFORE INSERT que
+  -- devuelve NULL), no hay hija: error y la transaccion entera se deshace (la madre no queda passed_phase sin hija)
+  IF NOT FOUND OR v_hija.id IS NULL THEN
+    RAISE EXCEPTION 'sim_avanzar_fase_v0: la fase siguiente no se ha creado (la base no devolvio la fila); no se ha cambiado nada';
+  END IF;
   RETURN pg_catalog.jsonb_build_object('resultado', 'avanzada', 'session', pg_catalog.to_jsonb(v_madre), 'next_session', pg_catalog.to_jsonb(v_hija));
 END
 $c$;
