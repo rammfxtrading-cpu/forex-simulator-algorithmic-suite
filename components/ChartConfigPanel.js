@@ -21,7 +21,7 @@ const DEFAULT_CONFIG = {
 
 // orden 1-195 (H8) y 1-197 (PSIMM8-01): session_chart_config se guarda firmada con la sesion A LA QUE VA (sessionId), no con
 // la cargada en la pagina (que va por detras al cambiar de sesion): lib/sim/v1/firma-sesion.js
-export function useChartConfig({ sessionId, userId }) {
+export function useChartConfig({ sessionId, userId, soloLectura = () => false }) {
   const [config, setConfig] = useState(DEFAULT_CONFIG)
   const [loaded, setLoaded] = useState(false)
   // ORDEN 1-226 (r4m, PSIMM12b-03): la configuracion de ESTA pagina (lib/sim/version-config.js): revision del servidor (sim-010),
@@ -31,7 +31,7 @@ export function useChartConfig({ sessionId, userId }) {
   useEffect(() => {
     if (!sessionId || !userId) return
     // orden 1-199 (PSIMM9-03): una lectura de OTRA sesion que llega tarde no pisa la configuracion de esta (la pantalla se cierra)
-    const p = creaPantallaConfig({ sid: sessionId, uid: userId, supabase, escribeFirmada, avisa, porDefecto: DEFAULT_CONFIG })
+    const p = creaPantallaConfig({ sid: sessionId, uid: userId, supabase, escribeFirmada, avisa, porDefecto: DEFAULT_CONFIG, soloLectura })
     pantallaRef.current = p
     p.carga().then(vista => {
       if (!vista || pantallaRef.current !== p) return
@@ -44,6 +44,9 @@ export function useChartConfig({ sessionId, userId }) {
   const saveConfig = async (newConfig) => {
     setConfig(newConfig)
     if (!sessionId || !userId) return
+    // orden 1-233 (D-14): con una sesion del Simulador anterior la configuracion se ve, pero no se guarda (ni la de la sesion ni la
+    // del usuario: la pagina de una sesion de solo lectura no escribe nada)
+    if (soloLectura()) return
     if (!esDeLaSesionMontada(sessionId, 'la configuración del gráfico')) return
     const p = pantallaRef.current
     if (!p) return

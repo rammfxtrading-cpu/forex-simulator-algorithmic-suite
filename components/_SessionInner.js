@@ -45,7 +45,7 @@ import { alTick } from '../lib/sim/vela'
 import { useCola } from '../lib/sim/cola'
 import { saltaA, creaFrontera, pasoConFrontera, antesDeReanudar } from '../lib/sim/salto'
 import { avisa, avisaSiError } from '../lib/sim/avisos'
-import { esLegado, ETIQUETA_LEGADO } from '../lib/sim/legado'
+import { esLegado, ETIQUETA_LEGADO, paraSiLegado } from '../lib/sim/legado'
 import { v0CerradaParaV1, TEXTO_SESION_V1_CERRADA } from '../lib/sim/v1/bandera'
 import { anotaSesion, sesionDe, resuelveSesion, escribeFirmada } from '../lib/sim/v1/firma-sesion'
 import { fijaSesionMontada, esDeLaSesionMontada } from '../lib/sim/sesion-montada'
@@ -424,6 +424,7 @@ export default function SessionPage({ idDeLaPagina }){
   const { config: chartConfig, saveConfig: saveChartConfig, loaded: chartConfigLoaded } = useChartConfig({
     sessionId,
     userId: userIdRef.current,
+    soloLectura: () => soloLecturaRef.current,
   })
 
   // Apply config whenever chart is ready or config loads
@@ -443,6 +444,8 @@ export default function SessionPage({ idDeLaPagina }){
   const pantallaDibujos = () => {
     if (!pantallaDibujosRef.current) pantallaDibujosRef.current = creaPantallaDibujos({
       sid: id, uid: () => userIdRef.current, supabase, escribeFirmada, sesionDe, avisa,
+      // orden 1-233 (D-14): con una sesion del Simulador anterior no se escribe ninguna escena (tampoco al dejar el par o salir)
+      soloLectura: () => soloLecturaRef.current,
       vista: (pair) => {
         const cr = chartMap.current[parDeGrafico(pair)]
         if (!cr || cr.dispuesto) return null   // sin grafico (quitado, destruido o aun no creado) no se sabe que hay: nada
@@ -492,6 +495,8 @@ export default function SessionPage({ idDeLaPagina }){
     const pair = normPair(activePairRef.current || sessionRef.current?.pair)
     if(!userIdRef.current || !sid) return
     if(!esDeLaSesionMontada(sid, 'los dibujos')) return
+    // orden 1-233 (D-14): una sesion del Simulador anterior no guarda dibujos; el alumno lo ve dicho
+    if(paraSiLegado(soloLecturaRef,avisa)) return
     try { return pantallaDibujos().guarda(pair) } catch(e) {}
   }, [exportTools, customDrawingsToJSON, id])
   useEffect(() => { saveDrawingsRef.current = saveSessionDrawings }, [saveSessionDrawings])
@@ -745,7 +750,8 @@ export default function SessionPage({ idDeLaPagina }){
 
   // ORDEN 1-226 (r4m, PSIMM12b-02): el marco tiene UN escritor, el selector (botones y atajo), por la cola de la sesion
   // (lib/sim/marco-sesion.js); el progreso ya no lo escribe
-  const escribeMarco=async t=>{try{const r=await escribeFirmada(id,()=>supabase.from("sim_sessions").update({timeframe:t}).eq("id",id));avisaSiError('el marco temporal')(r);return r}catch(e){avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.');return {error:e}}}
+  // orden 1-233 (D-14): con una sesion del Simulador anterior el marco que se elige se ve, pero no se guarda
+  const escribeMarco=async t=>{if(soloLecturaRef.current)return {data:null,error:null};try{const r=await escribeFirmada(id,()=>supabase.from("sim_sessions").update({timeframe:t}).eq("id",id));avisaSiError('el marco temporal')(r);return r}catch(e){avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.');return {error:e}}}
   const guardaMarco=(tf)=>eligeMarco(id,tf,escribeMarco)
   aseguraMarcoRef.current=()=>aseguraMarco(id,escribeMarco)
   // ORDEN 1-229 (r4n, PSIMM13-01): TODO cambio explicito de par del alumno (la pestaña, el alta o seleccion desde el menu, el par
@@ -1188,6 +1194,8 @@ export default function SessionPage({ idDeLaPagina }){
   // ── Replay ────────────────────────────────────────────────────────────────────
   const eng=()=>pairState.current[activePair]?.engine
   const handlePlayPause=useCallback(async()=>{
+    // orden 1-233 (D-14): una sesion del Simulador anterior no avanza
+    if(paraSiLegado(soloLecturaRef,avisa)) return
     // durante el salto del Go to (o su espera inicial: engine.ocupado, SGR6-02) ni Play ni Step: el salto termina o para solo
     // modo v1: el Play por lotes del servidor (lib/sim/v1/avance.js); solo lo para el alumno o el aviso del plazo
     if(v1Ref.current){
@@ -1230,10 +1238,12 @@ export default function SessionPage({ idDeLaPagina }){
   },[activePair,saveProgress,deselectAll,ponAlDia])
   // Step: una vela con la frontera economica del salto (SIMGOTO2-01, orden 1-087): no se pasa a la siguiente
   // hasta aplicar los cierres y releer el reto; mientras espera, otro Step no hace nada (e.saltando)
-  const handleStep=useCallback(async()=>{if(v1Ref.current){const av=avanceV1(),e=eng();if(!av||!e||av.reproduciendo)return;const r=await av.paso();if(r?.conclusion==='incierto')avisa('No se ha podido confirmar el avance.');if(activePairRef.current!==activePair)return;setCurrentTime(e.currentTime);setProgress(Math.round(e.progress*100));return}const e=eng();if(!e||e.isPlaying||e.ocupado)return;if(!(await antesDeReanudar(id))||activePairRef.current!==activePair||e.ocupado||e.isPlaying)return;if(!(await ponAlDia(activePair))||activePairRef.current!==activePair||e.ocupado||e.isPlaying)return;await pasoConFrontera({engine:e,sid:id,pairState,esReto:!!sessionRef.current?.challenge_type,refresca:refreshChallengeStatus});if(activePairRef.current!==activePair||!chartMap.current[activePair])return;const cr=chartMap.current[activePair];if(cr)cr.prevCount=0;updateChart(activePair,e,true);setCurrentTime(e.currentTime);setProgress(Math.round(e.progress*100));saveProgress(e.currentTime)},[activePair,updateChart,saveProgress,id,refreshChallengeStatus,ponAlDia])
+  const handleStep=useCallback(async()=>{if(paraSiLegado(soloLecturaRef,avisa))return;if(v1Ref.current){const av=avanceV1(),e=eng();if(!av||!e||av.reproduciendo)return;const r=await av.paso();if(r?.conclusion==='incierto')avisa('No se ha podido confirmar el avance.');if(activePairRef.current!==activePair)return;setCurrentTime(e.currentTime);setProgress(Math.round(e.progress*100));return}const e=eng();if(!e||e.isPlaying||e.ocupado)return;if(!(await antesDeReanudar(id))||activePairRef.current!==activePair||e.ocupado||e.isPlaying)return;if(!(await ponAlDia(activePair))||activePairRef.current!==activePair||e.ocupado||e.isPlaying)return;await pasoConFrontera({engine:e,sid:id,pairState,esReto:!!sessionRef.current?.challenge_type,refresca:refreshChallengeStatus});if(activePairRef.current!==activePair||!chartMap.current[activePair])return;const cr=chartMap.current[activePair];if(cr)cr.prevCount=0;updateChart(activePair,e,true);setCurrentTime(e.currentTime);setProgress(Math.round(e.progress*100));saveProgress(e.currentTime)},[activePair,updateChart,saveProgress,id,refreshChallengeStatus,ponAlDia])
   const handleSpeed=useCallback((v)=>{speedRef.current=v;setSpeed(v);Object.values(pairState.current).forEach(ps=>ps?.engine?.setSpeed(v))},[])
   const handleGoTo=useCallback(async(sessKey)=>{
     setGotoOpen(false)
+    // orden 1-233 (D-14): una sesion del Simulador anterior no avanza
+    if(paraSiLegado(soloLecturaRef,avisa)) return
     // modo v1: el Go to es avanzar con motivo goto, en tramos del servidor (no para en los eventos)
     if(v1Ref.current){
       const av=avanceV1(),e=eng(); if(!av||!e) return
