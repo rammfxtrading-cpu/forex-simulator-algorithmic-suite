@@ -159,8 +159,8 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     const marca = t.marcos.marcaMarco()
     tareas.push(Promise.resolve(t.sb.from('sim_sessions').select('timeframe').eq('id', sid).maybeSingle()).then(x => { if (pgn.cerrada) return
       // como la carga de la sesion en _SessionInner.js: el marco del par principal, H1 los demas; lo publicado, al almacen del marco
-      const m = t.marcos.marcoAlCargar(sid, x.data?.timeframe, marca); t.marcos.apuntaPublicado(sid, m)
-      pgn.marco = m || 'H1'; pgn.tfPar = { [PARES[0]]: m || 'H1', [PARES[1]]: 'H1' }; pgn.marcoListo = true }))
+      const m = t.marcos.marcoAlCargar(sid, x.data?.timeframe, marca); t.marcos.apuntaPublicado(sid, mut.publicadoComoB8d2cc2b ? m : (x.data?.timeframe ?? null), marca)
+      pgn.marco = m || 'H1'; pgn.tfPar = { [PARES[0]]: m || 'H1', [PARES[1]]: 'H1' }; pgn.marcoListo = true; traza.push(`${ahoraV} MARCO-CARGA P${t.p} ${sid.slice(-1)} leido=${x.data?.timeframe} m=${m}`) }))
     return pgn
   }
   // ORDEN 1-229 (r4n, PSIMM13-01): el marco que se ve. Cada gesto que cambia el marco visible (el selector, y el cambio de par del
@@ -168,11 +168,13 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
   const vistos = { [S.A]: [], [S.B]: [] }
   // con fallos de red tambien en el marco (mut.fallosMarco): una escritura que falla marca los vistos de antes (los excusa: R4n-2,
   // el marco fallido no se reintenta solo); lo que se vea DESPUES de un fallo tiene que llegar a la fila (REV-R1 de r4n)
-  const escribeMarco = (t, sid) => async v => { const res = (mut.fallosMarco && !finalSinFallos && r() < mut.fallosMarco) ? { error: { message: 'red caida (inyectado)' } } : await t.sb.from('sim_sessions').update({ timeframe: v }).eq('id', sid)
+  const marcoLento = new Set()
+  const escribeMarco = (t, sid) => async v => { if (marcoLento.has(sid)) { marcoLento.delete(sid); await espera(60) }
+    const res = (mut.fallosMarco && !finalSinFallos && r() < mut.fallosMarco) ? { error: { message: 'red caida (inyectado)' } } : await t.sb.from('sim_sessions').update({ timeframe: v }).eq('id', sid)
     if (res?.error) for (const e of vistos[sid]) e.excusado = true
     return res }
   const marcoDelPar = (t, pgn) => { if (!pgn.marcoListo) return; const tf = pgn.tfPar[pgn.activo] || 'H1'; vistos[pgn.sid].push({ p: t.p, tf })
-    if (mut.sinMarcoAlCambiarDePar) return; const pr = t.marcos.marcoDelPar(pgn.sid, tf, escribeMarco(t, pgn.sid)); if (pr) tareas.push(pr) }
+    if (mut.sinMarcoAlCambiarDePar) return; const pr = t.marcos.marcoDelPar(pgn.sid, tf, escribeMarco(t, pgn.sid)); traza.push(`${ahoraV} MARCO-PAR P${t.p} ${pgn.sid.slice(-1)} ${pgn.activo} ${tf} escribe=${!!pr} ${JSON.stringify(t.marcos.eleccionMarco(pgn.sid))}`); if (pr) tareas.push(pr) }
   const desmonta = t => { const pgn = t.pagina; if (!pgn) return; traza.push(`${ahoraV} DESMONTA P${t.p} ${pgn.sid.slice(-1)}`); tareas.push(Promise.resolve(pgn.pantalla.deja(pgn.activo))); tareas.push(Promise.resolve(pgn.pantalla.sale(pgn.activo))); pgn.cfg.cierra(); pgn.cerrada = true; t.pagina = null }
   const cambiaPar = (t, a) => { const pgn = t.pagina; tareas.push(Promise.resolve(pgn.pantalla.deja(pgn.activo))); pgn.activo = a; pgn.pantalla.activa(a); marcoDelPar(t, pgn); if (!pgn.listos.has(a)) pgn.preparaPlugin(a); else luego(Math.floor(r() * 3), () => { if (!pgn.cerrada && pgn.activo === a) pgn.carga(a) }) }
   const guarda = (t, pgn) => { if (r() < 0.5) tareas.push(Promise.resolve(pgn.pantalla.guarda(pgn.activo))); else luego(1 + Math.floor(r() * 4), () => tareas.push(Promise.resolve(pgn.pantalla.guarda(pgn.activo)))) }
@@ -189,6 +191,9 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
       const h = { id: `t${t.p}-${++contador}`, de: t.p, toolType: 'TrendLine', rev: 1 }; pgn.plugins[pgn.activo].set(h.id, h); esperado[k].set(h.id, JSON.stringify(h))
       tareas.push(Promise.resolve(pgn.pantalla.guarda(pgn.activo)))
       retener.set(`${t.p}|${sid}`, 1); lenta.set(`${t.p}|${sid}`, 1)
+      // (r4n, REV-R3) a veces, justo antes de irse, el alumno elige un marco (queda en la cola al volver a cargar)
+      if (pgn.marcoListo && (sid === S.A) === (t.p === 1) && r() < 0.6) { const otroPar = pgn.activo === PARES[0] ? PARES[1] : PARES[0], tf = r() < 0.7 ? (pgn.tfPar[otroPar] || 'H1') : TF[Math.floor(r() * TF.length)];   // el del otro par, casi siempre (la receta de REV-R3)
+        pgn.tfPar = { ...pgn.tfPar, [pgn.activo]: tf }; vistos[sid].push({ p: t.p, tf }); marcoLento.add(sid); tareas.push(t.marcos.eligeMarco(sid, tf, escribeMarco(t, sid))) }
       desmonta(t); monta(t, otra); await espera(Math.floor(r() * 3)); desmonta(t); monta(t, sid)
       if (r() < 0.5) { await espera(5 + Math.floor(r() * 20)); desmonta(t); monta(t, otra) }                    // … → B otra vez antes de cargar
       else await espera(230)                                                                                    // … o esperar en A2 a su lectura tardia
@@ -225,7 +230,7 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     else if (x < 0.85) { const clave = t.p === 1 ? (r() < 0.5 ? 'bgColor' : 'crosshair') : 'grid', v = clave === 'bgColor' ? `#${Math.floor(r() * 0xffffff).toString(16).padStart(6, '0')}` : !pgn.cfgVista[clave]   // el alumno cambia lo que ve
       pgn.cfgVista = { ...pgn.cfgVista, [clave]: v }; if (pgn.cfg.cargada()) esperadoCfg[pgn.sid][clave] = v; else { pgn.cfgSinCarga ??= {}; if (!(t.cfgSin[pgn.sid] ??= []).includes(pgn.cfgSinCarga)) t.cfgSin[pgn.sid].push(pgn.cfgSinCarga); pgn.cfgSinCarga[clave] = v } const pr = pgn.cfg.guarda(pgn.cfgVista); traza.push(`${ahoraV} CFG P${t.p} ${pgn.sid.slice(-1)} ${clave}=${v} cargada=${pgn.cfg.cargada()} pide=${!!pr}`); if (pr) tareas.push(pr) }
     else if (x < 0.92 && pgn.marcoListo && (pgn.sid === S.A) === (t.p === 1)) { const tf = TF[Math.floor(r() * TF.length)]; pgn.marco = tf; pgn.tfPar = { ...pgn.tfPar, [pgn.activo]: tf }; esperadoMarco[pgn.sid] = tf; const sid = pgn.sid
-      vistos[sid].push({ p: t.p, tf }); tareas.push(t.marcos.eligeMarco(sid, tf, escribeMarco(t, sid))) }
+      vistos[sid].push({ p: t.p, tf }); traza.push(`${ahoraV} MARCO-ELIGE P${t.p} ${sid.slice(-1)} ${pgn.activo} ${tf}`); tareas.push(t.marcos.eligeMarco(sid, tf, escribeMarco(t, sid))) }
     else { const sid = pgn.sid, marco = pgn.marcoListo ? (pgn.tfPar[pgn.activo] || 'H1') : 'H1'               // el progreso, en vuelo
       tareas.push(Promise.resolve(t.sb.from('sim_sessions').update(mut.progresoMarco ? { last_timestamp: 1000 + paso, timeframe: marco } : { last_timestamp: 1000 + paso }).eq('id', sid))) }
     traza.push(`${ahoraV} P${t.p} x=${x.toFixed(2)} ${t.pagina ? t.pagina.sid.slice(-1) + ' ' + t.pagina.activo + ' cargada=' + t.pagina.pantalla.cargada(t.pagina.activo) : '-'} tf=${JSON.stringify(t.pagina?.tfMap ?? null)}`)
@@ -299,6 +304,8 @@ titulo('con FALLOS DE RED inyectados (5 % de las escrituras de dibujos y configu
   ver('control: hubo fallos de verdad (secuencias con aviso)', f.conAvisos > 30, String(f.conAvisos))
   const fmar = await tanda('fallos-marco', 1000, { mut: { fallosMarco: 0.3 } })
   oraculo('CG', 'con el 30 % de las escrituras del MARCO fallidas, lo que se ve despues de un fallo llega a la fila (REV-R1 de r4n)', fmar.malas === 0, fmar.malas ? `${fmar.malas} mal; la primera: ${resumen(fmar.primera)}` : '')
+  // (REV-R3 de r4n, la eleccion pendiente al volver a cargar que despues falla: este generador no la alcanza de forma fiable; la
+  // cubren pruebas/r4n-marco-publicado.mjs y el caso de Chrome pend-falla de pruebas/navegador/rev-marco-cambio-de-par.mjs)
   const fmm = await tanda('fallos-marco-mutante', 1000, { mut: { fallosMarco: 0.3, marcoComoB5162f0: true } })
   ver('control positivo: con la comparacion de b5162f0 (una eleccion fallida cuenta como publicada), se ve un marco y se guarda otro', fmm.malas > 0, `${fmm.malas} de 1000`)
   const fm = await tanda('fallos-mutante', 300, { mut: { fallos: 0.05, fallidoEnBase: true } })

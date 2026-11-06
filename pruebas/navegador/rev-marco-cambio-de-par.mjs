@@ -1,5 +1,5 @@
-// Del revisor interno de r4n (orden 1-229, REV-R1/R2), en el repo: copia de /Users/principal/Desktop/revisiones-suite/2026-11-06-simulador-r4n-evidencias/revisor/pruebas/rv-marco.mjs, sin cambios debajo de estas dos lineas.
-// Uso: ARBOL=<raiz del arbol> CASO=fallo|control|remonta|recarga node pruebas/navegador/rev-marco-cambio-de-par.mjs (pesada: con-turno)
+// Del revisor interno de r4n (orden 1-229, REV-R1/R2/R3), en el repo: copia de /Users/principal/Desktop/revisiones-suite/2026-11-06-simulador-r4n-evidencias/revisor-2/pruebas/rv-marco.mjs, sin cambios debajo de estas dos lineas.
+// Uso: ARBOL=<raiz del arbol> CASO=fallo|control|remonta|recarga|vuelo|vuelo-falla|cierra-fallo|cierra-control|pend-falla|pend-ok node pruebas/navegador/rev-marco-cambio-de-par.mjs (con-turno)
 // REVISOR r4n. ARBOL=<raiz de una copia> CASO=fallo|control|remonta|recarga node rv-marco.mjs
 //  fallo:   EUR M30 confirmado; ＋GBP (su PATCH timeframe=H1 FALLA, 500); ＋AUD/USD (H1); paso. Esperado: fila H1 (se ve H1).
 //  control: lo mismo sin fallo inyectado.
@@ -10,11 +10,13 @@ import {setTimeout as espera} from 'node:timers/promises';
 const ARBOL=process.env.ARBOL, CASO=process.env.CASO;
 const {montaPagina}=await import(ARBOL+'/pruebas/navegador/sesion-comun.mjs');
 const {SESION}=await import(ARBOL+'/pruebas/navegador/app.mjs');
-let g,fallos=0,rotos=0;const rows=[];
+let g,app1=null,fallos=0,rotos=0;const rows=[];
 const ck=(name,ok,detalle,control=false)=>{rows.push({name,ok,detalle,control});console.log(JSON.stringify(rows.at(-1)));if(!ok){if(control){rotos++;throw Error(name)}else fallos++}};
 const hasta=async(f,n=160)=>{for(let i=0;i<n;i++){try{if(await f())return true}catch{}await espera(50)}return false};
 try{
- g=await montaPagina({tope:150000,sesion:{timeframe:'M15'}});
+ const {arrancaNext}=await import(ARBOL+'/pruebas/navegador/app.mjs');
+ app1=process.env.V1?await arrancaNext({env:{NEXT_PUBLIC_SIM_V1_PANTALLA:'encendido'}}):null;
+ g=await montaPagina({app:app1,tope:150000,sesion:{timeframe:'M15',...(process.env.V1?{motor_version:0}:{})}});console.log('V1',!!process.env.V1);
  const a=g.doble.tablas.sim_sessions[0],orig=g.doble.responde,patches=[];let falla=0,retiene=null;const sueltas=[];
  g.doble.responde=async req=>{if(req.method==='PATCH'&&new URL(req.url).pathname==='/rest/v1/sim_sessions'){const b=JSON.parse(req.postData||'{}');if('timeframe' in b&&retiene&&retiene(b)){retiene=null;const modo=await new Promise(r=>sueltas.push(r));if(modo==='falla'){patches.push({...b,FALLO:true,RETENIDO:true});return {estado:500,cuerpo:{code:'XX000',message:'fallo inyectado'}}}}}
   if(req.method==='PATCH'&&new URL(req.url).pathname==='/rest/v1/sim_sessions'){const b=JSON.parse(req.postData||'{}');if('timeframe' in b&&falla>0){falla--;patches.push({...b,FALLO:true});return {estado:500,cuerpo:{code:'XX000',message:'fallo inyectado por el revisor'}}}patches.push(b)}return orig(req)};
@@ -22,7 +24,21 @@ try{
  const paso=async()=>{const n=patches.length;ck('boton paso disponible',await hasta(()=>g.E("[...document.querySelectorAll('button')].some(b=>b.title==='Avanzar vela'&&!b.disabled)")),null,true);ck('boton paso',await g.boton('Avanzar vela'),null,true);ck('progreso llega',await hasta(()=>patches.slice(n).some(x=>'last_timestamp' in x)),patches.slice(n),true);await espera(300)};
  const anade=async p=>{ck('abre añadir',await g.boton('＋'),null,true);ck('añade '+p,await g.boton(p),null,true);ck(p+' cargado y H1 visible',await hasta(async()=>await g.E(`!!window.__chartMap.current[${JSON.stringify(p)}]?.series`)&&JSON.stringify(await activo())==='["H1"]'),await activo(),true)};
  const pestana=p=>g.E(`(()=>{const s=[...document.querySelectorAll('span')].find(s=>s.innerText.trim()===${JSON.stringify(p)});if(!s)return false;s.click();return true})()`);
- if(CASO==='cierra-fallo'||CASO==='cierra-control'){
+ if(CASO==='pend-falla'||CASO==='pend-ok'){
+  // ＋GBP (H1); pestaña EUR (M15); H1 en EUR con su PATCH RETENIDO; Dashboard y vuelta (SPA): EUR se ve H1 (pendiente); se suelta
+  // el H1 (falla / ok); pestaña GBP (H1); paso. Esperado: fila H1
+  await anade('GBP/USD');ck('GBP H1 confirmado',await hasta(()=>a.timeframe==='H1'),null,true);
+  ck('pestaña EUR',await pestana('EUR/USD'),null,true);ck('EUR M15 visible y guardado',await hasta(async()=>a.timeframe==='M15'&&JSON.stringify(await activo())==='["M15"]'),{fila:a.timeframe,patches},true);await espera(500);
+  retiene=b=>b.timeframe==='H1';ck('selector H1 en EUR',await g.boton('H1'),null,true);ck('H1 retenido',await hasta(()=>sueltas.length===1),null,true);
+  await g.E("window.next.router.push('/dashboard')");ck('en dashboard',await hasta(()=>g.E("location.pathname==='/dashboard'")),null,true);await espera(1500);
+  await g.E(`window.next.router.push('/session/${SESION}')`);
+  ck('vuelve: EUR H1 visible (pendiente)',await hasta(async()=>await g.E("!!window.__chartMap?.current?.['EUR/USD']?.series")&&JSON.stringify(await activo())==='["H1"]',300),await activo().catch(e=>String(e)),true);
+  sueltas[0](CASO==='pend-ok'?'ok':'falla');await espera(1500);
+  ck('fila tras soltar (instrumento)',a.timeframe===(CASO==='pend-ok'?'H1':'M15'),{fila:a.timeframe,patches},true);
+  ck('pestaña GBP',await pestana('GBP/USD'),null,true);ck('GBP H1 visible',await hasta(async()=>JSON.stringify(await activo())==='["H1"]'),null,true);
+  await espera(500);await paso();
+  ck('remontaje con H1 en vuelo: GBP H1 visto y guardado',a.timeframe==='H1'&&JSON.stringify(await activo())==='["H1"]',{visto:await activo(),fila:a.timeframe,patches});
+ } else if(CASO==='cierra-fallo'||CASO==='cierra-control'){
   // ＋GBP (H1); pestaña EUR (M15); H1 en EUR (su PATCH falla en cierra-fallo); ✕ EUR → queda GBP (H1); paso. Esperado: fila H1
   await anade('GBP/USD');ck('GBP H1 confirmado',await hasta(()=>a.timeframe==='H1'),null,true);
   ck('pestaña EUR',await pestana('EUR/USD'),null,true);ck('EUR M15 visible',await hasta(async()=>JSON.stringify(await activo())==='["M15"]'),null,true);await espera(800);
@@ -62,5 +78,5 @@ try{
   ck('pestaña GBP tras volver: H1 visto y guardado',a.timeframe==='H1'&&JSON.stringify(await activo())==='["H1"]',{visto:await activo(),fila:a.timeframe,patches});
  }
  ck('sin destino externo permitido',g.fuera.every(x=>x.startsWith('https://fonts.googleapis.com/')),g.fuera,true);
-}catch(e){console.log('ERROR',e.stack);if(!rotos)rotos++}finally{g?.cierraPagina();g?.app.mata()}
+}catch(e){console.log('ERROR',e.stack);if(!rotos)rotos++}finally{g?.cierraPagina();g?.app.mata();app1?.mata()}
 console.log(JSON.stringify({CASO,ARBOL,fallos,rotos}));process.exit(rotos?2:fallos?1:0);

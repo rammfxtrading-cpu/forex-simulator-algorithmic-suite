@@ -780,7 +780,7 @@ export default function SessionPage({ idDeLaPagina }){
       balanceRef.current = savedBalance
       // orden 1-226: el marco leido, salvo una eleccion de esta pestaña mas nueva que la lectura (lib/sim/marco-sesion.js)
       const p=data.pair||'EUR/USD', tf=marcoAlCargar(id,data.timeframe,marcaLectura)||'H1'
-      apuntaPublicado(id,marcoAlCargar(id,data.timeframe,marcaLectura))   // lo publicado: la fila o la eleccion de esta pestaña mas nueva (la carga no escribe)
+      apuntaPublicado(id,data.timeframe??null,marcaLectura)   // lo publicado: lo que la fila TIENE (una eleccion aun en la cola la cubre su estado pendiente: REV-R3 de r4n). La carga no escribe
       let _savedPairs=[p]
       try{ const _sp=JSON.parse(localStorage.getItem('simPairs:'+id)||'[]'); if(Array.isArray(_sp)&&_sp.length){ _savedPairs=Array.from(new Set([p,..._sp])) } }catch{}
       setActivePairs(_savedPairs); setActivePair(p)
