@@ -31,11 +31,13 @@ export async function arrancaNext({ env: extra = {} } = {}) {
   for (const f of fs.readdirSync(REPO)) if (/^\.env/.test(f)) throw new Error(`hay ${f} en el worktree: no se arranca (podria apuntar a la base real)`)
   const p = spawn(path.join(REPO, 'node_modules/.bin/next'), ['dev', '-p', String(puerto), '-H', 'localhost'], { cwd: REPO, env, detached: true, stdio: ['ignore', log, log] })
   // AVISO CTO 6-nov 20:05: el grupo de next dev se cierra pase lo que pase (al salir, con señal o si esta prueba muere)
-  p.on('error', () => {})
+  // REV1233-06: si next no arranca (no esta, o sale), arrancaNext falla al momento, no 120 s despues
+  let fallo = null
+  p.on('error', e => { fallo = e }); p.on('exit', c => { fallo ??= new Error(`next dev salio (codigo ${c})`) })
   vigilaGrupo(p.pid)
   const mata = () => mataGrupo(p.pid)
   const url = `http://localhost:${puerto}`
-  for (let i = 0; i < 600; i++) { try { const r = await fetch(url + '/favicon.ico'); if (r.status) break } catch {} ; await espera(200) }
+  for (let i = 0; i < 600; i++) { if (fallo) { mata(); throw new Error(`arrancaNext: ${fallo.message}`) } try { const r = await fetch(url + '/favicon.ico'); if (r.status) break } catch {} ; await espera(200) }
   return { url, mata }
 }
 

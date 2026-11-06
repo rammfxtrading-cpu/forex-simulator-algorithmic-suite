@@ -41,7 +41,7 @@ const ANTES = ['sql/sim-005-progreso-monotono.sql', 'sql/sim-006-tope-de-pasos.s
   'sql/sim-009-avanzar-fase-v0.sql', 'sql/sim-010-rev-servidor.sql']
 const u = k => `00000000-0000-4000-8000-${String(k).padStart(12, '0')}`
 const A = u(1), B = u(2), C = u(3)
-const S0 = u(101), MADRE = u(102), S1 = u(103), S2 = u(104), HIJA = u(105), SB = u(106), SC = u(107)
+const S0 = u(101), MADRE = u(102), S1 = u(103), S2 = u(104), HIJA = u(105), SB = u(106), SC = u(107), LP = u(108), D = u(4), MD = u(109), HD = u(110)
 const m = montajeV1()
 const err1 = r => (r.err || '').split('\n').find(l => /ERROR/.test(l)) ?? r.err
 const SP = 'set search_path = pg_catalog, pg_temp;\n'
@@ -96,16 +96,27 @@ try {
     const r = m.comoEjecutor(P0, deEnsayoV15(readFileSync(path.join(REPO, f), 'utf8')))
     ver(`control: ${path.basename(f)} aplicada (sin bloques; el orden del corte 005 → 010)`, r.ok, err1(r))
   }
-  m.alumno(P0, A); m.alumno(P0, B); m.alumno(P0, C)
+  m.alumno(P0, A); m.alumno(P0, B); m.alumno(P0, C); m.alumno(P0, D)
+  // el rol que borra en auth.users (como el Hub), ANTES de medir las huellas (es catalogo: global y rel:auth.users)
+  m.uno(P0, `do $r$ begin if not exists (select 1 from pg_roles where rolname = 'auth_admin_prueba') then create role auth_admin_prueba; end if; end $r$; grant usage on schema auth to auth_admin_prueba; grant select, delete on auth.users to auth_admin_prueba; grant auth_admin_prueba to apiprueba`)
   // A: una v0 con un trade, dibujos y configuracion; una madre v0 de reto superada en saldo; una v1; otra v0 para borrarla directa
   m.uno(P0, `${v0(S0)}; ${v0(MADRE, A, 'reto')}; ${v0(S2)}; ${v0(SB, B)}; ${v0(SC, C)}`)
   m.uno(P0, v1(S1))
+  // REV1233-02: una lapida v0 de ANTES (borrada por sim_borrar_legacy) no se marca; y D: una madre v0 con su hija, con trades,
+  // dibujos y configuracion, para el borrado desde auth.users (REV1233-05)
+  m.uno(P0, `${v0(LP)}; select public.sim_borrar_legacy(${L(A)}, ${L(LP)}); ${v0(MD, D, 'reto')}`)
+  m.uno(P0, `insert into public.sim_sessions (id, user_id, name, pair, timeframe, date_from, date_to, capital, balance, challenge_type, challenge_phase, challenge_parent_id)
+      values (${L(HD)}, ${L(D)}, 'Fase 2', 'EURUSD', 'H1', '2026-01-01', '2026-07-01', 100000, 100000, '2F', 2, ${L(MD)});
+    insert into public.sim_trades (id, session_id, user_id, pair, side, lots, entry_price, exit_price, pnl, result, opened_at, closed_at)
+      values (${L(u(803))}, ${L(HD)}, ${L(D)}, 'EURUSD', 'BUY', 1, 1.1, 1.101, 1, 'WIN', '2026-01-05T10:00:00Z', '2026-01-05T11:00:00Z');
+    insert into public.session_drawings (session_id, user_id, pair, data) values (${L(MD)}, ${L(D)}, 'EURUSD', '{}');
+    insert into public.session_chart_config (session_id, user_id, config) values (${L(HD)}, ${L(D)}, '{}')`)
   m.uno(P0, `insert into public.sim_trades (id, session_id, user_id, pair, side, lots, entry_price, exit_price, pnl, result, opened_at, closed_at)
       values (${L(u(801))}, ${L(S0)}, ${L(A)}, 'EURUSD', 'BUY', 1, 1.1, 1.101, 1, 'WIN', '2026-01-05T10:00:00Z', '2026-01-05T11:00:00Z'),
              (${L(u(802))}, ${L(SB)}, ${L(B)}, 'EURUSD', 'BUY', 1, 1.1, 1.101, 1, 'WIN', '2026-01-05T10:00:00Z', '2026-01-05T11:00:00Z');
     insert into public.session_drawings (session_id, user_id, pair, data) values (${L(S0)}, ${L(A)}, 'EURUSD', '{"v":"[]"}'), (${L(S1)}, ${L(A)}, 'EURUSD', '{"v":"[]"}'), (${L(SB)}, ${L(B)}, 'EURUSD', '{"v":"[]"}');
     insert into public.session_chart_config (session_id, user_id, config) values (${L(S0)}, ${L(A)}, '{"y":1}'), (${L(SB)}, ${L(B)}, '{"y":1}')`)
-  ver('control: A tiene 3 v0 (una, madre de reto) y 1 v1; B y C, una v0; con trade, dibujos y configuracion', m.uno(P0, `select string_agg(motor_version::text, ',' order by motor_version) from public.sim_sessions where user_id = ${L(A)}`) === '0,0,0,1')
+  ver('control: A tiene 3 v0 vivas (una, madre de reto), 1 lapida v0 y 1 v1; B y C, una v0; D, madre e hija v0; con trades, dibujos y configuracion', m.uno(P0, `select string_agg(motor_version::text || coalesce(terminal, ''), ',' order by motor_version, terminal nulls first) from public.sim_sessions where user_id = ${L(A)}`) === '0,0,0,0borrada,1')
   const d = copia(P0, 'p11'), dd = copia(P0, 'p11d'), dc = copia(P0, 'p11c'), dr = copia(P0, 'p11r'), dm1 = copia(P0, 'p11m1'), dm2 = copia(P0, 'p11m2')
   const partidaRef = huella(dd)
   const rd = m.comoEjecutor(dd, CCv.sinBloques(S11))
@@ -141,10 +152,10 @@ try {
   const r2 = m.comoEjecutor(d, CCv.rellena(S11, H[d]))
   oraculo('S11', 'se aplica: «FIN | sim-011 aplicada…»', r2.ok && /FIN\|sim-011 aplicada/.test(r2.out.split('\n').at(-1).replace(/ \| /, '|')), r2.ok ? r2.out.split('\n').join(' / ') : err1(r2))
   oraculo('S11', 'la base queda EXACTAMENTE en la huella de destino', CCv.cambiaEntre(huella(d), H[d].destino).length === 0, CCv.cambiaEntre(huella(d), H[d].destino).join(', '))
-  oraculo('S11', 'el informe: «v0 sin marca de legado: 0 · legado marcadas por sim-011: 5 · legado en total: 5 · v1: 1»', /v0 sin marca de legado: 0 · legado marcadas por sim-011: 5 · legado en total: 5 · v1: 1/.test(r2.out), r2.out)
+  oraculo('S11', 'el informe: «v0 vivas sin marca de legado: 0 · legado marcadas por sim-011: 7 · legado en total: 7 · v1: 1» (la lapida de antes, sin marcar)', /v0 vivas sin marca de legado: 0 · legado marcadas por sim-011: 7 · legado en total: 7 · v1: 1/.test(r2.out) && m.uno(d, `select legado from public.sim_sessions where id = ${L(LP)}`) === 'f', r2.out)
   oraculo('S11', 'la foto de cada una: origen sim-011, el saldo como texto exacto, last_timestamp y n_trades',
     m.uno(d, `select legado_snapshot::text from public.sim_sessions where id = ${L(S0)}`) === '{"saldo": "10000", "origen": "sim-011", "n_trades": 1, "last_timestamp": 2000}', m.uno(d, `select legado_snapshot::text from public.sim_sessions where id = ${L(S0)}`))
-  oraculo('S11', 'el marcado no cambia nada mas de las v0 (la foto, salvo la marca)', foto(d) === f0.replaceAll(' false ', ' true '), foto(d))
+  oraculo('S11', 'el marcado no cambia nada mas de las v0 (la foto, salvo la marca de las vivas)', foto(d) === f0.split(' | ').map(x => / borrada$/.test(x) ? x : x.replace(' false ', ' true ')).join(' | '), foto(d))
   const ficha = m.uno(d, `select string_agg(x, ' | ' order by x) from (
       select 'fn ' || p.prosecdef || ' ' || p.provolatile::text || ' ' || array_to_string(p.proconfig, ',') || ' ' || (p.prosrc = ${L(CERRADA)}) || ' auth=' || has_function_privilege('authenticated', p.oid, 'EXECUTE') || ' anon=' || has_function_privilege('anon', p.oid, 'EXECUTE') || ' sr=' || has_function_privilege('service_role', p.oid, 'EXECUTE') x
         from pg_proc p where p.oid = ${L(FIRMA)}::regprocedure
@@ -179,6 +190,21 @@ try {
   m.uno(d, `update public.sim_sessions set terminal = 'borrada', estado = null, mercado = null where id = ${L(u(325))}`)
   { const r = m.pg.psql(v1(u(331), C), d); oraculo('S11', 'cupo · una lapida v1 tampoco cuenta (como sim_crear_sesion)', r.ok, err1(r)) }
 
+  titulo('3a · REV1233-01: el servidor tampoco cambia una sesion «Simulador anterior» viva')
+  { const antes = foto(d); const r = api(d, `update public.sim_sessions set terminal = 'borrada', balance = 999 where id = ${L(S0)} returning 1;`)
+    oraculo('S11', 'service_role · una «lapida» con otro saldo (balance 999): rechazada y nada cambia', !r.ok && CERRADA_RE.test(r.err) && foto(d) === antes, r.ok ? 'PASO' : err1(r)) }
+  { const r = api(d, `update public.sim_sessions set terminal = 'borrada', name = 'otro' where id = ${L(S0)} returning 1;`)
+    oraculo('S11', 'service_role · una «lapida» que cambia otra columna (name): rechazada', !r.ok && CERRADA_RE.test(r.err), r.ok ? 'PASO' : err1(r)) }
+  { const r = api(d, `update public.sim_sessions set challenge_parent_id = null where id = ${L(HD)} returning 1;`)
+    oraculo('S11', 'service_role · quitar la madre a una hija legado (SET NULL fuera de un borrado): rechazado', !r.ok && CERRADA_RE.test(r.err), r.ok ? 'PASO' : err1(r)) }
+  { const r = api(d, `update public.sim_sessions set rev_saldo = rev_saldo + 1 where id = ${L(S0)} returning 1;`)
+    oraculo('S11', 'service_role · el +1 de rev_saldo fuera de un disparador: rechazado', !r.ok && CERRADA_RE.test(r.err), r.ok ? 'PASO' : err1(r)) }
+  { const r = comoApi(d, `delete from auth.users where id = ${L(D)} returning 1;`, { rol: 'auth_admin_prueba', sub: '', cab: null })
+    oraculo('S11', 'borrar el usuario D desde auth.users (un rol que no es el dueño, como el Hub): madre e hija legado, trades, dibujos y configuracion, fuera',
+      r.ok && m.uno(d, `select (select count(*) from public.sim_sessions where user_id = ${L(D)}) || '/' || (select count(*) from public.sim_trades where user_id = ${L(D)}) || '/' || (select count(*) from public.session_drawings where user_id = ${L(D)}) || '/' || (select count(*) from public.session_chart_config where user_id = ${L(D)})`) === '0/0/0/0', r.ok ? r.out : err1(r)) }
+  { const r = comoApi(d, `insert into public.sim_trades (id, session_id, user_id, pair, side, lots, entry_price, exit_price, pnl, result, opened_at, closed_at) values (${L(u(804))}, ${L(S1)}, ${L(A)}, 'EURUSD', 'BUY', 1, 1.1, 1.101, 1, 'WIN', '2026-01-05T10:00:00Z', '2026-01-05T11:00:00Z') returning 1; update public.session_chart_config set config = '{}' where session_id = ${L(S1)} returning 1;`, { cab: PANTALLA_V1 })
+    ver('control: la base no le cierra a la v1 los trades ni la configuracion (el disparador de la 011 no la mira)', !CERRADA_RE.test(r.err || ''), r.ok ? r.out : err1(r)) }
+
   titulo('3b · borrar sigue funcionando')
   { const r = api(d, `select public.sim_borrar_legacy(${L(A)}, ${L(S0)})::text;`)
     oraculo('S11', 'el alumno borra su sesion «Simulador anterior» (/api/sim/borrar → sim_borrar_legacy): lapida, sin trades ni dibujos',
@@ -200,6 +226,11 @@ try {
   for (const db of [dm1, dm2]) { const r = m.comoEjecutor(db, CCv.rellena(S11, H[db])); ver(`control: sim-011 aplicada en ${db}`, r.ok, err1(r)) }
   m.comoEjecutor(dm1, `drop trigger sim_legado_cerrada on public.session_drawings`)
   { const r = comoApi(dm1, ESCRITURAS(S0)[3][1]()[0]); ver('MUTANTE sin el disparador en session_drawings: el oraculo de los dibujos lo ve (PASA)', r.ok && r.out === '1', r.ok ? r.out : err1(r)) }
+  { const ancho = CERRADA.replace("IF pg_catalog.pg_trigger_depth() OPERATOR(pg_catalog.>) 1\n           AND (pg_catalog.to_jsonb(NEW)", "IF (pg_catalog.to_jsonb(NEW)")
+    ver('control: el mutante de lista blanca cambia el cuerpo', ancho !== CERRADA)
+    m.comoEjecutor(dm1, `create or replace function public.sim_legado_cerrada() returns trigger language plpgsql volatile security invoker set search_path = '' as $mut$${ancho}$mut$`)
+    const r = api(dm1, `update public.sim_sessions set challenge_parent_id = null where id = ${L(HD)} returning 1;`)
+    ver('MUTANTE con la lista blanca del servidor sin «dentro de otro disparador»: el oraculo del SET NULL lo ve (PASA)', r.ok && r.out === '1', r.ok ? r.out : err1(r)) }
   m.comoEjecutor(dm2, `create or replace function public.enforce_sim_session_limit() returns trigger language plpgsql volatile security definer set search_path = public as $mut$${CUPO_VIEJO}$mut$`)
   m.pg.psql(`alter table public.sim_sessions disable trigger sim_legado_cerrada; ${[1, 2, 3, 4, 5].map(k => v0(u(310 + k), C)).join(';')}; update public.sim_sessions set legado = true where motor_version = 0 and not legado; alter table public.sim_sessions enable trigger sim_legado_cerrada`, dm2)
   { const r = m.pg.psql(v1(u(320), C), dm2); ver('MUTANTE con el cupo de hoy: el oraculo del cupo lo ve (6 legado → no entra)', !r.ok && /Limite de sesiones alcanzado/.test(r.err), err1(r)) }

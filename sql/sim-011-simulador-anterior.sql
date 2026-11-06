@@ -9,17 +9,17 @@
 -- ve), con el r4n ya en main y antes de encender la pantalla v1 (plan de corte r4, § 5).
 -- QUE HACE (nada mas: ni tablas, ni columnas, ni politicas, ni permisos de tablas):
 --   1 · LOCK de las cuatro tablas (SHARE ROW EXCLUSIVE: se lee, no se escribe) y el MARCADO: toda sesion motor_version = 0
---       sin legado → legado = true y legado_snapshot = { origen: sim-011, saldo, last_timestamp, n_trades }
+--       viva (las lapidas no) sin legado → legado = true y legado_snapshot = { origen: sim-011, saldo, last_timestamp, n_trades }
 --   2 · public.sim_legado_cerrada() RETURNS trigger · plpgsql, INVOKER, VOLATILE, search_path vacio, sin EXECUTE para nadie; y
 --       su disparador sim_legado_cerrada BEFORE INSERT OR DELETE OR UPDATE FOR EACH ROW en sim_sessions, sim_trades,
 --       session_drawings y session_chart_config: ninguna sesion v0 nueva; una sesion v0 no se cambia (ni su marca), salvo la
---       lapida y lo que arrastra un borrado, y solo en el servidor; nada se escribe en sus trades, dibujos o configuracion (el
+--       lapida exacta de las RPC de borrado y, dentro de otro disparador, lo que arrastra un borrado, en el servidor; nada se escribe en sus trades, dibujos o configuracion (el
 --       alumno tampoco borra de ahi; el servidor si). Borrar la sesion, como hoy. «sim_legado_cerrada: … solo lectura …»
 --   3 · el cupo: public.enforce_sim_session_limit() (sha256 16cecbd9…, s04) con la cuenta de sim_crear_sesion: raices que no
 --       son legado ni lapida (CREATE OR REPLACE: misma firma, dueño, ACL, SECURITY DEFINER y search_path = public)
 -- CONTEXTO COMPLETO (canonica v15): BLOQUE en la guarda y en la comprobacion final; ORIGEN antes de cada escritura;
 -- CC_PARTIDA/CC_DESTINO/CC_CAMBIA con el ⟦HUECO s-contexto v15⟧ (S011-HUECO). Atomica, idempotente; errores S011-NN.
--- Comprobacion: el informe (v0 sin marca de legado: 0). Vuelta atras: sql/sim-011-vuelta-atras.sql (desmarca SOLO las que
+-- Comprobacion: el informe (v0 vivas sin marca de legado: 0). Vuelta atras: sql/sim-011-vuelta-atras.sql (desmarca SOLO las que
 -- marco esta migracion y siguen vivas). Ensayado en PostgreSQL 17 local (pruebas/sim-011.mjs). NO APLICADA.
 -- ⛔ NO se aplica por el buzon: la aplica Ramon con el OK del CTO, despues de Astra.
 -- GENERADA por pruebas/genera-sim-011.mjs: NO editar a mano.
@@ -62,12 +62,23 @@ BEGIN
     END IF;
     IF OLD.motor_version IS DISTINCT FROM 1 OR NEW.motor_version IS DISTINCT FROM 1 THEN
       IF NOT v_cliente THEN
-        -- la lapida (sim_borrar_legacy, sim_borrar_alumno)
-        IF NEW.terminal IS NOT DISTINCT FROM 'borrada' AND OLD.terminal IS DISTINCT FROM 'borrada' THEN
+        -- la lapida, EXACTAMENTE como la dejan sim_borrar_legacy y sim_borrar_alumno (sim-003): terminal → 'borrada' y, como
+        -- mucho, escritor, estado, mercado, legado_snapshot y last_timestamp a NULL, balance = capital y el +1 de rev_saldo
+        IF NEW.terminal IS NOT DISTINCT FROM 'borrada' AND OLD.terminal IS DISTINCT FROM 'borrada'
+           AND (pg_catalog.to_jsonb(NEW) OPERATOR(pg_catalog.-) ARRAY['terminal', 'escritor', 'estado', 'mercado', 'legado_snapshot', 'last_timestamp', 'balance', 'rev_saldo']::text[])
+               OPERATOR(pg_catalog.=) (pg_catalog.to_jsonb(OLD) OPERATOR(pg_catalog.-) ARRAY['terminal', 'escritor', 'estado', 'mercado', 'legado_snapshot', 'last_timestamp', 'balance', 'rev_saldo']::text[])
+           AND (NEW.escritor IS NULL OR NEW.escritor IS NOT DISTINCT FROM OLD.escritor)
+           AND (NEW.estado IS NULL OR NEW.estado IS NOT DISTINCT FROM OLD.estado)
+           AND (NEW.mercado IS NULL OR NEW.mercado IS NOT DISTINCT FROM OLD.mercado)
+           AND (NEW.legado_snapshot IS NULL OR NEW.legado_snapshot IS NOT DISTINCT FROM OLD.legado_snapshot)
+           AND (NEW.last_timestamp IS NULL OR NEW.last_timestamp IS NOT DISTINCT FROM OLD.last_timestamp)
+           AND (NEW.balance IS NOT DISTINCT FROM OLD.balance OR NEW.balance IS NOT DISTINCT FROM NEW.capital) THEN
           RETURN NEW;
         END IF;
-        -- el +1 de rev_saldo de sim_trades_rev_saldo (al borrar sus trades) y el SET NULL de la FK de la madre (al borrarla)
-        IF (pg_catalog.to_jsonb(NEW) OPERATOR(pg_catalog.-) ARRAY['rev_saldo', 'challenge_parent_id']::text[])
+        -- SOLO dentro de otro disparador (pg_trigger_depth() > 1): el +1 de rev_saldo de sim_trades_rev_saldo (al borrar sus
+        -- trades) y el SET NULL de la FK de la madre (al borrarla); nada mas cambia
+        IF pg_catalog.pg_trigger_depth() OPERATOR(pg_catalog.>) 1
+           AND (pg_catalog.to_jsonb(NEW) OPERATOR(pg_catalog.-) ARRAY['rev_saldo', 'challenge_parent_id']::text[])
              OPERATOR(pg_catalog.=) (pg_catalog.to_jsonb(OLD) OPERATOR(pg_catalog.-) ARRAY['rev_saldo', 'challenge_parent_id']::text[])
            AND (NEW.challenge_parent_id IS NOT DISTINCT FROM OLD.challenge_parent_id OR NEW.challenge_parent_id IS NULL) THEN
           RETURN NEW;
@@ -178,7 +189,7 @@ end;
 $c$;
   SHA_CUPO_VIEJO constant pg_catalog.text := '16cecbd9686b423fa48e75a8a18bfa0a99bff07382c0c5438bc7ba402ae67505';
   SHA_CUPO_NUEVO constant pg_catalog.text := 'd69a71d7debc43b4f560adf9c21ba31758ccb656ff8cbc06de6b2ebb81496716';
-  SHA_CERRADA constant pg_catalog.text := 'ba8cdd9c085a7a8e929ac7adad9e556b5ba892f9b87b4c8403fd1b434ddaf039';
+  SHA_CERRADA constant pg_catalog.text := '838c8cb52776729da3009dfccb97217ad4c1039971932b294defd02b3b5241e1';
   DISPARADORES constant pg_catalog.text[] := ARRAY['CREATE TRIGGER sim_legado_cerrada BEFORE INSERT OR DELETE OR UPDATE ON public.sim_sessions FOR EACH ROW EXECUTE FUNCTION public.sim_legado_cerrada()',
     'CREATE TRIGGER sim_legado_cerrada BEFORE INSERT OR DELETE OR UPDATE ON public.sim_trades FOR EACH ROW EXECUTE FUNCTION public.sim_legado_cerrada()',
     'CREATE TRIGGER sim_legado_cerrada BEFORE INSERT OR DELETE OR UPDATE ON public.session_drawings FOR EACH ROW EXECUTE FUNCTION public.sim_legado_cerrada()',
@@ -230,7 +241,7 @@ BEGIN
            AND p.prorettype OPERATOR(pg_catalog.=) 'pg_catalog.trigger'::pg_catalog.regtype) THEN 'atributos' WHEN p.prosrc OPERATOR(pg_catalog.=) CUPO_VIEJO THEN 'viejo'
               WHEN p.prosrc OPERATOR(pg_catalog.=) CUPO_NUEVO THEN 'nuevo' ELSE 'otro' END
     INTO cupo FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure('public.enforce_sim_session_limit()');
-  SELECT pg_catalog.count(*) INTO v_sin_marca FROM public.sim_sessions s WHERE s.motor_version OPERATOR(pg_catalog.=) 0 AND NOT s.legado;
+  SELECT pg_catalog.count(*) INTO v_sin_marca FROM public.sim_sessions s WHERE s.motor_version OPERATOR(pg_catalog.=) 0 AND NOT s.legado AND s.terminal IS DISTINCT FROM 'borrada';
   SELECT pg_catalog.count(*) INTO v_marcadas FROM public.sim_sessions s WHERE s.legado AND (s.legado_snapshot OPERATOR(pg_catalog.->>) 'origen') OPERATOR(pg_catalog.=) 'sim-011';
   IF hay_f OPERATOR(pg_catalog.=) 0 AND hay_t OPERATOR(pg_catalog.=) 0 AND cupo OPERATOR(pg_catalog.=) 'viejo' THEN estado := 'partida';
   ELSIF hay_f OPERATOR(pg_catalog.=) 1 AND f_ok AND hay_t OPERATOR(pg_catalog.=) 4 AND t_ok AND cupo OPERATOR(pg_catalog.=) 'nuevo' THEN estado := 'destino';
@@ -1549,7 +1560,7 @@ BEGIN
        SET legado = true,
            legado_snapshot = pg_catalog.jsonb_build_object('origen', 'sim-011', 'saldo', s.balance::pg_catalog.text, 'last_timestamp', s.last_timestamp,
              'n_trades', (SELECT pg_catalog.count(*) FROM public.sim_trades t WHERE t.session_id OPERATOR(pg_catalog.=) s.id))
-     WHERE s.motor_version OPERATOR(pg_catalog.=) 0 AND NOT s.legado;
+     WHERE s.motor_version OPERATOR(pg_catalog.=) 0 AND NOT s.legado AND s.terminal IS DISTINCT FROM 'borrada';
   IF pg_catalog.current_setting('session_replication_role') OPERATOR(pg_catalog.<>) 'origin' THEN RAISE EXCEPTION '%-CC: session_replication_role=% justo antes de escribir. Nada cambiado; avisar al CTO', CC_PREFIJO, pg_catalog.current_setting('session_replication_role'); END IF;  -- ⟦origen v15⟧
     EXECUTE pg_catalog.format('CREATE FUNCTION public.sim_legado_cerrada() RETURNS trigger LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = '''' AS %L', CERRADA);
   IF pg_catalog.current_setting('session_replication_role') OPERATOR(pg_catalog.<>) 'origin' THEN RAISE EXCEPTION '%-CC: session_replication_role=% justo antes de escribir. Nada cambiado; avisar al CTO', CC_PREFIJO, pg_catalog.current_setting('session_replication_role'); END IF;  -- ⟦origen v15⟧
@@ -1581,13 +1592,13 @@ BEGIN
            AND p.prorettype OPERATOR(pg_catalog.=) 'pg_catalog.trigger'::pg_catalog.regtype) THEN 'atributos' WHEN p.prosrc OPERATOR(pg_catalog.=) CUPO_VIEJO THEN 'viejo'
               WHEN p.prosrc OPERATOR(pg_catalog.=) CUPO_NUEVO THEN 'nuevo' ELSE 'otro' END
     INTO cupo FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure('public.enforce_sim_session_limit()');
-  SELECT pg_catalog.count(*) INTO v_sin_marca FROM public.sim_sessions s WHERE s.motor_version OPERATOR(pg_catalog.=) 0 AND NOT s.legado;
+  SELECT pg_catalog.count(*) INTO v_sin_marca FROM public.sim_sessions s WHERE s.motor_version OPERATOR(pg_catalog.=) 0 AND NOT s.legado AND s.terminal IS DISTINCT FROM 'borrada';
   SELECT pg_catalog.count(*) INTO v_marcadas FROM public.sim_sessions s WHERE s.legado AND (s.legado_snapshot OPERATOR(pg_catalog.->>) 'origen') OPERATOR(pg_catalog.=) 'sim-011';
   IF NOT (hay_f OPERATOR(pg_catalog.=) 1 AND f_ok AND hay_t OPERATOR(pg_catalog.=) 4 AND t_ok AND cupo OPERATOR(pg_catalog.=) 'nuevo') THEN
     RAISE EXCEPTION 'S011-04: no quedo con la definicion de destino. Nada aplicado';
   END IF;
   IF v_sin_marca OPERATOR(pg_catalog.<>) 0 THEN
-    RAISE EXCEPTION 'S011-04: quedan % sesiones v0 sin la marca de legado. Nada aplicado', v_sin_marca;
+    RAISE EXCEPTION 'S011-04: quedan % sesiones v0 vivas sin la marca de legado. Nada aplicado', v_sin_marca;
   END IF;
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure('public.enforce_sim_session_limit()')
                    AND p.proowner OPERATOR(pg_catalog.=) v_cupo_dueno AND COALESCE(p.proacl::pg_catalog.text, '-') OPERATOR(pg_catalog.=) v_cupo_acl) THEN
@@ -2902,8 +2913,8 @@ select 'funcion' seccion, pg_catalog.format('%s · cuerpo sha256=%s · security_
 union all
 select 'disparador', t.tgrelid::pg_catalog.regclass::pg_catalog.text from pg_catalog.pg_trigger t where t.tgname OPERATOR(pg_catalog.=) 'sim_legado_cerrada'
 union all
-select 'sesiones', pg_catalog.format('v0 sin marca de legado: %s · legado marcadas por sim-011: %s · legado en total: %s · v1: %s',
-         (select pg_catalog.count(*) from public.sim_sessions s where s.motor_version OPERATOR(pg_catalog.=) 0 and not s.legado),
+select 'sesiones', pg_catalog.format('v0 vivas sin marca de legado: %s · legado marcadas por sim-011: %s · legado en total: %s · v1: %s',
+         (select pg_catalog.count(*) from public.sim_sessions s where s.motor_version OPERATOR(pg_catalog.=) 0 and not s.legado and s.terminal is distinct from 'borrada'),
          (select pg_catalog.count(*) from public.sim_sessions s where s.legado and (s.legado_snapshot OPERATOR(pg_catalog.->>) 'origen') OPERATOR(pg_catalog.=) 'sim-011'),
          (select pg_catalog.count(*) from public.sim_sessions s where s.legado),
          (select pg_catalog.count(*) from public.sim_sessions s where s.motor_version OPERATOR(pg_catalog.=) 1))
