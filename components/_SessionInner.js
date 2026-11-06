@@ -49,7 +49,8 @@ import { esLegado, ETIQUETA_LEGADO } from '../lib/sim/legado'
 import { v0CerradaParaV1, TEXTO_SESION_V1_CERRADA } from '../lib/sim/v1/bandera'
 import { anotaSesion, sesionDe, resuelveSesion, escribeFirmada } from '../lib/sim/v1/firma-sesion'
 import { fijaSesionMontada, esDeLaSesionMontada } from '../lib/sim/sesion-montada'
-import { pideGuardadoDibujos, versionDibujos, confirmaDibujos, marcaAusenteDibujos, lecturaDibujos, fusionaEscenas } from '../lib/sim/cola-dibujos'
+import { creaPantallaDibujos } from '../lib/sim/cola-dibujos'
+import { eligeMarco, marcaMarco, marcoAlCargar } from '../lib/sim/marco-sesion'
 import { COLUMNAS_SESION } from '../lib/sim/columnas'
 import CloseModal from './CloseModal'
 import PositionOverlay from './PositionOverlay'
@@ -77,7 +78,9 @@ export default function SessionPage({ idDeLaPagina }){
   // orden 1-204 (PSIMM11-02): la generacion de ESTE montaje y como leer su marco (el progreso de una pagina vieja de esta sesion
   // lo usa, lib/sim/sesion-montada.js)
   const generacionRef=useRef(null); if(!generacionRef.current) generacionRef.current={}
-  useEffect(()=>{ fijaSesionMontada(id,{gen:generacionRef.current,marco:()=>pairTfRef.current?.[activePairRef.current]||"H1"}) },[id])
+  // orden 1-226 (r4m, PSIMM12b-02): ya no se publica «como leer su marco» (devolvia un H1 provisional antes de cargar): el progreso
+  // ya no escribe el marco
+  useEffect(()=>{ fijaSesionMontada(id,{gen:generacionRef.current}) },[id])
 
   // Auth + check de acceso al Simulador
   const { user: authUser, profile, loading: authLoading, hasAccess, error: authError } = useAuth('simulador_activo')
@@ -430,143 +433,74 @@ export default function SessionPage({ idDeLaPagina }){
 
   // Save session drawings to Supabase
   const saveDrawingsRef = useRef(null)
-  // Upsert manual: UPDATE primero, INSERT solo si no existía la fila (sin suponer la clave unica en la base). Si el INSERT
-  // choca con ella (23505: otra pestaña la creo entre medias), se vuelve a hacer el UPDATE: lo ultimo queda guardado
-  // orden 1-204 (r4l): por sesion y par, la ultima escena de ESTA pagina (la cargada o la ultima pedida): la base de su siguiente guardado
-  const baseDibujosRef = useRef({})
-  const escribeDibujos = async ({ uid, sid, pair, combined, base, sesionGuardado }) => {
-    // orden 1-195 (H8): en modo v1, con la cabecera de la pantalla v1. Orden 1-197 (PSIMM8-01): firmada con la sesion A LA QUE
-    // VA (sid), capturada al pedir el guardado. Orden 1-204 (r4l, PSIMM11-01): CONCURRENCIA OPTIMISTA sobre updated_at: cada
-    // UPDATE lleva el updated_at que espera (lib/sim/cola-dibujos.js); si la base ya tiene otro (otra pestaña), se relee, se
-    // fusiona (tres vias por id) y se reintenta. Nunca se pisa algo mas nuevo. Sin fila, INSERT (y si choca, 23505, se relee)
-    const clave = `${sid}|${pair}`
-    const falla = () => { avisa('No se han podido guardar los dibujos. Comprueba tu conexión.'); return false }
-    try {
-      const ses = sesionGuardado ?? await resuelveSesion(sid)
-      const lee = async () => { const r = await supabase.from('session_drawings').select('data,updated_at').eq('session_id', sid).eq('pair', pair).maybeSingle(); return r }
-      // lo que la pagina cambio respecto de SU base, sobre la version conocida (lo que otras pestañas guardaron no se borra)
-      const v0 = versionDibujos(clave)
-      let escena = base !== undefined && v0?.existe && v0.combined !== base ? fusionaEscenas(base, combined, v0.combined) : combined
-      for (let intento = 0; intento < 8; intento++) {
-        const v = versionDibujos(clave), ahora = new Date().toISOString()
-        if (!v) {   // nunca leida: primero la fila (y su updated_at); sin base, lo local manda y lo nuevo de la base se conserva
-          const { data: fila, error } = await lee()
-          if (error) return falla()
-          if (fila) { escena = fusionaEscenas(null, escena, fila.data); confirmaDibujos(clave, fila.data, fila.updated_at) } else marcaAusenteDibujos(clave)
-          continue
-        }
-        if (v.existe) {   // la fila existe: UPDATE con el updated_at esperado (o is null si la fila no lo tiene)
-          const r = await escribeFirmada(sid, () => { const q = supabase.from('session_drawings')
-            .update({ user_id: uid, pair, data: escena, updated_at: ahora })
-            .eq('session_id', sid).eq('pair', pair)
-            return (v.updated_at ? q.eq('updated_at', v.updated_at) : q.is('updated_at', null)).select('session_id,updated_at') }, ses)
-          if (r?.error) return falla()
-          if (r?.data?.length) { confirmaDibujos(clave, escena, r.data[0].updated_at ?? ahora); return true }
-        } else {
-          const r = await escribeFirmada(sid, () => supabase.from('session_drawings').insert(
-            { session_id: sid, user_id: uid, pair, data: escena, updated_at: ahora }
-          ).select('session_id,updated_at'), ses)
-          if (!r?.error) { const f = Array.isArray(r.data) ? r.data[0] : r.data; confirmaDibujos(clave, escena, f?.updated_at ?? ahora); return true }
-          if (r.error.code !== '23505') return falla()
-        }
-        // otra escritura por medio (0 filas con el updated_at esperado, o la fila ya existia): releer y fusionar sobre la base
-        const { data: fila, error } = await lee()
-        if (error) return falla()
-        if (!fila) { marcaAusenteDibujos(clave); continue }
-        escena = fusionaEscenas(v.combined, escena, fila.data)
-        confirmaDibujos(clave, fila.data, fila.updated_at)
-      }
-      return falla()
-    } catch (e) { return falla() }
+  // ORDEN 1-226 (r4m, PSIMM12b-01/03/04): LA PANTALLA DE DIBUJOS de esta pagina (lib/sim/cola-dibujos.js): la revision del
+  // servidor (sim-010), el estado de carga por par (nada escribe una escena sin cargar: ni los guardados, ni la salida, ni el
+  // cambio de par) y la fusion a tres vias. Aqui solo se le dice como leer y como pintar la pantalla de cada par: los dibujos del
+  // plugin son del grafico de ESE par; los propios (texto, regla) y la visibilidad por marco son de la pagina
+  const pantallaDibujosRef = useRef(null)
+  const pantallaDibujos = () => {
+    if (!pantallaDibujosRef.current) pantallaDibujosRef.current = creaPantallaDibujos({
+      sid: id, uid: () => userIdRef.current, supabase, escribeFirmada, sesionDe, avisa,
+      vista: (pair) => {
+        const cr = chartMap.current[parDeGrafico(pair)]
+        if (!cr || cr.dispuesto) return null   // sin grafico (quitado, destruido o aun no creado) no se sabe que hay: nada
+        let v = '[]'
+        try { v = cr?.plugin ? (cr.plugin.exportLineTools() || '[]') : '[]' } catch { return null }
+        return { v, c: customDrawingsToJSON() || '[]', tfMap: drawingTfMapRef.current || {} }
+      },
+      aplica: (pair, escena, { plugin }) => {
+        const cr = chartMap.current[parDeGrafico(pair)]
+        if (plugin && escena.v && escena.v !== '[]') { try { cr?.plugin?.importLineTools(escena.v) } catch (e) { console.error(e) } }
+        try { customDrawingsFromJSON(escena.c || '[]') } catch {}
+        const tf = escena.tfMap || {}
+        drawingTfMapRef.current = tf; setDrawingTfMap(tf)
+        try {
+          const sc0 = JSON.parse(cr?.plugin?.exportLineTools() || '[]'), m0 = {}
+          for (const tool of sc0) m0[tool.id] = JSON.parse(JSON.stringify(tool.points))
+          sceneMirrorRef.current = m0
+        } catch {}
+        // la visibilidad por marco, cuando el plugin termine de importar
+        setTimeout(() => {
+          if (normPair(activePairRef.current) !== pair) return
+          const tfa = pairTfRef.current[activePairRef.current] || 'H1'
+          Object.entries(tf).forEach(([toolId, entry]) => {
+            const tfs = Array.isArray(entry) ? entry : (entry.tfs || ['M1','M5','M15','M30','H1','H4','D1'])
+            setToolVisible(toolId, tfs.includes(tfa))
+          })
+        }, 300)
+      },
+      esVigente: (pair) => normPair(activePairRef.current) === pair,
+    })
+    return pantallaDibujosRef.current
   }
+  // los graficos van por el nombre del par activo ('EUR/USD'); la fila, por el normalizado ('EURUSD'): la pantalla usa el
+  // normalizado y aqui se traduce al grafico
+  const parDeGrafico = (pairNorm) => Object.keys(chartMap.current).find(p => normPair(p) === pairNorm) ?? pairNorm
   const saveSessionDrawings = useCallback(async () => {
-    const uid = userIdRef.current
     // orden 1-199 (PSIMM9-02): el id de ESTA pagina, no el de router.query (el callback guardaba el router de su creacion)
     const sid = id
     // Fuente per-par: par ACTIVO (no el principal de sesion), normalizado sin barra.
-    // Fallback al par principal si activePairRef aun no se sincronizo (arranca null)
-    // -> garantiza no-null para la columna NOT NULL.
     const pair = normPair(activePairRef.current || sessionRef.current?.pair)
-    if(!uid || !sid) return
+    if(!userIdRef.current || !sid) return
     if(!esDeLaSesionMontada(sid, 'los dibujos')) return
-    try {
-      const vendorJson = exportTools()
-      const customJson = customDrawingsToJSON()
-      const tfMap      = drawingTfMapRef.current
-      const combined   = JSON.stringify({
-        v: vendorJson || '[]',
-        c: customJson || '[]',
-        tfMap: Object.keys(tfMap).length > 0 ? tfMap : undefined,
-      })
-      // orden 1-132: los guardados van de uno en uno (por sesion y par, el ultimo que se pidio). Crear un dibujo dispara
-      // dos guardados a la vez (el plugin avisa dos veces); sin fila todavia, los dos UPDATE no encontraban nada, los dos
-      // hacian INSERT y el segundo chocaba con la clave unica (session_id, pair): 409. Lo que se guarda se toma AQUI (al
-      // pedirlo), no al escribir: el de la salida de la pagina no puede leer un grafico ya destruido
-      // orden 1-197: la sesion de ESTE sid (por su id, no la cargada), capturada aqui y llevada en la cola. Orden 1-203
-      // (PSIMM10-01): la cola es UNA por sesion y par (lib/sim/cola-dibujos.js), compartida por las paginas de esa sesion
-      // orden 1-204 (r4l): con su BASE (la escena de la que partia esta pagina para esta sesion y par)
-      const claveD = `${sid}|${pair}`, baseD = baseDibujosRef.current[claveD]
-      baseDibujosRef.current[claveD] = combined
-      return pideGuardadoDibujos(claveD, { uid, sid, pair, combined, base: baseD, sesionGuardado: sesionDe(sid) }, escribeDibujos)
-    } catch(e) {}
+    try { return pantallaDibujos().guarda(pair) } catch(e) {}
   }, [exportTools, customDrawingsToJSON, id])
   useEffect(() => { saveDrawingsRef.current = saveSessionDrawings }, [saveSessionDrawings])
 
-  // Load session drawings — wait for plugin to be fully ready (async init)
-  // Dedup por par (fix s68): no re-importar al volver (no pisar ediciones recientes).
-  const drawingsLoadedRef = useRef({})
+  // el par pasa a verse (activa) y deja de verse (deja: con carga, su ultimo cambio se guarda; sin carga, nada se escribe)
   useEffect(() => {
-    if(!pluginReady || !id || !userIdRef.current) return
-    if(drawingsLoadedRef.current[`${id}:${normPair(activePair)}`]) return
-    const load = async () => {
-      // Par activo normalizado (closure, valor fresco del re-run del effect).
-      // NO activePairRef aqui: este effect corre ANTES del sync del ref (L428)
-      // en el mismo flush -> el ref aun apuntaria al par viejo.
-      const loadPairKey = normPair(activePair)
-      try {
-        const { data } = await supabase.from('session_drawings').select('data,updated_at').eq('session_id', id).eq('pair', loadPairKey).order('updated_at', { ascending: false }).limit(1).maybeSingle()
-        // Stale-guard: si el usuario cambio de par durante el await, abortar
-        // para no inyectar drawings del par viejo en el plugin del nuevo.
-        // Aqui si el ref: tras el await ya esta sincronizado.
-        if (normPair(activePairRef.current) !== loadPairKey) return
-        // Pasado el stale-guard: marcamos cargado (solo ahora, no antes del await).
-        drawingsLoadedRef.current[`${id}:${loadPairKey}`] = true
-        // orden 1-203 (PSIMM10-01) y 1-204 (PSIMM11-01): la escena que vale: la pendiente sin confirmar de otra pagina de esta
-        // sesion, o la version conocida si es mas nueva que lo leido (una lectura vieja se descarta), o lo leido
-        const escena = lecturaDibujos(`${id}|${loadPairKey}`, data)
-        baseDibujosRef.current[`${id}|${loadPairKey}`] = escena ?? undefined
-        if(!escena || escena === '[]') return
-        try {
-          const parsed = JSON.parse(escena)
-          if(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.v) {
-            if(parsed.v && parsed.v !== '[]') importTools(parsed.v)
-            if(parsed.c && parsed.c !== '[]') customDrawingsFromJSON(parsed.c)
-            // Restore TF visibility map and re-apply to all drawings
-            if(parsed.tfMap && Object.keys(parsed.tfMap).length > 0) {
-              setDrawingTfMap(parsed.tfMap)
-              drawingTfMapRef.current = parsed.tfMap
-              try{
-                const sc0 = JSON.parse(pluginRef.current?.exportLineTools() || '[]')
-                const m0 = {}
-                for(const tool of sc0){ m0[tool.id] = JSON.parse(JSON.stringify(tool.points)) }
-                sceneMirrorRef.current = m0
-              }catch{}
-              // Re-apply visibility after a short delay (plugin needs to finish importing)
-              setTimeout(() => {
-                const tf = pairTfRef.current[activePairRef.current] || 'H1'
-                Object.entries(parsed.tfMap).forEach(([toolId, entry]) => {
-                  const tfs = Array.isArray(entry) ? entry : (entry.tfs || ['M1','M5','M15','M30','H1','H4','D1'])
-                  setToolVisible(toolId, tfs.includes(tf))
-                })
-              }, 300)
-            }
-          } else {
-            importTools(data.data)
-          }
-        } catch(e) {}
-      } catch(e) {}
-    }
-    load()
+    if (!id || !activePair) return
+    const pair = normPair(activePair)
+    pantallaDibujos().activa(pair)
+    return () => { try { if (esDeLaSesionMontada(id, 'los dibujos')) pantallaDibujos().deja(pair) } catch {} }
+  }, [id, activePair])
+
+  // Load session drawings — wait for plugin to be fully ready (async init). Una sola carga por par y pagina (la pantalla la
+  // recuerda): al volver a un par ya cargado no se relee (no pisar ediciones recientes). Si se cambia de par durante la lectura,
+  // ese par sigue SIN CARGAR (se lee al volver)
+  useEffect(() => {
+    if(!pluginReady || !id || !userIdRef.current || !activePair) return
+    pantallaDibujos().carga(normPair(activePair))
   }, [pluginReady, id, activePair])
 
   // Drawing tools events (fix s68): el plugin se suscribe UNA vez al crearse
@@ -776,7 +710,7 @@ export default function SessionPage({ idDeLaPagina }){
           if(tf&&activePairRef.current){
             const n={...pairTfRef.current,[activePairRef.current]:tf}
             pairTfRef.current=n;setPairTf(n)
-            if(id&&esDeLaSesionMontada(id,'el marco temporal')) escribeFirmada(id,()=>supabase.from("sim_sessions").update({timeframe:tf}).eq("id",id)).then(avisaSiError('el marco temporal')).catch(()=>avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.'))
+            if(id&&esDeLaSesionMontada(id,'el marco temporal')) guardaMarco(tf)
           }
           return ''
         })
@@ -790,6 +724,9 @@ export default function SessionPage({ idDeLaPagina }){
     // orden 1-199 (PSIMM9-01): atado al id de ESTA pagina (antes [], con el id de la primera carga)
   },[id])
 
+  // ORDEN 1-226 (r4m, PSIMM12b-02): el marco tiene UN escritor, el selector (botones y atajo), por la cola de la sesion
+  // (lib/sim/marco-sesion.js); el progreso ya no lo escribe
+  const guardaMarco=(tf)=>eligeMarco(id,tf,async t=>{try{const r=await escribeFirmada(id,()=>supabase.from("sim_sessions").update({timeframe:t}).eq("id",id));avisaSiError('el marco temporal')(r);return r}catch(e){avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.');return {error:e}}})
   // ── Session load ──────────────────────────────────────────────────────────────
   useEffect(()=>{
     if(!id) return
@@ -799,6 +736,7 @@ export default function SessionPage({ idDeLaPagina }){
     // nueva de challenge arranca el replay en la fecha donde quedó el challenge
     // anterior, porque resumeReal lo prioriza sobre date_from.
     clearCurrentTime()
+    const marcaLectura=marcaMarco()
     supabase.from('sim_sessions').select(COLUMNAS_SESION).eq('id',id).maybeSingle().then(async ({data, error})=>{
       // C04 (4-oct-2026): antes, sin datos se quitaba el cargador y la pagina se
       // quedaba esperando velas para siempre. Ahora se dice que pasa.
@@ -816,7 +754,8 @@ export default function SessionPage({ idDeLaPagina }){
       const savedBalance = parseFloat(data.balance) || parseFloat(data.capital) || 10000
       setBalance(savedBalance)
       balanceRef.current = savedBalance
-      const p=data.pair||'EUR/USD', tf=data.timeframe||'H1'
+      // orden 1-226: el marco leido, salvo una eleccion de esta pestaña mas nueva que la lectura (lib/sim/marco-sesion.js)
+      const p=data.pair||'EUR/USD', tf=marcoAlCargar(id,data.timeframe,marcaLectura)||'H1'
       let _savedPairs=[p]
       try{ const _sp=JSON.parse(localStorage.getItem('simPairs:'+id)||'[]'); if(Array.isArray(_sp)&&_sp.length){ _savedPairs=Array.from(new Set([p,..._sp])) } }catch{}
       setActivePairs(_savedPairs); setActivePair(p)
@@ -1376,6 +1315,9 @@ export default function SessionPage({ idDeLaPagina }){
     // la ✕ no se muestra mientras las tenga (SessionTopBar.js) y, por si acaso, aqui no se quita; sin texto que obligue a
     // nada. GOTODESP1-01 (orden 1-099): tampoco con un cierre en vuelo o incierto (lib/sim/quitarPar.js)
     if(parConOperaciones(id,pairState.current[pair]))return
+    // orden 1-226 (r4m): antes de destruir su grafico, lo ultimo del par se guarda (si estaba cargado) y el par vuelve a SIN CARGAR:
+    // si se vuelve a añadir, su grafico nuevo (vacio) se carga de la base, no se compara con la escena del viejo
+    try { if (esDeLaSesionMontada(id, 'los dibujos')) pantallaDibujos().quita(normPair(pair)); else pantallaDibujos().pagina.olvida(`${id}|${normPair(pair)}`) } catch {}
     const cr=chartMap.current[pair];if(cr){cr.dispuesto=true;try{cr.ro?.disconnect()}catch{};try{cr.chart.remove()}catch{};delete chartMap.current[pair]}
     delete pairState.current[pair]
     const next=activePairs.filter(p=>p!==pair);setActivePairs(next)
@@ -1519,7 +1461,7 @@ export default function SessionPage({ idDeLaPagina }){
       if(e.altKey && e.code === 'KeyR'){
         e.preventDefault()
         const pair = activePairRef.current
-        const cr = chartMap.current[pair]
+        const cr = chartMap.current[parDeGrafico(pair)]
         if(!cr?.chart) return
         const tf = pairTfRef.current[pair] || 'H1'
         const aggLength = getRealLen()
@@ -1539,8 +1481,9 @@ export default function SessionPage({ idDeLaPagina }){
     return()=>clearInterval(iv)
   },[saveProgress])
   useEffect(()=>()=>{
-    // Save drawings before unmount
-    if(saveDrawingsRef.current) saveDrawingsRef.current()
+    // Save drawings before unmount (orden 1-226: solo si el par esta cargado; y la pagina queda cerrada: una lectura que llegue
+    // despues ya no pinta ni escribe)
+    try { if (esDeLaSesionMontada(id, 'los dibujos')) pantallaDibujosRef.current?.sale(normPair(activePairRef.current || sessionRef.current?.pair)); else pantallaDibujosRef.current?.pagina.cierra() } catch {}
     // Etapa 1 (diseño sim-004, o.10): aqui habia un UPDATE de sim_sessions
     // (last_timestamp, balance, timeframe) SIN await ni .then desde b3a1a52
     // (12-abr-2026). El builder de supabase-js solo manda la peticion al hacer
@@ -1949,7 +1892,7 @@ export default function SessionPage({ idDeLaPagina }){
       <div className="vidrio" style={s.tfBar}>
         {TF_LIST.map(tf=>(
           <button key={tf} style={{...s.tfBtn,...(activeTf===tf?s.tfActive:{})}}
-            onClick={()=>{const n={...pairTfRef.current,[activePair]:tf};pairTfRef.current=n;setPairTf(n);if(id&&esDeLaSesionMontada(id,'el marco temporal'))escribeFirmada(id,()=>supabase.from("sim_sessions").update({timeframe:tf}).eq("id",id)).then(avisaSiError('el marco temporal')).catch(()=>avisa('No se ha podido guardar el marco temporal. Comprueba tu conexión.'))}}
+            onClick={()=>{const n={...pairTfRef.current,[activePair]:tf};pairTfRef.current=n;setPairTf(n);if(id&&esDeLaSesionMontada(id,'el marco temporal'))guardaMarco(tf)}}
           >{tf}</button>
         ))}
         <div style={{flex:1}}/>

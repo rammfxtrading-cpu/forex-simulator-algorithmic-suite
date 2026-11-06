@@ -68,6 +68,12 @@ function contadorTrades(...ids) {
     if (ses) ses.rev_saldo = (ses.rev_saldo ?? 0) + 1
   }
 }
+// ORDEN 1-226 (r4m): EL DISPARADOR DE LA sim-010 (sql/sim-010-rev-servidor.sql; el SQL lo prueba pruebas/sim-010.mjs y la
+// equivalencia de este doble con PostgreSQL, pruebas/sim-010-doble.mjs). En session_drawings y session_chart_config: la columna
+// rev (DEFAULT 0 para las filas de antes), el alta → rev 1, cada UPDATE → rev + 1, updated_at = la hora del servidor; lo que mande
+// el cliente en rev o updated_at no cuenta. Y sus claves unicas (session_id, pair) / (session_id): repetida → 23505
+export const TABLAS_REV = { session_drawings: ['session_id', 'pair'], session_chart_config: ['session_id'] }
+const ahoraServidor = () => new Date().toISOString()
 // columnas de select: '*', 'col', y 'alias:col::text' (el cast de PostgREST; un numero sale como su texto)
 const proyecta = (f, cols) => {
   if (!cols || cols.trim() === '*') return f
@@ -158,11 +164,18 @@ class Q {
     const err = db.falla && await db.falla(ctx)
     if (err) return { data: null, error: err, count: null }
     const filas = (db.tablas[this.tabla] ??= [])
+    const unica = TABLAS_REV[this.tabla]
+    if (unica) for (const f of filas) f.rev ??= 0
     let res
     if (this.op === 'insert' || this.op === 'upsert') {
       res = (Array.isArray(this.payload) ? this.payload : [this.payload]).map(p => ({ id: randomUUID(), created_at: new Date().toISOString(), ...copia(p) }))
       // la clave primaria, como en Postgres: un id que ya esta no entra
       if (res.some(n => filas.some(f => f.id === n.id))) return { data: null, error: { code: '23505', message: `duplicate key value violates unique constraint "${this.tabla}_pkey"` }, count: null }
+      if (unica) {
+        if (res.some((n, i) => filas.some(f => unica.every(c => igual(f[c], n[c]))) || res.some((m, j) => j < i && unica.every(c => igual(m[c], n[c])))))
+          return { data: null, error: { code: '23505', message: `duplicate key value violates unique constraint "${this.tabla}_${unica.join('_')}_key"` }, count: null }
+        for (const n of res) { n.rev = 1; n.updated_at = ahoraServidor() }
+      }
       if (this.tabla === 'sim_sessions') for (const n of res) contadorSaldo(n, null)
       filas.push(...res)
       if (this.tabla === 'sim_trades') for (const n of res) contadorTrades(n.session_id)
@@ -172,7 +185,9 @@ class Q {
       if (this.op === 'update') for (const f of sel) {
         const antes = this.tabla === 'sim_sessions' ? { balance: f.balance, rev_saldo: f.rev_saldo } : null
         const sesionAntes = f.session_id
+        const revAntes = f.rev ?? 0
         Object.assign(f, copia(this.payload))
+        if (unica) { f.rev = revAntes + 1; f.updated_at = ahoraServidor() }
         if (antes) contadorSaldo(f, antes)
         if (this.tabla === 'sim_trades') contadorTrades(sesionAntes, f.session_id)
       }

@@ -54,8 +54,10 @@ try {
     const sid = req.method === 'POST' ? body.session_id : u.searchParams.get('session_id')?.replace(/^eq\./, '')
     const e = { metodo: req.method, sid, x: xsim(req.headers) }
     envios.push(e)
-    if (!retenida && req.method === 'PATCH') { retenida = true; await new Promise(r => { suelta = r }) }
-    const r = await m.dibujoReal({ metodo: req.method, body, sid, pair: u.searchParams.get('pair')?.replace(/^eq\./, ''), cab: e.x })
+    // orden 1-226 (r4m): se retiene la PRIMERA escritura, sea PATCH o POST (con la rev del servidor, sin fila la pagina ya sabe que
+    // no hay fila y su primera escritura es el alta); y el filtro rev=eq.<n> pasa a la base
+    if (!retenida) { retenida = true; await new Promise(r => { suelta = r }) }
+    const r = await m.dibujoReal({ metodo: req.method, body, sid, pair: (u.searchParams.get('pair') ?? '').replace(/^eq\./, '') || body.pair, cab: e.x, rev: u.searchParams.get('rev')?.replace(/^eq\./, '') ?? null })
     e.http = r.estado; e.error = r.estado >= 400 ? r.cuerpo?.message ?? r.cuerpo : null
     return r
   }
@@ -65,7 +67,7 @@ try {
   const dib = await g.dibuja(await g.px(d.ultima - 12 * d.iv, d.close + 0.0010), await g.px(d.ultima - 4 * d.iv, d.close - 0.0005))
   control('1 · el dibujo «Long / Short» esta en el grafico de A', !!dib, JSON.stringify(dib))
   for (let k = 0; k < 50 && !suelta; k++) await espera(100)
-  control('1 · el primer PATCH de los dibujos de A, retenido', !!suelta && envios[0]?.sid === A.id, JSON.stringify(envios))
+  control('1 · la primera escritura de los dibujos de A, retenida', !!suelta && envios[0]?.sid === A.id, JSON.stringify(envios))
 
   // 2 · a la v0 B con el router real
   control('2 · el router de Next en la pagina', await g.E('!!window.next?.router'))
@@ -79,7 +81,7 @@ try {
   await espera(4000)
   const deA = envios.filter(e => e.sid === A.id)
   console.log(`    (medido) escrituras de session_drawings: ${JSON.stringify(envios)}`)
-  oraculo('3 · TODAS las escrituras de session_drawings de A (el PATCH retenido, el INSERT y lo que siga) con x-sim-cliente v1/1', deA.length >= 2 && deA.every(e => e.x === 'v1/1'), JSON.stringify(deA))
+  oraculo('3 · TODAS las escrituras de session_drawings de A (la retenida y lo que siga) con x-sim-cliente v1/1', deA.length >= 1 && deA.every(e => e.x === 'v1/1'), JSON.stringify(deA))
   oraculo('3 · ninguna rechazada por la base (sim-008: «no viene de su pantalla»)', deA.length >= 1 && deA.every(e => e.http === 200), JSON.stringify(deA.filter(e => e.http !== 200)))
 
   // 4 · en la base

@@ -94,22 +94,26 @@ async function velasMotor({ par = 'EURUSD', desde, hasta }) {
 // (la primera vez que se pide: las demas pruebas de Chrome no las ven). Responde como PostgREST: 200 con las filas o 400 con
 // el error (P0001 de sim_v1_cerrada)
 let conSim008 = false
-const dibujoReal = ({ metodo, body, sid, pair, cab }) => {
+const dibujoReal = ({ metodo, body, sid, pair, cab, rev = null }) => {
   if (!conSim008) {
-    for (const f of ['sql/sim-005-progreso-monotono.sql', 'sql/sim-007-cierre-v0-sin-v1.sql', 'sql/sim-008-v1-cerradas-y-mantenimiento.sql']) {
+    // orden 1-226 (r4m): y la sim-010 (la rev del servidor) si el codigo la trae
+    for (const f of ['sql/sim-005-progreso-monotono.sql', 'sql/sim-007-cierre-v0-sin-v1.sql', 'sql/sim-008-v1-cerradas-y-mantenimiento.sql', 'sql/sim-010-rev-servidor.sql'].filter(f => fs.existsSync(path.join(REPO, f)))) {
       const r = pg.comoEjecutor(d, deEnsayo(fuente(f))); if (!r.ok) throw new Error(f + ': ' + r.err.slice(0, 300))
     }
     conSim008 = true
   }
   const cols = Object.keys(body)
   if (cols.some(x => !['session_id', 'user_id', 'pair', 'data', 'updated_at'].includes(x))) throw new Error('campo inesperado: ' + cols.join(','))
+  // orden 1-226: con la sim-010, el filtro rev=eq.<n> del PATCH y la rev devuelta (como PostgREST con select=rev)
+  const conRev = fs.existsSync(path.join(REPO, 'sql/sim-010-rev-servidor.sql'))
+  const ret = conRev ? `json_build_object('session_id', session_id, 'rev', rev)::text` : 'session_id'
   const q = metodo === 'PATCH'
-    ? `update public.session_drawings set ${cols.map(k => k + '=' + L(body[k])).join(',')} where session_id=${L(sid)} and pair=${L(pair)} returning session_id;`
-    : `insert into public.session_drawings (${cols.join(',')}) values (${cols.map(k => L(body[k])).join(',')}) returning session_id;`
+    ? `update public.session_drawings set ${cols.map(k => k + '=' + L(body[k])).join(',')} where session_id=${L(sid)} and pair=${L(pair)}${rev != null ? ` and rev=${L(rev)}` : ''} returning ${ret};`
+    : `insert into public.session_drawings (${cols.join(',')}) values (${cols.map(k => L(body[k])).join(',')}) returning ${ret};`
   const r = pg.pg.psql(`begin;set local role authenticated;select set_config('request.jwt.claim.sub',${L(USUARIO)},true),set_config('request.headers',${L(JSON.stringify(cab == null ? {} : { 'x-sim-cliente': cab }))},true) \\g /dev/null
 ${q}
 commit;`, d)
-  return r.ok ? { estado: 200, cuerpo: r.out ? r.out.split('\n').filter(Boolean).map(session_id => ({ session_id })) : [] }
+  return r.ok ? { estado: 200, cuerpo: r.out ? r.out.split('\n').filter(Boolean).map(x => (conRev ? JSON.parse(x) : { session_id: x })) : [] }
     : { estado: 400, cuerpo: { code: /ERROR:\s+23505|duplicate key/.test(r.err) ? '23505' : 'P0001', message: r.err.split('ERROR:')[1]?.split('CONTEXT:')[0]?.trim() || r.err } }
 }
 const leeDibujos = () => JSON.parse(uno("select coalesce(jsonb_agg(jsonb_build_object('session_id', session_id, 'pair', pair)), '[]'::jsonb) from public.session_drawings"))

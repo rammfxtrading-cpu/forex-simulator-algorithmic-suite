@@ -271,8 +271,9 @@ try {
   // E1-01 (CTO 13-oct): la pausa solo guarda last_timestamp y timeframe; el saldo lo persiste el cierre atomico
   const pausas = escriturasSesion().filter(c => c.op === 'update')
   const pausa = pausas.find(c => c.payload?.last_timestamp != null)
-  oraculo('X-pausa', 'la pausa: el servicio antes y SOLO last_timestamp y timeframe (ningun saldo, ni el confirmado ni el de la pantalla)',
-    !!pausa && pausas.every(c => !('balance' in (c.payload || {}))) && Object.keys(pausa.payload).sort().join(',') === 'last_timestamp,timeframe'
+  // orden 1-226 (r4m, PSIMM12b-02): y ya sin el marco (timeframe): el progreso no escribe el marco (un solo escritor, el selector)
+  oraculo('X-pausa', 'la pausa: el servicio antes y SOLO last_timestamp (ningun saldo, ni el confirmado ni el de la pantalla; ni el marco)',
+    !!pausa && pausas.every(c => !('balance' in (c.payload || {}))) && Object.keys(pausa.payload).sort().join(',') === 'last_timestamp'
     && db.log.findIndex(c => c.tabla === 'sim_servicio') > -1 && db.log.findIndex(c => c.tabla === 'sim_servicio') < db.log.indexOf(pausa), JSON.stringify(pausas.map(c => c.payload)))
   db.falla = c => c.tabla === 'sim_sessions' && c.op === 'update' ? { code: '42501', message: 'x' } : null
   tecla('Space'); await p.asienta(20); tecla('Space'); await p.asienta(60)

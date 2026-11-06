@@ -33,11 +33,23 @@ else {
   const escribe = async v => { escritas.push(v.combined); if (primera) { primera = false; await g1.p } return true }
   const p1 = CD.pideGuardadoDibujos('sX|EURUSD', { combined: 'escena-1' }, escribe)
   await asienta(5)
-  CD.pideGuardadoDibujos('sX|EURUSD', { combined: 'escena-2-salida-vieja' }, escribe)
-  CD.pideGuardadoDibujos('sX|EURUSD', { combined: 'escena-3-pagina-nueva' }, escribe)
+  // orden 1-226 (r4m): cada pedido lleva su base y la escritura solo aplica SUS cambios sobre la verdad (tres vias con la rev del
+  // servidor): uno viejo ya no puede revertir uno nuevo. De los pendientes se juntan los de la MISMA cadena (la base del nuevo es lo
+  // local del anterior: la misma pagina) — 2 y 3 aqui —; los de otra cadena salen en su orden (abajo, «otra cadena»)
+  CD.pideGuardadoDibujos('sX|EURUSD', { combined: 'escena-2-salida-vieja', base: 'escena-1' }, escribe)
+  CD.pideGuardadoDibujos('sX|EURUSD', { combined: 'escena-3-pagina-nueva', base: 'escena-2-salida-vieja' }, escribe)
   oraculo('PS10', 'A · con la 1 en vuelo, la escena pendiente que se ofrece al cargar es la ULTIMA pedida (3)', CD.escenaPendienteDibujos('sX|EURUSD') === 'escena-3-pagina-nueva', String(CD.escenaPendienteDibujos('sX|EURUSD')))
   g1.abrir(); await p1; await asienta(10)
-  oraculo('PS10', 'A · salen de una en una y de las pendientes solo la ultima: 1 y 3 (la 2 nunca sale)', tx(escritas) === tx(['escena-1', 'escena-3-pagina-nueva']), tx(escritas))
+  oraculo('PS10', 'A · salen de una en una y, de las pendientes de la misma cadena, solo la ultima: 1 y 3 (la 2 nunca sale)', tx(escritas) === tx(['escena-1', 'escena-3-pagina-nueva']), tx(escritas))
+  {
+    const otras = [], g = puertaManual(); let pr = true
+    const esc = async v => { otras.push(v.combined); if (pr) { pr = false; await g.p } return true }
+    const q1 = CD.pideGuardadoDibujos('sW|EURUSD', { combined: 'w-1', base: 'w-0' }, esc); await asienta(5)
+    CD.pideGuardadoDibujos('sW|EURUSD', { combined: 'w-2-pagina-a1', base: 'a1-base' }, esc)
+    CD.pideGuardadoDibujos('sW|EURUSD', { combined: 'w-3-pagina-a2', base: 'a2-base' }, esc)
+    g.abrir(); await q1; await asienta(10)
+    oraculo('PS10', 'A · otra cadena (otra pagina): salen todas, de una en una y en su orden (cada una aplica solo lo suyo)', tx(otras) === tx(['w-1', 'w-2-pagina-a1', 'w-3-pagina-a2']), tx(otras))
+  }
   oraculo('PS10', 'A · confirmada la ultima, ya no se ofrece (la base la tiene)', CD.escenaPendienteDibujos('sX|EURUSD') === null, String(CD.escenaPendienteDibujos('sX|EURUSD')))
   await CD.pideGuardadoDibujos('sY|EURUSD', { combined: 'falla' }, async () => false)
   oraculo('PS10', 'A · si la escritura falla, la escena sigue ofreciendose a quien cargue (no se pierde)', CD.escenaPendienteDibujos('sY|EURUSD') === 'falla', String(CD.escenaPendienteDibujos('sY|EURUSD')))
@@ -68,16 +80,20 @@ for (const destino of ['misma', 'otra']) {
   await FS.escribeFirmada(id, () => supabase.from('sim_sessions').update({ timeframe: 'M5' }).eq('id', id))
   soltar?.(); await tarea; await asienta(30)
   const avance = db.log.filter(x => x.tabla === 'sim_sessions' && x.op === 'update').find(x => 'last_timestamp' in x.payload)
-  const espera = destino === 'misma' ? 'M5' : 'M15'
-  oraculo('PS10', `B · ${destino === 'misma' ? 'misma sesion: tras elegir M5 en A, su progreso pendiente sale con M5 (no revierte a M15)' : 'otra sesion (montada B, M5): el progreso de A sale con el marco de A (M15)'}`,
-    avance?.payload.timeframe === espera, tx(avance?.payload))
+  // orden 1-226 (r4m, PSIMM12b-02): el progreso ya no lleva el marco; lo que se mira es lo que queda en la base
+  const espera = destino === 'misma' ? 'M5' : 'M15', queda = db.tablas.sim_sessions.find(s => s.id === a.id)?.timeframe
+  oraculo('PS10', `B · ${destino === 'misma' ? 'misma sesion: tras elegir M5 en A, su progreso pendiente no lo revierte (queda M5)' : 'otra sesion (montada B, M5): el progreso de A no cambia el marco de A (queda M15)'}`,
+    !!avance && !('timeframe' in avance.payload) && queda === espera, tx({ avance: avance?.payload, queda }))
   caja.raiz.desmonta?.(); db.pausa = null; SM.fijaSesionMontada(null)
 }
 
 titulo('C · el texto: la cola por sesion y par en el guardado y en la carga')
 {
-  const si = readFileSync(path.join(REPO, 'components/_SessionInner.js'), 'utf8')
-  oraculo('PS10', 'C · saveSessionDrawings encola con pideGuardadoDibujos(`${sid}|${pair}`, …) y ya no hay una cola por pagina (guardadoDibujosRef)', /return pideGuardadoDibujos\((`\$\{sid\}\|\$\{pair\}`|claveD), \{ uid, sid, pair, combined, (base: baseD, )?sesionGuardado: sesionDe\(sid\) \}, escribeDibujos\)/.test(si) && /const claveD = `\$\{sid\}\|\$\{pair\}`|`\$\{sid\}\|\$\{pair\}`, \{/.test(si) && !/guardadoDibujosRef/.test(si), '')
-  oraculo('PS10', 'C · la carga de dibujos adopta la escena pendiente de esa sesion y par antes que la de la base (desde r4l, por lecturaDibujos, que ademas descarta una lectura mas vieja que la version conocida)', /const escena = (escenaPendienteDibujos\(`\$\{id\}\|\$\{loadPairKey\}`\) \?\? data\?\.data|lecturaDibujos\(`\$\{id\}\|\$\{loadPairKey\}`, data\))/.test(si), '')
+  // orden 1-226 (r4m): el guardado y la carga los hace la pantalla de dibujos (lib/sim/cola-dibujos.js): la cola es la del almacen de
+  // la pestaña por `${sid}|${pair}`; la carga (alCargar, lib/sim/fila-rev.js) adopta lo pedido sin confirmar y descarta una lectura
+  // con una rev menor que la conocida
+  const si = readFileSync(path.join(REPO, 'components/_SessionInner.js'), 'utf8'), cd = readFileSync(path.join(REPO, 'lib/sim/cola-dibujos.js'), 'utf8'), fr = readFileSync(path.join(REPO, 'lib/sim/fila-rev.js'), 'utf8')
+  oraculo('PS10', 'C · saveSessionDrawings pide el guardado a la pantalla (una cola por sesion y par del almacen de la pestaña) y ya no hay una cola por pagina (guardadoDibujosRef)', /return pantallaDibujos\(\)\.guarda\(pair\)/.test(si) && /const clave = pair => `\$\{sid\}\|\$\{pair\}`/.test(cd) && /almacen\.pide\(clave\(pair\)/.test(cd) && !/guardadoDibujosRef/.test(si), '')
+  oraculo('PS10', 'C · la carga de dibujos adopta lo pedido sin confirmar de esa sesion y par sobre lo leido (alCargar: sinConfirmar), y adopta descarta una rev menor', /for \(const p of almacen\.sinConfirmar\(clave\)\) base = fusiona\(p\.base, p\.local, base\)/.test(fr) && /rev >= c\.conocida\.rev/.test(fr) && /pantallaDibujos\(\)\.carga\(/.test(si), '')
 }
 fin()

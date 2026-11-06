@@ -59,7 +59,7 @@ echo "pruebas/"
 corre arnes $NODO pruebas/arnes.mjs
 for f in pruebas/*.mjs; do
   case "$(basename "$f")" in
-    arnes.mjs|lib.mjs|cargador.mjs|registro.mjs|sin-red.mjs|mercado-ancla.mjs|entorno.mjs|supabase-falso.mjs|react-falso.mjs|next-falso.mjs|decorado-falso.mjs|proveedor-falso.mjs|pg-ensayo.mjs|banco-motor.mjs|script-falso.mjs|estado-s04.mjs|cerrojo-falso.mjs|storage-supabase.mjs|montaje-v1.mjs|genera-sim-005.mjs|genera-sim-007.mjs|genera-sim-008.mjs|genera-sim-009.mjs|barre-huerfanos.mjs|contexto-v15.mjs) continue ;;
+    arnes.mjs|lib.mjs|cargador.mjs|registro.mjs|sin-red.mjs|mercado-ancla.mjs|entorno.mjs|supabase-falso.mjs|react-falso.mjs|next-falso.mjs|decorado-falso.mjs|proveedor-falso.mjs|pg-ensayo.mjs|banco-motor.mjs|script-falso.mjs|estado-s04.mjs|cerrojo-falso.mjs|storage-supabase.mjs|montaje-v1.mjs|genera-sim-005.mjs|genera-sim-007.mjs|genera-sim-008.mjs|genera-sim-009.mjs|genera-sim-010.mjs|base-rev-falsa.mjs|barre-huerfanos.mjs|contexto-v15.mjs) continue ;;
   esac
   corre "$(basename "$f" .mjs)" $NODO "$f"
 done

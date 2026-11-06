@@ -3,7 +3,7 @@ import { supabase } from '../lib/supabase'
 import { avisa, avisaSiError } from '../lib/sim/avisos'
 import { escribeFirmada } from '../lib/sim/v1/firma-sesion'
 import { esDeLaSesionMontada } from '../lib/sim/sesion-montada'
-import { lecturaConfig, versionConfig, confirmaConfig, ausenteConfig, fusionaConfig, pideGuardadoConfig } from '../lib/sim/version-config'
+import { creaPantallaConfig } from '../lib/sim/version-config'
 
 const DEFAULT_CONFIG = {
   bullCandleBody:   '#26a69a',
@@ -24,53 +24,33 @@ const DEFAULT_CONFIG = {
 export function useChartConfig({ sessionId, userId }) {
   const [config, setConfig] = useState(DEFAULT_CONFIG)
   const [loaded, setLoaded] = useState(false)
-  // orden 1-204 (r4l): la configuracion de la sesion de la que parte esta pagina (la cargada o la ultima pedida): base del guardado
-  const baseRef = useRef(undefined)
+  // ORDEN 1-226 (r4m, PSIMM12b-03): la configuracion de ESTA pagina (lib/sim/version-config.js): revision del servidor (sim-010),
+  // estado de carga (antes de cargar no se escribe: el cambio se apunta y se fusiona al cargar) y fusion por clave
+  const pantallaRef = useRef(null)
 
   useEffect(() => {
     if (!sessionId || !userId) return
-    // orden 1-199 (PSIMM9-03): una lectura de OTRA sesion que llega tarde no pisa la configuracion de esta
-    let vigente = true
-    const load = async () => {
-      // Try session config first
-      const { data: sc } = await supabase
-        .from('session_chart_config')
-        .select('config,updated_at')
-        .eq('session_id', sessionId)
-        .maybeSingle()
-      if (!vigente) return
-      // orden 1-204 (r4l): si ya se conoce una version mas nueva (una escritura confirmada despues de pedir esta lectura), vale esa
-      const cfgSesion = lecturaConfig(sessionId, sc)
-      baseRef.current = cfgSesion ?? undefined
-      if (cfgSesion && Object.keys(cfgSesion).length > 0) {
-        setConfig({ ...DEFAULT_CONFIG, ...cfgSesion })
-        setLoaded(true)
-        return
-      }
-      // Fallback to user global config
-      const { data: uc } = await supabase
-        .from('user_chart_config')
-        .select('config')
-        .eq('user_id', userId)
-        .maybeSingle()
-      if (!vigente) return
-      if (uc?.config && Object.keys(uc.config).length > 0) {
-        setConfig({ ...DEFAULT_CONFIG, ...uc.config })
-      }
+    // orden 1-199 (PSIMM9-03): una lectura de OTRA sesion que llega tarde no pisa la configuracion de esta (la pantalla se cierra)
+    const p = creaPantallaConfig({ sid: sessionId, uid: userId, supabase, escribeFirmada, avisa, porDefecto: DEFAULT_CONFIG })
+    pantallaRef.current = p
+    p.carga().then(vista => {
+      if (!vista || pantallaRef.current !== p) return
+      setConfig(vista)
       setLoaded(true)
-    }
-    load()
-    return () => { vigente = false }
+    })
+    return () => { p.cierra(); if (pantallaRef.current === p) pantallaRef.current = null }
   }, [sessionId, userId])
 
   const saveConfig = async (newConfig) => {
     setConfig(newConfig)
     if (!sessionId || !userId) return
     if (!esDeLaSesionMontada(sessionId, 'la configuración del gráfico')) return
-    // orden 1-204 (r4l): con concurrencia optimista (lib/sim/version-config.js): cada escritura lleva el updated_at que espera; si
-    // la base ya tiene otro, se relee, se fusiona por clave y se reintenta; nunca se pisa algo mas nuevo
-    const base = baseRef.current; baseRef.current = newConfig
-    pideGuardadoConfig(sessionId, newConfig, (cfg, b) => escribeConfigSesion(sessionId, userId, cfg, b), base)
+    const p = pantallaRef.current
+    if (!p) return
+    // con carga, se pide el guardado; sin carga, se apunta (y la del usuario tampoco se toca: no se sabe aun cual es la de la sesion)
+    const pedido = p.guarda(newConfig)
+    if (!p.cargada()) return
+    if (pedido) pedido.catch(() => {})
     supabase.from('user_chart_config').upsert(
       { user_id: userId, config: newConfig, updated_at: new Date().toISOString() },
       { onConflict: 'user_id' }
@@ -78,43 +58,6 @@ export function useChartConfig({ sessionId, userId }) {
   }
 
   return { config, saveConfig, loaded }
-}
-
-async function escribeConfigSesion(sid, uid, cfgLocal, base) {
-  const falla = () => { avisa('No se ha podido guardar la configuración del gráfico. Comprueba tu conexión.'); return false }
-  const lee = () => supabase.from('session_chart_config').select('config,updated_at').eq('session_id', sid).maybeSingle()
-  try {
-    // lo que la pagina cambio respecto de SU base, sobre la version conocida (lo que otra pestaña guardo no se pisa)
-    const v0 = versionConfig(sid)
-    let cfg = base !== undefined && v0?.existe && JSON.stringify(v0.config) !== JSON.stringify(base) ? fusionaConfig(base, cfgLocal, v0.config) : cfgLocal
-    for (let intento = 0; intento < 8; intento++) {
-      const v = versionConfig(sid), ahora = new Date().toISOString()
-      if (!v) {
-        const { data: fila, error } = await lee()
-        if (error) return falla()
-        if (fila) { cfg = fusionaConfig(null, cfg, fila.config); confirmaConfig(sid, fila.config, fila.updated_at) } else ausenteConfig(sid)
-        continue
-      }
-      if (v.existe) {   // la fila existe: UPDATE con el updated_at esperado (o is null si la fila no lo tiene)
-        const r = await escribeFirmada(sid, () => { const q = supabase.from('session_chart_config')
-          .update({ user_id: uid, config: cfg, updated_at: ahora }).eq('session_id', sid)
-          return (v.updated_at ? q.eq('updated_at', v.updated_at) : q.is('updated_at', null)).select('session_id,updated_at') })
-        if (r?.error) return falla()
-        if (r?.data?.length) { confirmaConfig(sid, cfg, r.data[0].updated_at ?? ahora); return true }
-      } else {
-        const r = await escribeFirmada(sid, () => supabase.from('session_chart_config')
-          .insert({ session_id: sid, user_id: uid, config: cfg, updated_at: ahora }).select('session_id,updated_at'))
-        if (!r?.error) { const f = Array.isArray(r.data) ? r.data[0] : r.data; confirmaConfig(sid, cfg, f?.updated_at ?? ahora); return true }
-        if (r.error.code !== '23505') return falla()
-      }
-      const { data: fila, error } = await lee()
-      if (error) return falla()
-      if (!fila) { ausenteConfig(sid); continue }
-      cfg = fusionaConfig(v.config, cfg, fila.config)
-      confirmaConfig(sid, fila.config, fila.updated_at)
-    }
-    return falla()
-  } catch { return falla() }
 }
 
 export function applyChartConfig(chartMap, pair, config) {

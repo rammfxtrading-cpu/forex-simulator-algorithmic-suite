@@ -89,7 +89,8 @@ titulo('C · PSIMM9-04: usePairData real, el progreso pendiente de A conserva el
   refs.sessionRef.current = b; refs.pairTfRef.current = { 'EUR/USD': 'M5' }
   soltar?.(); await tarea; await asienta(30)
   const env = db.log.filter(x => x.tabla === 'sim_sessions' && x.op === 'update')
-  oraculo('PS9', 'C · el UPDATE de A sale con id A y el marco de A (M15), no el de la pantalla de despues (M5)', env.length === 1 && env[0].payload.timeframe === 'M15' && db.tablas.sim_sessions.find(s => s.id === a.id)?.timeframe === 'M15', tx(env.map(e => e.payload)))
+  // orden 1-226 (r4m, PSIMM12b-02): el progreso ya no escribe el marco (un solo escritor, el selector): el de A queda el que era
+  oraculo('PS9', 'C · el UPDATE de A sale con id A y SIN marco (el progreso no escribe el marco: el de A no cambia, ni al M5 de la pantalla de despues)', env.length === 1 && env[0].filtros.includes('id=eq.' + a.id) && !('timeframe' in env[0].payload) && db.tablas.sim_sessions.find(s => s.id === a.id)?.timeframe === a.timeframe, tx(env.map(e => e.payload)))
   db.pausa = null; caja.raiz.desmonta?.()
 }
 

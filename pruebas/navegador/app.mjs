@@ -15,7 +15,10 @@ import { abre, REPO } from './cdp.mjs'
 export const USUARIO = 'aaaaaaaa-1111-4111-8111-111111111111'
 export const SESION = '5e5e5e5e-0000-4000-8000-000000000001'
 const SUPA = 'http://supabase.prueba'
-const UNICAS = { session_drawings: [[['session_id', 'pair'], 'session_drawings_session_id_pair_key']] }
+const UNICAS = { session_drawings: [[['session_id', 'pair'], 'session_drawings_session_id_pair_key']], session_chart_config: [[['session_id'], 'session_chart_config_session_id_key']] }
+// orden 1-226 (r4m): el disparador de la sim-010 (como pruebas/supabase-falso.mjs, TABLAS_REV): rev DEFAULT 0, alta → 1, UPDATE → +1,
+// updated_at del servidor; lo que mande el cliente en rev o updated_at no cuenta
+const CON_REV = new Set(['session_drawings', 'session_chart_config'])
 
 // env (orden 1-175): variables PUBLICAS de mas para `next dev` (p. ej. NEXT_PUBLIC_SIM_V1_PANTALLA=encendido); nunca claves
 export async function arrancaNext({ env: extra = {} } = {}) {
@@ -75,6 +78,7 @@ export function dobleSupabase({ sesion = {} } = {}) {
     const t = /^\/rest\/v1\/(\w+)/.exec(u.pathname)?.[1]
     if (!t) return { estado: 404, cuerpo: { message: 'no' } }
     const filas = (tablas[t] ??= [])
+    if (CON_REV.has(t)) for (const f of filas) f.rev ??= 0
     const objeto = /vnd\.pgrst\.object/.test(cab.accept || '')
     if (metodo === 'GET' || metodo === 'HEAD') {
       // como PostgREST: un filtro uuid con algo que no lo es (p. ej. session_id=eq.dashboard) es 400 (22P02)
@@ -87,9 +91,10 @@ export function dobleSupabase({ sesion = {} } = {}) {
     // como la base: la clave unica (session_id, pair) de session_drawings (session_drawings_session_id_pair_key) da 409
     if (metodo === 'POST') { const nuevas = (Array.isArray(cuerpo) ? cuerpo : [cuerpo]).map(x => ({ id: crypto.randomUUID(), ...x }))
       for (const [cols, nombre] of UNICAS[t] ?? []) for (const nf of nuevas) if (filas.some(f => cols.every(c => f[c] === nf[c]))) { log.push(`409 ${t}`); return { estado: 409, cuerpo: { code: '23505', message: `duplicate key value violates unique constraint "${nombre}"` } } }
+      if (CON_REV.has(t)) for (const nf of nuevas) { nf.rev = 1; nf.updated_at = new Date().toISOString() }
       filas.push(...nuevas); return { estado: 201, cuerpo: objeto ? nuevas[0] : nuevas } }
     // con Prefer: return=representation (el .select() de supabase-js) devuelve las filas, como PostgREST
-    if (metodo === 'PATCH') { const r = filtra(filas, u.searchParams); for (const f of r) Object.assign(f, cuerpo); const rep = /return=representation/.test(cab.prefer || '')
+    if (metodo === 'PATCH') { const r = filtra(filas, u.searchParams); for (const f of r) { const rev = f.rev ?? 0; Object.assign(f, cuerpo); if (CON_REV.has(t)) { f.rev = rev + 1; f.updated_at = new Date().toISOString() } } const rep = /return=representation/.test(cab.prefer || '')
       return { estado: objeto || rep ? 200 : 204, cuerpo: objeto ? r[0] : rep ? r : '' } }
     if (metodo === 'DELETE') { const r = new Set(filtra(filas, u.searchParams)); tablas[t] = filas.filter(f => !r.has(f)); return { estado: 204, cuerpo: '' } }
     return { estado: 405, cuerpo: {} }

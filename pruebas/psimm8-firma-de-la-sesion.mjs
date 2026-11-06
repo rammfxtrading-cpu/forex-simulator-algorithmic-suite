@@ -71,52 +71,48 @@ else {
   oraculo('PS8', 'A · sin sesion capturada: la del registro por su id (v1 → v1/1)', tx(env) === tx([V1]), tx(env))
 }
 
-titulo('B · la cola de dibujos: el cuerpo REAL de escribeDibujos con la sesion cargada cambiando en mitad')
+titulo('B · la cola de dibujos: el escritor REAL con la sesion cargada cambiando en mitad')
+// orden 1-226 (r4m): el escritor ya no esta en _SessionInner.js: es lib/sim/fila-rev.js (escribeConRev) con la red de
+// lib/sim/cola-dibujos.js (redDibujos), con la revision del servidor (sim-010). Los dos caminos que reintentan: CONFLICTO (UPDATE
+// con la rev esperada → 0 filas → relectura → UPDATE) y FILA YA EXISTENTE (INSERT → 23505 → relectura → UPDATE). La firma de
+// las dos escrituras: la de la sesion capturada al pedir (ses), aunque la cargada pase a una v0 en mitad
 {
-  const src = readFileSync(path.join(REPO, 'components/_SessionInner.js'), 'utf8')
-  const i = src.indexOf('  const escribeDibujos = '), j = src.indexOf('  const saveSessionDrawings =', i)
-  ver('control: el cuerpo de escribeDibujos esta en _SessionInner.js', i > 0 && j > i)
-  const cuerpo = src.slice(i, j)
-  // orden 1-204 (r4l): escribeDibujos con concurrencia optimista; si el cuerpo es el de antes de r4l (sin versionDibujos), la
-  // secuencia de antes (UPDATE vacio → INSERT 23505 → UPDATE); si no, los dos caminos nuevos: CONFLICTO (UPDATE con el
-  // updated_at esperado → 0 filas → relectura → UPDATE) y FILA YA EXISTENTE (INSERT → 23505 → relectura → UPDATE)
-  const CD = await opcional('lib/sim/cola-dibujos.js')
-  const optimista = /versionDibujos\(/.test(cuerpo) && CD?.versionDibujos
-  const caminos = optimista ? [['conflicto', k => CD.confirmaDibujos(k, '{"v":"[]"}', '2026-11-03T08:00:00.000Z')], ['fila-existente', k => CD.marcaAusenteDibujos(k)]] : [['antes', () => {}]]
-  for (const [camino, prepara] of caminos) for (const etapa of [0, 1, 2]) {
-    const envios = [], avisos = [], sessionRef = { current: { id: 'sA', motor_version: 1 } }, sid = `sA-${camino}-${etapa}`
-    prepara(`${sid}|EURUSD`)
-    let n = 0, escrituras = 0
+  const CD = await opcional('lib/sim/cola-dibujos.js'), FR = await opcional('lib/sim/fila-rev.js')
+  ver('control: el escritor (lib/sim/fila-rev.js escribeConRev) y la red de los dibujos (redDibujos) existen', !!(FR?.escribeConRev && CD?.redDibujos))
+  for (const camino of ['conflicto', 'fila-existente']) for (const etapa of [0, 1, 2]) {
+    const envios = [], sessionRef = { current: { id: 'sA', motor_version: 1 } }, sid = `sA-${camino}-${etapa}`
+    const almacen = FR.creaAlmacen()
+    if (camino === 'conflicto') almacen.confirma(`${sid}|EURUSD`, 1, '{"v":"[]"}'); else almacen.adopta(`${sid}|EURUSD`, null)
+    let escrituras = 0
     const sb = { from() {
       const q = { op: null, h: 'etapa1-1', update() { q.op = 'update'; return q }, insert() { q.op = 'insert'; return q }, eq() { return q }, select() { return q }, maybeSingle() { return q },
         setHeader(k, v) { if (k === 'x-sim-cliente') q.h = v; return q },
         then(ok, ko) {
           let r
-          if (q.op === null) r = { data: { data: '{"v":"[]"}', updated_at: '2026-11-03T08:00:01.000Z' }, error: null }          // la relectura
+          if (q.op === null) r = { data: { data: '{"v":"[]"}', rev: 2 }, error: null }          // la relectura
           else {
             escrituras++; envios.push([q.op, q.h]); if (etapa === escrituras) sessionRef.current = { id: 'sB', motor_version: 0 }
-            if (!optimista) r = escrituras === 1 ? { data: [], error: null } : escrituras === 2 ? { data: null, error: { code: '23505' } } : { data: [{ session_id: sid }], error: null }
-            else if (q.op === 'insert') r = { data: null, error: { code: '23505' } }
-            else r = escrituras === 1 && camino === 'conflicto' ? { data: [], error: null } : { data: [{ session_id: sid, updated_at: '2026-11-03T08:00:02.000Z' }], error: null }
+            if (q.op === 'insert') r = { data: null, error: { code: '23505' } }
+            else r = escrituras === 1 && camino === 'conflicto' ? { data: [], error: null } : { data: [{ rev: 3 }], error: null }
           }
-          n++; return Promise.resolve(r).then(ok, ko) } }
+          return Promise.resolve(r).then(ok, ko) } }
       return q } }
-    const fun = new Function('supabase', 'firmaV1', 'sessionRef', 'avisa', 'escribeFirmada', 'resuelveSesion', 'versionDibujos', 'confirmaDibujos', 'marcaAusenteDibujos', 'fusionaEscenas', cuerpo + ';return escribeDibujos')(
-      sb, BA.firmaV1, sessionRef, x => avisos.push(x), FS?.escribeFirmada, FS?.resuelveSesion, CD?.versionDibujos, CD?.confirmaDibujos, CD?.marcaAusenteDibujos, CD?.fusionaEscenas)
-    const ok = await fun({ uid: A, sid, pair: 'EURUSD', combined: '{"v":"[]"}', sesionGuardado: { id: sid, motor_version: 1 } })
-    const espera = optimista ? 2 : 3
-    oraculo('PS8', `B · ${camino === 'antes' ? 'UPDATE vacio → INSERT 23505 → UPDATE' : camino === 'conflicto' ? 'UPDATE con version → 0 filas → relectura → UPDATE' : 'INSERT → 23505 → relectura → UPDATE'}, la cargada pasa a una v0 ${etapa ? `tras la escritura ${etapa}` : '(sin cambio: control)'}: las ${espera} escrituras con v1/1, guardado y sin aviso`,
-      envios.length === espera && envios.every(e => e[1] === V1) && avisos.length === 0 && ok !== false, tx({ envios, avisos, ok }))
+    const ok = await FR.escribeConRev({ almacen, clave: `${sid}|EURUSD`, base: '{"v":"[]"}', local: '{"v":"[]"}', fusiona: CD.fusionaEscenas, igual: CD.igualEscenas,
+      red: CD.redDibujos({ supabase: sb, escribeFirmada: FS.escribeFirmada, sid, pair: 'EURUSD', uid: A, ses: { id: sid, motor_version: 1 } }) })
+    oraculo('PS8', `B · ${camino === 'conflicto' ? 'UPDATE con rev → 0 filas → relectura → UPDATE' : 'INSERT → 23505 → relectura → UPDATE'}, la cargada pasa a una v0 ${etapa ? `tras la escritura ${etapa}` : '(sin cambio: control)'}: las 2 escrituras con v1/1, guardado`,
+      envios.length === 2 && envios.every(e => e[1] === V1) && ok === true, tx({ envios, ok }))
   }
 }
 
 titulo('C · la cola de dibujos: lo encolado lleva la sesion de SU sid')
 {
-  const src = readFileSync(path.join(REPO, 'components/_SessionInner.js'), 'utf8')
-  // orden 1-203: la cola es una por sesion y par (pideGuardadoDibujos); antes, g.pendientes.set de la pagina
-  const set = (src.match(/(?:g\.pendientes\.set|pideGuardadoDibujos)\((?:`\$\{sid\}\|\$\{pair\}`|claveD),\s*\{[^}]*\}/) ?? [''])[0]
-  oraculo('PS8', 'C · lo encolado (g.pendientes.set o pideGuardadoDibujos) captura sesionGuardado: sesionDe(sid) (por el id del guardado, no sessionRef)',
-    /sesionGuardado:\s*sesionDe\(sid\)/.test(set) && !/sessionRef/.test(set), set)
+  const src = readFileSync(path.join(REPO, 'components/_SessionInner.js'), 'utf8'), lib = readFileSync(path.join(REPO, 'lib/sim/cola-dibujos.js'), 'utf8')
+  // orden 1-226 (r4m): lo encolado lo arma la pantalla de dibujos (lib/sim/cola-dibujos.js): ses = sesionDe(sid), con el sesionDe
+  // de lib/sim/v1/firma-sesion.js que le da la pagina (nunca sessionRef)
+  const pide = (lib.match(/almacen\.pide\(clave\(pair\), \{[^}]*\}/) ?? [''])[0]
+  const crea = (src.match(/creaPantallaDibujos\(\{[^\n]*\n[^\n]*/) ?? [''])[0]
+  oraculo('PS8', 'C · lo encolado (almacen.pide de la pantalla de dibujos) captura ses: sesionDe(sid) (por el id del guardado), y la pagina le da el sesionDe del registro, no sessionRef',
+    /ses:\s*sesionDe\(sid\)/.test(pide) && /\bsesionDe\b/.test(crea) && !/sessionRef/.test(crea) && /import \{[^}]*\bsesionDe\b[^}]*\} from '\.\.\/lib\/sim\/v1\/firma-sesion'/.test(src), JSON.stringify({ pide, crea }))
   const load = src.indexOf("supabase.from('sim_sessions').select(COLUMNAS_SESION).eq('id',id)")
   oraculo('PS8', 'C · la carga de la sesion la anota en el registro (anotaSesion(data)) junto a sessionRef.current=data',
     load > 0 && /sessionRef\.current=data\s*\n\s*anotaSesion\(data\)/.test(src.slice(load, load + 1500)), '')
@@ -167,9 +163,11 @@ titulo('E · el progreso (usePairData real): se decide por la sesion del id, no 
 titulo('F y G · inventario del texto: el marco por escribeFirmada con su id; ninguna firma desde sessionRef ni `session`')
 {
   const src = readFileSync(path.join(REPO, 'components/_SessionInner.js'), 'utf8')
-  const marco = [...src.matchAll(/escribeFirmada\((\w+),\s*\(\)=>supabase\.from\("sim_sessions"\)\.update\(\{timeframe:tf\}\)\.eq\("id",(\w+)\)\)/g)]
-  oraculo('PS8', 'F · las dos escrituras del marco (tecla y barra) van por escribeFirmada con el MISMO id del .eq',
-    marco.length === 2 && marco.every(m => m[1] === m[2]), tx(marco.map(m => m[0])))
+  // orden 1-226 (r4m): el marco tiene UN escritor (guardaMarco → eligeMarco, lib/sim/marco-sesion.js); la tecla y la barra lo llaman
+  const marco = [...src.matchAll(/escribeFirmada\((\w+),\s*\(\)=>supabase\.from\("sim_sessions"\)\.update\(\{timeframe:t\}\)\.eq\("id",(\w+)\)\)/g)]
+  const llamadas = (src.match(/esDeLaSesionMontada\(id,'el marco temporal'\)\)\s*guardaMarco\(tf\)/g) ?? []).length
+  oraculo('PS8', 'F · la escritura del marco (guardaMarco, la que usan la tecla y la barra) va por escribeFirmada con el MISMO id del .eq',
+    marco.length === 1 && marco.every(m => m[1] === m[2]) && llamadas === 2, tx({ marco: marco.map(m => m[0]), llamadas }))
   const cliente = ['components/_SessionInner.js', 'components/ChartConfigPanel.js', 'components/usePairData.js', 'pages/dashboard.js']
   const malas = []
   for (const f of cliente) {

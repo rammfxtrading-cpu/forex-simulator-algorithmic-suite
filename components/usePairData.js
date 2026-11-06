@@ -21,7 +21,7 @@ import { puedeEscribir } from '../lib/sim/servicio'
 import { avisa, avisaSiError } from '../lib/sim/avisos'
 import { modoV1 } from '../lib/sim/v1/bandera'
 import { sesionDe, resuelveSesion, escribeFirmada } from '../lib/sim/v1/firma-sesion'
-import { esDeLaSesionMontada, instanciaMontada } from '../lib/sim/sesion-montada'
+import { esDeLaSesionMontada } from '../lib/sim/sesion-montada'
 import { fetchSessionCandles, setSeriesData, setMasterTime, getMasterTime } from '../lib/sessionData'
 import { fronteraContexto } from '../lib/fronteraContexto'
 import { captureSavedRange, initVisibleRange, restoreSavedRange, restoreOnNewBar } from '../lib/chartViewport'
@@ -47,14 +47,9 @@ export default function usePairData({ generacion, id, session, activePair, pairS
     // escritura de last_timestamp sale hasta que termina la anterior, y su valor se calcula al salir (el mayor hasta
     // entonces). Asi una peticion antigua no llega despues de una nueva. Lo que no cubre (otra pestaña, otro navegador)
     // lo cierra la sim-005 en la base
-    // orden 1-199 (PSIMM9-04): el marco de ESTE guardado, tomado al pedirlo (antes, al salir de la cola: el de la pantalla
-    // de ese momento, que podia ser ya otra sesion); y solo para la sesion montada
-    const marcoGuardado=pairTfRef.current[activePairRef.current]||"H1"
-    // orden 1-203 (PSIMM10-02): al ENVIAR, si su sesion sigue montada, el marco de ese momento (un cambio de marco posterior en
-    // la misma sesion no se revierte); si la pantalla ya es de otra sesion (o no se sabe), el tomado al pedirlo (PSIMM9-04)
-    // orden 1-204 (PSIMM11-02): si la montada es la MISMA pagina (o no se sabe cual), su marco de ese momento; si es OTRA pagina de
-    // esta misma sesion (se volvio A → B → A), el marco de la montada (sus refs, no las de esta pagina vieja)
-    const marcoAlEnviar=()=>{const m=instanciaMontada();if(!m||m.id!==String(id))return marcoGuardado;if(m.gen===undefined||m.gen===generacion)return pairTfRef.current[activePairRef.current]||"H1";return m.marco?.()??marcoGuardado}
+    // ORDEN 1-226 (r4m, PSIMM12b-02): el progreso YA NO escribe el marco (timeframe). El marco tiene un solo escritor, el selector de
+    // la pagina (lib/sim/marco-sesion.js); antes, cada avance lo mandaba y podia publicar uno provisional (el H1 de una pagina aun
+    // sin cargar) o uno viejo (el de una peticion ya en vuelo). Asi tambien deja de importar que pagina de la sesion esta montada
     if(!esDeLaSesionMontada(id,'el avance de la sesión')) return
     return encola(id, async()=>{
       try{
@@ -65,7 +60,7 @@ export default function usePairData({ generacion, id, session, activePair, pairS
         const ses=sesDestino??await resuelveSesion(id)
         if(modoV1(ses)) return
         // nunca hacia atras (SIMGOTO2-02, lib/sim/progreso.js)
-        const r=await conPlazo(escribeFirmada(id,()=>supabase.from('sim_sessions').update({last_timestamp:progresoMonotono(id,ts),timeframe:marcoAlEnviar()}).eq('id',id),ses))
+        const r=await conPlazo(escribeFirmada(id,()=>supabase.from('sim_sessions').update({last_timestamp:progresoMonotono(id,ts)}).eq('id',id),ses))
         if(r===VENCIDO){ avisa('No se ha podido guardar el avance de la sesión. Comprueba tu conexión.'); return }
         avisaSiError('el avance de la sesión')(r)
       }catch(e){ avisa('No se ha podido guardar el avance de la sesión. Comprueba tu conexión.') }
