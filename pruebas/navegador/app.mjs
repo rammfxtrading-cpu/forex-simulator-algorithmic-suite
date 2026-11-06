@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { setTimeout as espera } from 'node:timers/promises'
-import { abre, REPO } from './cdp.mjs'
+import { abre, REPO, vigilaGrupo, mataGrupo } from './cdp.mjs'
 
 export const USUARIO = 'aaaaaaaa-1111-4111-8111-111111111111'
 export const SESION = '5e5e5e5e-0000-4000-8000-000000000001'
@@ -30,8 +30,10 @@ export async function arrancaNext({ env: extra = {} } = {}) {
   for (const [k, v] of Object.entries(extra)) { if (!/^NEXT_PUBLIC_/.test(k)) throw new Error(`arrancaNext: solo variables NEXT_PUBLIC_ (${k})`); env[k] = v }
   for (const f of fs.readdirSync(REPO)) if (/^\.env/.test(f)) throw new Error(`hay ${f} en el worktree: no se arranca (podria apuntar a la base real)`)
   const p = spawn(path.join(REPO, 'node_modules/.bin/next'), ['dev', '-p', String(puerto), '-H', 'localhost'], { cwd: REPO, env, detached: true, stdio: ['ignore', log, log] })
-  const mata = () => { try { process.kill(-p.pid, 'SIGKILL') } catch {} }
-  process.on('exit', mata)
+  // AVISO CTO 6-nov 20:05: el grupo de next dev se cierra pase lo que pase (al salir, con señal o si esta prueba muere)
+  p.on('error', () => {})
+  vigilaGrupo(p.pid)
+  const mata = () => mataGrupo(p.pid)
   const url = `http://localhost:${puerto}`
   for (let i = 0; i < 600; i++) { try { const r = await fetch(url + '/favicon.ico'); if (r.status) break } catch {} ; await espera(200) }
   return { url, mata }

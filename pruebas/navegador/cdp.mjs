@@ -1,8 +1,9 @@
 // Chrome REAL por CDP para las pruebas de pruebas/navegador/ (pesadas: SIEMPRE bajo revisiones-suite/con-turno).
 // Servidor estatico propio en 127.0.0.1 (solo el worktree: la pagina, node_modules y components), Chrome sin interfaz
-// en su propio grupo de procesos con perfil desechable, y un tope: al acabar o al pasarlo, se cierra el grupo entero.
+// en su propio grupo de procesos con perfil desechable, y un tope: al acabar o al pasarlo, se cierra el grupo entero; y tambien
+// si la prueba falla, la matan o muere (vigilaGrupo, abajo).
 // Ni red de fuera ni base: el servidor solo sirve ficheros del repo y la pagina no pide nada mas.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import http from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -10,7 +11,60 @@ import path from 'node:path'
 import { setTimeout as espera } from 'node:timers/promises'
 
 export const REPO = path.resolve(import.meta.dirname, '..', '..')
-const CHROMES = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium']
+// AVISO CTO 6-nov 20:05 (Chromes huerfanos en el Mac de Ramon): NUNCA el Google Chrome de Ramon por defecto. Primero
+// PRUEBA_CHROME (si se pide uno a proposito); si no, el «Chrome for Testing» de Playwright (el mas nuevo de la cache) o un
+// Chromium. Sin ninguno, la prueba para con «no hay Chrome de pruebas» (no se instala nada).
+const PLAYWRIGHT = path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright')
+function chromesDePruebas() {
+  const r = []
+  try {
+    for (const d of fs.readdirSync(PLAYWRIGHT).filter(d => /^chromium-\d+$/.test(d)).sort((a, b) => Number(b.slice(9)) - Number(a.slice(9))))
+      for (const arq of ['chrome-mac-arm64', 'chrome-mac', 'chrome-mac-x64'])
+        r.push(path.join(PLAYWRIGHT, d, arq, 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'))
+  } catch {}
+  r.push('/Applications/Chromium.app/Contents/MacOS/Chromium')
+  return r
+}
+export const chromeDePruebas = () => process.env.PRUEBA_CHROME || chromesDePruebas().find(c => fs.existsSync(c)) || null
+// el perfil desechable lleva este prefijo y el pid del proceso de la prueba: «busca por tu --user-data-dir» (corre-*.sh)
+export const PREFIJO_PERFIL = 'pos-chrome-'
+
+// TODO lo que una prueba lanza en su propio grupo (Chrome, next dev) se cierra al terminar, pase lo que pase: al acabar bien,
+// con un error, con el TOPE, con una señal (SIGINT/SIGTERM/SIGHUP/SIGALRM: el «perl alarm» de los guiones) y, si este proceso
+// muere sin poder limpiar (SIGKILL), un vigilante aparte (sh, su propio grupo) mata el grupo en cuanto ve que ya no esta.
+// Se mata el GRUPO entero (process.kill(-pid)) y, ademas, cualquier proceso con el perfil en su linea de ordenes (el
+// crashpad de Chrome puede ir en otro grupo).
+const GRUPOS = new Map()   // pid del lider del grupo → { perfil, vigilante }
+const pkill = patron => { try { spawnSync('/usr/bin/pkill', ['-KILL', '-f', patron], { stdio: 'ignore' }) } catch {} }
+export function mataGrupo(pid) {
+  const g = GRUPOS.get(pid); GRUPOS.delete(pid)
+  try { process.kill(-pid, 'SIGKILL') } catch {}
+  if (g?.perfil) { pkill(g.perfil); try { fs.rmSync(g.perfil, { recursive: true, force: true }) } catch {} }
+  if (g?.vigilante) { try { process.kill(g.vigilante, 'SIGKILL') } catch {} }
+}
+export const mataTodos = () => { for (const pid of [...GRUPOS.keys()]) mataGrupo(pid) }
+let limpiezaPuesta = false
+function poneLimpieza() {
+  if (limpiezaPuesta) return
+  limpiezaPuesta = true
+  process.on('exit', mataTodos)
+  for (const [s, n] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1], ['SIGALRM', 14]]) process.on(s, () => { mataTodos(); process.exit(128 + n) })
+  // como sin manejador (Node imprime el error y sale con 1), pero cerrando antes lo lanzado
+  process.on('uncaughtException', e => { console.error(e); mataTodos(); process.exit(1) })
+  process.on('unhandledRejection', e => { console.error(e); mataTodos(); process.exit(1) })
+}
+// apunta un grupo lanzado con detached: true (su pid es el del grupo). perfil: el --user-data-dir (o null)
+export function vigilaGrupo(pid, perfil = null) {
+  if (!Number.isInteger(pid)) return
+  poneLimpieza()
+  let vigilante = null
+  try {
+    const v = spawn('/bin/sh', ['-c', 'while kill -0 "$1" 2>/dev/null; do sleep 1; done; kill -KILL -- "-$2" 2>/dev/null; if [ -n "$3" ]; then /usr/bin/pkill -KILL -f "$3" 2>/dev/null; rm -rf -- "$3"; fi; exit 0',
+      'vigilante', String(process.pid), String(pid), perfil ?? ''], { detached: true, stdio: 'ignore' })
+    v.unref(); vigilante = v.pid
+  } catch {}
+  GRUPOS.set(pid, { perfil, vigilante })
+}
 const TIPOS = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.map': 'application/json', '.json': 'application/json' }
 
 export function servidor() {
@@ -27,21 +81,23 @@ export function servidor() {
 }
 
 export async function abre(url, { tope = 60000, antes = null, listo = '!!window.banco?.listo', esperaListo = 10000 } = {}) {
-  const chrome = process.env.PRUEBA_CHROME || CHROMES.find(c => fs.existsSync(c))
-  if (!chrome) throw new Error('no hay Chrome')
-  const perfil = fs.mkdtempSync(path.join(os.tmpdir(), 'pos-chrome-'))
+  const chrome = chromeDePruebas()
+  if (!chrome) throw new Error('no hay Chrome de pruebas (ni PRUEBA_CHROME, ni el Chrome for Testing de Playwright, ni Chromium): no se usa el Google Chrome de Ramon')
+  const perfil = fs.mkdtempSync(path.join(os.tmpdir(), `${PREFIJO_PERFIL}${process.pid}-`))
   const puerto = 9300 + Math.floor(Math.random() * 600)
   const p = spawn(chrome, ['--headless=new', `--remote-debugging-port=${puerto}`, `--user-data-dir=${perfil}`, '--no-first-run', '--no-default-browser-check',
-    '--disable-background-networking', '--disable-component-update', '--disable-sync', '--window-size=1100,700', 'about:blank'], { detached: true, stdio: 'ignore' })
-  const mata = () => { try { process.kill(-p.pid, 'SIGKILL') } catch {} ; try { fs.rmSync(perfil, { recursive: true, force: true }) } catch {} }
+    '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-crash-reporter', '--disable-breakpad', '--window-size=1100,700', 'about:blank'], { detached: true, stdio: 'ignore' })
+  p.on('error', () => {})
+  vigilaGrupo(p.pid, perfil)
+  const mata = () => mataGrupo(p.pid)
   const reloj = setTimeout(() => { console.log('✗ TOPE del arnes (no del producto): Chrome no termino a tiempo'); mata(); process.exit(3) }, tope)
   let ws
   for (let i = 0; i < 100 && !ws; i++) {
     try { const l = await (await fetch(`http://127.0.0.1:${puerto}/json/list`)).json(); const pg = l.find(t => t.type === 'page'); if (pg) ws = pg.webSocketDebuggerUrl } catch {}
     if (!ws) await espera(100)
   }
-  if (!ws) { mata(); throw new Error('Chrome no abrio CDP') }
-  const sock = new WebSocket(ws); await new Promise((r, j) => { sock.onopen = r; sock.onerror = j })
+  if (!ws) { clearTimeout(reloj); mata(); throw new Error('Chrome no abrio CDP') }
+  const sock = new WebSocket(ws); await new Promise((r, j) => { sock.onopen = r; sock.onerror = j }).catch(e => { clearTimeout(reloj); mata(); throw e })
   let n = 0; const pend = new Map(), errores = [], oyentes = {}
   const on = (metodo, f) => { (oyentes[metodo] ??= []).push(f) }
   sock.onmessage = m => { const d = JSON.parse(m.data); if (d.id && pend.has(d.id)) { pend.get(d.id)(d); pend.delete(d.id) }
