@@ -73,6 +73,7 @@ const MUTANTES = {
   'lectura-vieja-aceptada': { lecturaVieja: true },
   'progreso-escribe-marco': { progresoMarco: true },
   'quitar-par-sin-olvidar': { quitaSinOlvidar: true },
+  'sin-carga-al-estar-el-plugin': { sinCargaAlEstarListo: true },
 }
 
 let NSESION = 0
@@ -142,7 +143,7 @@ async function secuencia(n, { pg = null, mut = {} } = {}) {
     pgn.cfg = VC.creaPantallaConfig({ almacen: t.almC, sid, uid: A, supabase: t.sb, escribeFirmada: (s, h) => h(), avisa: x => avisos.push(`P${t.p} ${x}`), porDefecto: DEF })
     t.pagina = pgn
     pgn.pantalla.activa(pgn.activo)
-    pgn.preparaPlugin = a => { carga(a); luego(Math.floor(r() * 8), () => { if (pgn.cerrada || pgn.quitados.has(a)) return; pgn.listos.add(a); if (pgn.activo === a) carga(a) }) }
+    pgn.preparaPlugin = a => { carga(a); luego(Math.floor(r() * 8), () => { if (pgn.cerrada || pgn.quitados.has(a)) return; pgn.listos.add(a); if (pgn.activo === a && !mut.sinCargaAlEstarListo) carga(a) }) }
     pgn.preparaPlugin(pgn.activo)
     // lo esperado de los cambios hechos SIN CARGAR: cuentan al fusionarse (en la carga siguiente de esa sesion en la pestaña) y solo
     // lo que cambio respecto de lo que la pantalla enseñaba al empezar (la de por defecto); asi lo define la orden («cambios con base

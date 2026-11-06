@@ -507,9 +507,17 @@ export default function SessionPage({ idDeLaPagina }){
   // ese par sigue SIN CARGAR (se lee al volver)
   useEffect(() => {
     if(!pluginReady || !id || !userIdRef.current || !activePair) return
-    // REV-R2: con el plugin de ESTE par (pluginReady puede ser aun el del par anterior)
-    if(!chartMap.current[activePair]?.plugin) return
-    pantallaDibujos().carga(normPair(activePair))
+    // REV-R2: con el plugin de ESTE par (pluginReady puede ser aun el del par anterior). REV2-R2d: y sin depender de que
+    // pluginReady cambie (React puede juntar el false del cambio de par y el true del plugin nuevo en un solo render): se espera
+    // al plugin de este par mientras este efecto siga vivo
+    let vivo = true, intentos = 0
+    const intenta = () => {
+      if (!vivo) return
+      if (chartMap.current[activePair]?.plugin) { pantallaDibujos().carga(normPair(activePair)); return }
+      if (++intentos < 600) setTimeout(intenta, 100)
+    }
+    intenta()
+    return () => { vivo = false }
   }, [pluginReady, id, activePair])
 
   // Drawing tools events (fix s68): el plugin se suscribe UNA vez al crearse
