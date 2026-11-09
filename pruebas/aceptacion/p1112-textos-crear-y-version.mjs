@@ -66,7 +66,7 @@ const reto = async err => { escenario({ perfiles: [perfil(A)] }); db.falla = err
 titulo('P11 · B · /api/challenge/create')
 {
   const r = await reto(RECHAZO_011)
-  oraculo('P1112', 'P11 B: con el rechazo de la sim-011, 503 y el aviso de mantenimiento (lo pinta el modal del reto)', r.estado === 503 && r.cuerpo?.error === MANT, JSON.stringify({ e: r.estado, c: r.cuerpo }))
+  oraculo('P1112', 'P11 B: con el rechazo de la sim-011, 503 con motivo estable v0_retirada y el aviso de mantenimiento (lo pinta el modal del reto)', r.estado === 503 && r.cuerpo?.error === MANT && r.cuerpo?.motivo === 'v0_retirada', JSON.stringify({ e: r.estado, c: r.cuerpo }))
   const r2 = await reto(OTRO)
   oraculo('P1112', 'control P11 B: otro error de la base sigue siendo 500 «Error creando challenge»', r2.estado === 500 && r2.cuerpo?.error === 'Error creando challenge', JSON.stringify({ e: r2.estado, c: r2.cuerpo }))
   const r3 = await reto(null)

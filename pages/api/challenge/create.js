@@ -122,7 +122,8 @@ export default async function handler(req, res) {
       return res.status(403).json({ error: `Tu plan ${planLabel} permite ${planMax} sesiones. Has alcanzado el limite. Borra una sesion${extraHint} para crear mas.` })
     }
     // ORDEN 1-234 (P11): sim-011 puesta y pantalla v1 apagada: el aviso de mantenimiento, no el generico
-    if (esRechazoCrearV0(error)) return res.status(503).json({ error: TEXTO_MANTENIMIENTO })
+    // (1-235, PSIMM14-03) con un motivo estable, distinto del mantenimiento de sim_servicio
+    if (esRechazoCrearV0(error)) return res.status(503).json({ error: TEXTO_MANTENIMIENTO, motivo: 'v0_retirada' })
     return (registra('challenge/create', error), res.status(500).json({ error: 'Error creando challenge' }))
   }
 
