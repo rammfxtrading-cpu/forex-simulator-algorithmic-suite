@@ -12,6 +12,7 @@ import { leerTodo, porColumnas } from '../lib/paginado'
 import { tradesDeUsuario } from '../lib/tradesEstables'
 import AvisoServicio from '../components/AvisoServicio'
 import { useServicio, puedeEscribir, TEXTO_BLOQUEO } from '../lib/sim/servicio'
+import { esRechazoCrearV0 } from '../lib/sim/textoMantenimiento'
 import { sinLapidas, esLegado, ETIQUETA_LEGADO } from '../lib/sim/legado'
 import { interpretaBorrado } from '../lib/sim/respuestas'
 import { COLUMNAS_SESION } from '../lib/sim/columnas'
@@ -260,6 +261,9 @@ export default function Dashboard() {
         const planMax = isExtra ? 12 : 6
         const extraHint = isExtra ? '' : ' o pasa a Extra'
         setNewErr(`Tu plan ${planLabel} permite ${planMax} sesiones. Has alcanzado el limite. Borra una sesion${extraHint} para crear mas.`)
+      } else if (esRechazoCrearV0(error)) {
+        // ORDEN 1-234 (P11): sim-011 puesta y pantalla v1 apagada: el aviso de mantenimiento, no el generico
+        setNewErr(`No se ha creado la sesión: ${TEXTO_BLOQUEO.mantenimiento}`)
       } else {
         setNewErr('No se pudo crear la sesion. Intentalo de nuevo.')
       }

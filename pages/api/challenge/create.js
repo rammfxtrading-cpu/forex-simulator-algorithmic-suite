@@ -3,6 +3,7 @@ import { getChallengeConfig } from '../../../lib/challengeRules'
 // CTO 6-oct: al cliente un mensaje fijo; en el log, solo clase y codigo
 import { registra } from '../../../lib/mercado/errores.mjs'
 import { servicioPermite } from '../../../lib/sim/servicioServidor'
+import { TEXTO_MANTENIMIENTO, esRechazoCrearV0 } from '../../../lib/sim/textoMantenimiento'
 
 /**
  * POST /api/challenge/create
@@ -120,6 +121,8 @@ export default async function handler(req, res) {
       const extraHint = isExtra ? '' : ' o pasa a Extra'
       return res.status(403).json({ error: `Tu plan ${planLabel} permite ${planMax} sesiones. Has alcanzado el limite. Borra una sesion${extraHint} para crear mas.` })
     }
+    // ORDEN 1-234 (P11): sim-011 puesta y pantalla v1 apagada: el aviso de mantenimiento, no el generico
+    if (esRechazoCrearV0(error)) return res.status(503).json({ error: TEXTO_MANTENIMIENTO })
     return (registra('challenge/create', error), res.status(500).json({ error: 'Error creando challenge' }))
   }
 
