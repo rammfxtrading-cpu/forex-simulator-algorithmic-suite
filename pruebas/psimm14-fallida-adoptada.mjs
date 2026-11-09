@@ -51,6 +51,19 @@ titulo('B · tras adoptar H4, una eleccion de DESPUES que falla')
   oraculo('PSIMM14', 'B: con la escritura de vuelta, la barrera escribe M5 y deja avanzar', si === true && fila.tf === 'M5', JSON.stringify({ si, fila: fila.tf }))
 }
 
+titulo('C · (revisor 1-235) fallida M30 en el par A; el alumno pasa al par B, que esta en el marco de la fila (H1)')
+{
+  const m = creaMarcos(), fila = { tf: 'H1' }
+  carga(m, 's', fila)
+  const w = escritor(fila, t => t === 'M30')
+  await m.eligeMarco('s', 'M30', w.escribe)
+  const n0 = w.env.length
+  await m.marcoDelPar('s', 'H1', w.escribe)   // par B en H1: se ve H1
+  const n1 = w.env.length
+  const ok = await m.aseguraMarco('s', escritor(fila).escribe)
+  oraculo('PSIMM14', 'C: el cambio de par no escribe y la barrera tampoco: la hija hereda H1, el marco que se ve', n1 === n0 && ok === true && fila.tf === 'H1', JSON.stringify({ escribePar: n1 - n0, ok, fila: fila.tf }))
+}
+
 titulo('Controles: lo que tiene que seguir protegido')
 {
   const m = creaMarcos(), fila = { tf: 'H1' }
