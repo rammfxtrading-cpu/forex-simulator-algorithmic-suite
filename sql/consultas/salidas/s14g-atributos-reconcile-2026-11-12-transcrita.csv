@@ -1,0 +1,4 @@
+seccion,objeto,detalle
+funcion,"storage.reconcile_lifecycle_state(target_bucket_id text, policy_changed boolean)","functiondef md5=271a57ecfb24df02a5d9100c2a801323 · prosrc md5=568b64543cf9c6705d3ed7c41b63150d · prokind=f · proretset=false · prorettype=void · pronargs=2 · proargtypes=25 16 · proargmodes=- · proargnames={target_bucket_id,policy_changed} · proargdefaults=- · pronargdefaults=0 · proisstrict=false · proleakproof=false · proparallel=u · provolatile=v · prosecdef=true · proconfig={search_path=pg_catalog} · procost=100 · prorows=0 · lenguaje=plpgsql · dueño=supabase_storage_admin"
+resumen,firmas,1 firmas de storage.reconcile_lifecycle_state
+FIN,s14g,consulta

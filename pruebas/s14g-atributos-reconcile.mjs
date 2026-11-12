@@ -5,7 +5,8 @@
  *   1 en READ ONLY: corre, acaba en FIN; una sola SELECT
  *   2 control positivo: con la funcion del montaje (cuerpo byte a byte de la s14e del 12-nov, SECURITY DEFINER,
  *     search_path=pg_catalog, dueño supabase_storage_admin) da una fila con el md5 de prosrc medido y el md5 de
- *     pg_get_functiondef que lleva la lista de funciones fijadas de mercado-001 (el del ensayo)
+ *     pg_get_functiondef que lleva la lista de funciones fijadas de mercado-001; y (orden 1-250) la salida ENTERA es la
+ *     s14g de produccion del 12-nov (transcrita del «Copy CSV» de Ramon, sql/consultas/salidas/…-transcrita.csv)
  *   3 sin la funcion: «NO EXISTE» y 0 firmas; con otra sobrecarga: dos filas y 2 firmas
  *   4 STRICT, LEAKPROOF, PARALLEL SAFE, COST, IMMUTABLE y SET cambian su campo y el md5 de pg_get_functiondef
  */
@@ -48,6 +49,17 @@ try {
     && campo(fs[0], 'prorettype') === 'void' && campo(fs[0], 'provolatile') === 'v' && campo(fs[0], 'dueño') === 'supabase_storage_admin' && campo(fs[0], 'lenguaje') === 'plpgsql', fs.join(' / '))
   oraculo('S14g', 'el md5 de pg_get_functiondef del ensayo es el que lleva la lista de mercado-001 (lo que la s14g de produccion tiene que confirmar)', fs.length === 1 && fs[0].includes(`functiondef md5=${defLista} `), fs.join(' / '))
   oraculo('S14g', 'en el montaje: prokind=f, proretset=false, pronargs=2, sin STRICT ni LEAKPROOF, PARALLEL u, COST 100, ROWS 0', fs.length === 1 && campo(fs[0], 'prokind') === 'f' && campo(fs[0], 'proretset') === 'false' && campo(fs[0], 'pronargs') === '2' && campo(fs[0], 'proisstrict') === 'false' && campo(fs[0], 'proleakproof') === 'false' && campo(fs[0], 'proparallel') === 'u' && campo(fs[0], 'procost') === '100' && campo(fs[0], 'prorows') === '0', fs.join(' / '))
+
+  // orden 1-250: la s14g de PRODUCCION del 12-nov (CSV con comillas): el montaje la reproduce fila a fila
+  const leeCsv = p => { const s = fuente(p), filas = []; let fila = [], c = '', q = false
+    for (let i = 0; i < s.length; i++) { const ch = s[i]
+      if (q) { if (ch === '"') { if (s[i + 1] === '"') { c += '"'; i++ } else q = false } else c += ch }
+      else if (ch === '"') q = true; else if (ch === ',') { fila.push(c); c = '' } else if (ch === '\r') {} else if (ch === '\n') { fila.push(c); filas.push(fila); fila = []; c = '' } else c += ch }
+    if (c || fila.length) { fila.push(c); filas.push(fila) }
+    return filas.slice(1) }
+  const prod = leeCsv('sql/consultas/salidas/s14g-atributos-reconcile-2026-11-12-transcrita.csv').map(x => x.join('|'))
+  oraculo('S14g', `la s14g del montaje es, fila a fila, la de produccion del 12-nov (${prod.length} filas: la funcion, el resumen y FIN)`, prod.length === 3 && JSON.stringify(r.out.split('\n')) === JSON.stringify(prod), r.out.split('\n').filter(x => !prod.includes(x)).concat(prod.filter(x => !r.out.includes(x)).map(x => 'falta: ' + x)).join(' / ').slice(0, 500))
+  ver('control: la medida de produccion lleva el def= de la lista de mercado-001', prod.some(x => x.includes(`functiondef md5=${defLista} `)))
 
   titulo('3 · sin la funcion, y con otra firma')
   const r0 = s14g(monta('', { sin: true }))

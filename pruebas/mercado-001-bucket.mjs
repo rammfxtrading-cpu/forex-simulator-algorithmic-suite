@@ -1061,15 +1061,14 @@ alter table storage.objects drop constraint "objects_bucketId_fkey", add constra
         const literal = lee('sql/consultas/salidas/s14f-atributos-funciones-storage-2026-10-16.csv').split('\n').filter(l => /^(funcion|resumen),/.test(l))
           .map(l => { const k = /^([^,]+),([^,]+),(.*)$/.exec(l); return `${k[1]}|${k[2]}|${k[3]}` }).sort()
         const enMontaje = pg.psql(`begin read only;\n${S14F}\nrollback;`, monta(SUPA)).out.split('\n').filter(l => /^(funcion|resumen)\|/.test(l)).sort()
-        // CTO 12-nov: la s14f NO se volvio a correr en la Fase 0. De las siete filas del 16-oct, las seis cuya funcion no
-        // cambio (mismo md5 de prosrc el 12-nov) tienen que salir iguales; la de protect_bucket_control_update_role cambio de
-        // cuerpo y, con las cuatro nuevas, lleva los atributos del ensayo (por defecto): NO MEDIDOS, los confirma la s14f
+        // CTO 12-nov: de las siete filas del 16-oct, las seis cuya funcion no cambio salen iguales
         const cambiada = l => l.startsWith('funcion|storage.buckets · protect_bucket_control_update_role · ')
         const iguales = literal.filter(l => l.startsWith('funcion|') && !cambiada(l))
         ver(`control: el montaje reproduce las ${iguales.length} filas de la s14f de produccion del 16-oct cuya funcion no cambio (todos sus atributos y el md5 de pg_get_functiondef)`, iguales.length === 6 && iguales.every(l => enMontaje.includes(l)), iguales.filter(l => !enMontaje.includes(l)).join(' / ').slice(0, 400))
-        const nuevas = enMontaje.filter(l => l.startsWith('funcion|') && !literal.includes(l))
-        ver('control: las cinco filas del 12-nov (la cambiada y las cuatro nuevas) tienen el md5 de prosrc medido el 12-nov y los atributos por defecto del ensayo (STRICT, LEAKPROOF, PARALLEL, COST y ROWS: NO medidos en produccion)', nuevas.length === 5
-          && nuevas.every(l => /proisstrict=false · proleakproof=false · proparallel=u · /.test(l) && / procost=100 · prorows=0 · /.test(l) && Object.values(MD5_BUCKETS).some(m => l.includes(`prosrc md5=${m} `))), nuevas.join(' / ').slice(0, 400))
+        // orden 1-250: la s14f de PRODUCCION del 12-nov (transcrita del «Copy CSV» de Ramon; el CTO la da por valida): el
+        // montaje la reproduce ENTERA, fila a fila (las once y el resumen), atributos y md5 de pg_get_functiondef incluidos
+        const s14fHoy = leeCsv('sql/consultas/salidas/s14f-atributos-funciones-storage-2026-11-12-transcrita.csv').filter(x => /^(funcion|resumen)$/.test(x[0])).map(x => x.join('|')).sort()
+        ver(`control: el montaje reproduce la s14f de produccion del 12-nov (${s14fHoy.length} filas: once disparadores y «8 funciones distintas»)`, s14fHoy.length === 12 && JSON.stringify(enMontaje) === JSON.stringify(s14fHoy), enMontaje.filter(x => !s14fHoy.includes(x)).concat(s14fHoy.filter(x => !enMontaje.includes(x)).map(x => 'falta: ' + x)).join(' / ').slice(0, 600))
       }
       {
         const qq = s14(monta(SUPA))

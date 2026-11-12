@@ -359,9 +359,9 @@ select (select c.problemas from ctx c) problemas,
 -- diferencia (o no habilitado 'O') es NO ACREDITADO, con lo que difiere: s14 manda PARAR y mercado-001 aborta.
 -- CTO 12-nov (orden 1-248, con la s14, s14b, s14c y s14e de la Fase 0 del 12-nov): Supabase cambio Storage. Entran los
 -- cuatro disparadores nuevos de storage.buckets y el cuerpo nuevo de enforce_bucket_lifecycle_service_role (c517694a…,
--- antes 7691066f…). «cuando» dice quien lo acredito y con que medida. Los «def=» de las cinco piezas del 12-nov son los
--- del ensayo con los cuerpos y la ficha medidos (STRICT, LEAKPROOF, PARALLEL, COST y ROWS por defecto, como los siete
--- del 16-oct): la s14f de produccion del 12-nov los confirma o mercado-001 aborta (falla cerrado)
+-- antes 7691066f…). «cuando» dice quien lo acredito y con que medida. Los atributos de las cinco piezas del 12-nov
+-- (STRICT, LEAKPROOF, PARALLEL, COST, ROWS y el md5 de pg_get_functiondef, «def=») los MIDIO la s14f del 12-nov
+-- (orden 1-250: sql/consultas/salidas/s14f-atributos-funciones-storage-2026-11-12-transcrita.csv): coinciden con el ensayo
 acreditados (tabla, nombre, definicion, md5, lenguaje, seguridad, dueno, proconfig, volatilidad, firma, atributos, cuando) as (values
   ('objects'::text, 'protect_objects_delete'::text, 'CREATE TRIGGER protect_objects_delete BEFORE DELETE ON storage.objects FOR EACH STATEMENT EXECUTE FUNCTION storage.protect_delete()'::text, '998d324ea2b1abc49351e8c2367b5796'::text,
    'plpgsql'::text, 'INVOKER'::text, 'supabase_storage_admin'::text, '-'::text, 'v'::text, 'storage.protect_delete() returns trigger'::text, 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=4371ae544fb1ef704f9c5d42265ac324'::text, 'CTO 14-oct'::text),
@@ -528,7 +528,8 @@ internos_cuenta as (
 -- CTO 12-nov (orden 1-249): FUNCIONES FIJADAS. Las que un disparador acreditado llama POR SU NOMBRE (storage.x( en su
 -- cuerpo: wake_lifecycle_state → reconcile_lifecycle_state) no son de ningun disparador y la lista de arriba no las ve.
 -- Cada una, con la ficha completa de la s14e del 12-nov (firma, md5 COMPLETO, lenguaje, SECURITY, dueño, proconfig,
--- volatilidad y ACL); los atributos («def=»), del ensayo como los de las piezas del 12-nov: los confirma la s14g. Por
+-- volatilidad y ACL) y los atributos («def=») de la s14g del 12-nov (orden 1-250: sql/consultas/salidas/
+-- s14g-atributos-reconcile-2026-11-12-transcrita.csv, coinciden con el ensayo). Por
 -- nombre: TODAS las funciones de ese nombre tienen que coincidir (otra sobrecarga difiere en la firma); ninguna: falta.
 -- Y una llamada por nombre que NO esta en esta lista tambien es NO ACREDITADA (llamadas)
 fijadas_acreditadas (funcion, firma, md5, lenguaje, seguridad, dueno, proconfig, volatilidad, acl, atributos, cuando) as (values
