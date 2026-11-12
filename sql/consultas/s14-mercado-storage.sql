@@ -50,10 +50,14 @@
 --                 los del centinela; por sentencia, todos los de INSERT, UPDATE
 --                 y DELETE: E2R3-03): el runbook PARA ante cualquiera hasta que
 --                 el CTO lo acredite como estandar y sin efectos externos.
---                 Cada uno dice «acreditado (CTO 14-oct)» si coinciden tabla,
---                 nombre, definicion exacta, habilitado y md5 COMPLETO de su
---                 funcion con la lista «acreditados» (los dos de storage.objects
---                 de la s14b y los cinco de storage.buckets de la s14c) y,
+--                 Cada uno dice «acreditado (CTO 14-oct)» o «acreditado (CTO
+--                 12-nov)» (quien lo acredito, columna «cuando») si coinciden
+--                 tabla, nombre, definicion exacta, habilitado y md5 COMPLETO de
+--                 su funcion con la lista «acreditados» (los dos de
+--                 storage.objects de la s14b y los cinco de storage.buckets de
+--                 la s14c del 14-oct; CTO 12-nov, orden 1-248: los cuatro nuevos
+--                 de storage.buckets y el cuerpo nuevo de
+--                 enforce_bucket_lifecycle_service_role, de la Fase 0) y,
 --                 E2R7-01 (CTO 15-oct), el contexto de esa funcion: lenguaje,
 --                 SECURITY, dueño, proconfig, volatilidad y firma (la fila los
 --                 enseña); si no, «NO ACREDITADO (difiere: …)». El bloque es el
@@ -61,15 +65,17 @@
 --                 de storage.buckets sale el cuerpo linea a linea («cuerpo»).
 --                 PRESENCIA EXACTA (CTO 15-oct, tras Astra r8): uno de la
 --                 lista que no esta sale «FALTA: … NO ACREDITADO (difiere:
---                 falta)» y cuenta como sin acreditar (sin ninguno, los siete).
+--                 falta)» y cuenta como sin acreditar (sin ninguno, los once).
 --                 REGLAS (CTO 16-oct): cada regla (pg_rewrite) de las dos
 --                 tablas sale «regla <nombre> · NO ACREDITADO (difiere: regla
 --                 <evento>: no se acredita ninguna)»; lo acreditado es ninguna.
 --                 INTERNOS (E2R8-01, CTO 16-oct, s14e): los disparadores
 --                 internos de las dos tablas, por lista exacta en las dos
---                 direcciones (los ocho RI_FKey_* de las tres FK a
---                 storage.buckets(id)): cada uno «interno … · acreditado
---                 (s14e, 16-oct)»; uno de mas o uno de menos, NO ACREDITADO.
+--                 direcciones (los diez RI_FKey_* de las cuatro FK a
+--                 storage.buckets(id); la cuarta, la de
+--                 storage.bucket_lifecycle_states ON DELETE CASCADE, CTO
+--                 12-nov): cada uno «interno … · acreditado (s14e, 16-oct)» o
+--                 «(CTO 12-nov)»; uno de mas o uno de menos, NO ACREDITADO.
 --                 La fila «(internos)» los cuenta.
 --                 La fila «(reglas)» las cuenta. El resumen cuenta los dos
 --                 sitios y los sin acreditar (reglas incluidas): PARAR
@@ -206,22 +212,38 @@ escritura as (
 -- cuerpo y, E2R7-01 (Astra r7, CTO 15-oct), lenguaje, SECURITY INVOKER/DEFINER, dueño, proconfig completo (search_path
 -- incluido), volatilidad y la firma con sus argumentos y lo que devuelve. Un disparador de la lista con cualquier
 -- diferencia (o no habilitado 'O') es NO ACREDITADO, con lo que difiere: s14 manda PARAR y mercado-001 aborta.
-acreditados (tabla, nombre, definicion, md5, lenguaje, seguridad, dueno, proconfig, volatilidad, firma, atributos) as (values
+-- CTO 12-nov (orden 1-248, con la s14, s14b, s14c y s14e de la Fase 0 del 12-nov): Supabase cambio Storage. Entran los
+-- cuatro disparadores nuevos de storage.buckets y el cuerpo nuevo de enforce_bucket_lifecycle_service_role (c517694a…,
+-- antes 7691066f…). «cuando» dice quien lo acredito y con que medida. Los «def=» de las cinco piezas del 12-nov son los
+-- del ensayo con los cuerpos y la ficha medidos (STRICT, LEAKPROOF, PARALLEL, COST y ROWS por defecto, como los siete
+-- del 16-oct): la s14f de produccion del 12-nov los confirma o mercado-001 aborta (falla cerrado)
+acreditados (tabla, nombre, definicion, md5, lenguaje, seguridad, dueno, proconfig, volatilidad, firma, atributos, cuando) as (values
   ('objects'::text, 'protect_objects_delete'::text, 'CREATE TRIGGER protect_objects_delete BEFORE DELETE ON storage.objects FOR EACH STATEMENT EXECUTE FUNCTION storage.protect_delete()'::text, '998d324ea2b1abc49351e8c2367b5796'::text,
-   'plpgsql'::text, 'INVOKER'::text, 'supabase_storage_admin'::text, '-'::text, 'v'::text, 'storage.protect_delete() returns trigger'::text, 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=4371ae544fb1ef704f9c5d42265ac324'::text),
+   'plpgsql'::text, 'INVOKER'::text, 'supabase_storage_admin'::text, '-'::text, 'v'::text, 'storage.protect_delete() returns trigger'::text, 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=4371ae544fb1ef704f9c5d42265ac324'::text, 'CTO 14-oct'::text),
   ('objects', 'update_objects_updated_at', 'CREATE TRIGGER update_objects_updated_at BEFORE UPDATE ON storage.objects FOR EACH ROW EXECUTE FUNCTION storage.update_updated_at_column()', '7596e66a7698d5a6b5129c5ce9b24c5f',
-   'plpgsql', 'INVOKER', 'supabase_storage_admin', '-', 'v', 'storage.update_updated_at_column() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=bfecc08a6034296258f0c3e10193076c'),
-  -- los cinco de storage.buckets (CTO 14-oct, s14c)
+   'plpgsql', 'INVOKER', 'supabase_storage_admin', '-', 'v', 'storage.update_updated_at_column() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=bfecc08a6034296258f0c3e10193076c', 'CTO 14-oct'),
+  -- los cinco de storage.buckets (CTO 14-oct, s14c; el 12-nov, protect_bucket_control_update_role con el cuerpo nuevo)
   ('buckets', 'enforce_bucket_name_length_trigger', 'CREATE TRIGGER enforce_bucket_name_length_trigger BEFORE INSERT OR UPDATE OF name ON storage.buckets FOR EACH ROW EXECUTE FUNCTION storage.enforce_bucket_name_length()', 'bd3d77a2603f7f344035a81def5502fa',
-   'plpgsql', 'INVOKER', 'supabase_storage_admin', '-', 'v', 'storage.enforce_bucket_name_length() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=11b3bd509f6b254ec1cd859e712e8c78'),
+   'plpgsql', 'INVOKER', 'supabase_storage_admin', '-', 'v', 'storage.enforce_bucket_name_length() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=11b3bd509f6b254ec1cd859e712e8c78', 'CTO 14-oct'),
   ('buckets', 'protect_bucket_control_insert', 'CREATE TRIGGER protect_bucket_control_insert BEFORE INSERT ON storage.buckets FOR EACH ROW EXECUTE FUNCTION storage.protect_bucket_control_columns(''service_role'')', '7870415452678f5aa85f91dde952ef12',
-   'plpgsql', 'INVOKER', 'supabase_storage_admin', '{search_path=pg_catalog}', 'v', 'storage.protect_bucket_control_columns() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=7c31ae406e2f6281ead4009fff69fc68'),
+   'plpgsql', 'INVOKER', 'supabase_storage_admin', '{search_path=pg_catalog}', 'v', 'storage.protect_bucket_control_columns() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=7c31ae406e2f6281ead4009fff69fc68', 'CTO 14-oct'),
   ('buckets', 'protect_bucket_control_update', 'CREATE TRIGGER protect_bucket_control_update BEFORE UPDATE OF lifecycle_configuration, lifecycle_configuration_generation ON storage.buckets FOR EACH ROW EXECUTE FUNCTION storage.protect_bucket_control_columns()', '7870415452678f5aa85f91dde952ef12',
-   'plpgsql', 'INVOKER', 'supabase_storage_admin', '{search_path=pg_catalog}', 'v', 'storage.protect_bucket_control_columns() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=7c31ae406e2f6281ead4009fff69fc68'),
-  ('buckets', 'protect_bucket_control_update_role', 'CREATE TRIGGER protect_bucket_control_update_role AFTER UPDATE OF lifecycle_configuration, lifecycle_configuration_generation ON storage.buckets FOR EACH ROW EXECUTE FUNCTION storage.enforce_bucket_lifecycle_service_role(''service_role'')', '7691066f4111610b457b74bdead6e80b',
-   'plpgsql', 'INVOKER', 'supabase_storage_admin', '{search_path=pg_catalog}', 'v', 'storage.enforce_bucket_lifecycle_service_role() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=b839722d462ea1003fbcf028bd6f6c01'),
+   'plpgsql', 'INVOKER', 'supabase_storage_admin', '{search_path=pg_catalog}', 'v', 'storage.protect_bucket_control_columns() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=7c31ae406e2f6281ead4009fff69fc68', 'CTO 14-oct'),
+  ('buckets', 'protect_bucket_control_update_role', 'CREATE TRIGGER protect_bucket_control_update_role AFTER UPDATE OF lifecycle_configuration, lifecycle_configuration_generation ON storage.buckets FOR EACH ROW EXECUTE FUNCTION storage.enforce_bucket_lifecycle_service_role(''service_role'')', 'c517694a5eaa460a5516815ab42e1424',
+   'plpgsql', 'INVOKER', 'supabase_storage_admin', '{search_path=pg_catalog}', 'v', 'storage.enforce_bucket_lifecycle_service_role() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=b4b21fec5ffef02e74e2477049138937', 'CTO 12-nov'),
   ('buckets', 'protect_buckets_delete', 'CREATE TRIGGER protect_buckets_delete BEFORE DELETE ON storage.buckets FOR EACH STATEMENT EXECUTE FUNCTION storage.protect_delete()', '998d324ea2b1abc49351e8c2367b5796',
-   'plpgsql', 'INVOKER', 'supabase_storage_admin', '-', 'v', 'storage.protect_delete() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=4371ae544fb1ef704f9c5d42265ac324')
+   'plpgsql', 'INVOKER', 'supabase_storage_admin', '-', 'v', 'storage.protect_delete() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=4371ae544fb1ef704f9c5d42265ac324', 'CTO 14-oct'),
+  -- los cuatro nuevos de storage.buckets (CTO 12-nov, orden 1-248: s14b y s14c del 12-nov; la s14e, sin red ni extensiones).
+  -- Con el INSERT de mercado (ciclo de vida NULL, versioning DISABLED) solo dispara wake_lifecycle_on_policy_write, y
+  -- wake_lifecycle_state devuelve NEW sin llamar a nada; los otros tres, solo con UPDATE de esas columnas o con DELETE
+  ('buckets', 'enforce_versioning_status_transition', 'CREATE TRIGGER enforce_versioning_status_transition BEFORE UPDATE OF versioning_status ON storage.buckets FOR EACH ROW EXECUTE FUNCTION storage.enforce_versioning_status_transition()', '4cc0836bc06678a1abf7c410df0872ff',
+   'plpgsql', 'INVOKER', 'supabase_storage_admin', '-', 'v', 'storage.enforce_versioning_status_transition() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=47dc86fbd138d125125250b28b31d7ff', 'CTO 12-nov'),
+  ('buckets', 'protect_active_lifecycle_states', 'CREATE TRIGGER protect_active_lifecycle_states BEFORE DELETE ON storage.buckets FOR EACH ROW EXECUTE FUNCTION storage.protect_active_lifecycle_states()', 'ce85f784575599c82dbd0e279c552124',
+   'plpgsql', 'DEFINER', 'supabase_storage_admin', '{search_path=pg_catalog}', 'v', 'storage.protect_active_lifecycle_states() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=fce9d03398ec222c77feec887c25c384', 'CTO 12-nov'),
+  ('buckets', 'wake_lifecycle_on_policy_write', 'CREATE TRIGGER wake_lifecycle_on_policy_write AFTER INSERT OR UPDATE OF lifecycle_configuration_generation ON storage.buckets FOR EACH ROW EXECUTE FUNCTION storage.wake_lifecycle_state()', '1fcec20f577b1adcedc870f7d8679e74',
+   'plpgsql', 'DEFINER', 'supabase_storage_admin', '{search_path=pg_catalog}', 'v', 'storage.wake_lifecycle_state() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=326028b9d567ca2de47e9ecf67a4553b', 'CTO 12-nov'),
+  ('buckets', 'wake_lifecycle_on_versioning_enable', 'CREATE TRIGGER wake_lifecycle_on_versioning_enable AFTER UPDATE OF versioning_status ON storage.buckets FOR EACH ROW WHEN ((new.lifecycle_configuration IS NOT NULL)) EXECUTE FUNCTION storage.wake_lifecycle_state()', '1fcec20f577b1adcedc870f7d8679e74',
+   'plpgsql', 'DEFINER', 'supabase_storage_admin', '{search_path=pg_catalog}', 'v', 'storage.wake_lifecycle_state() returns trigger', 'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=trigger|nargs=0|modes=-|names=-|defaults=-|ndefaults=0|cost=100|rows=0|def=326028b9d567ca2de47e9ecf67a4553b', 'CTO 12-nov')
 ),
 -- cada disparador de storage.objects y storage.buckets con la ficha de SU funcion (la de tgfoid)
 fichas as (
@@ -241,7 +263,7 @@ fichas as (
 -- el veredicto: «difiere» es '' solo si el disparador esta en la lista y coincide en todo
 veredictos as (
   select x.*, (x.difiere = '') acreditado from (
-    select d.*, a.tabla is not null en_lista,
+    select d.*, a.tabla is not null en_lista, a.cuando,
            case when a.tabla is null then 'no esta en la lista acreditada'
                 else pg_catalog.concat_ws(', ',
                        case when d.definicion is distinct from a.definicion then 'definicion' end,
@@ -277,15 +299,20 @@ reglas as (
 -- storage.buckets(id): funcion de pg_catalog (lenguaje internal), restriccion (tipo f), tabla relacionada, momento y
 -- ordenes, habilitado 'O'. El nombre (RI_ConstraintTrigger_…) lleva un oid y no se usa. Uno de mas (otra FK, un
 -- disparador marcado interno, otra accion) o uno de menos (una FK quitada): NO ACREDITADO, PARAR y aborto
-internos_acreditados (tabla, funcion, restriccion, relacionada, disparo) as (values
-  ('buckets'::text, 'pg_catalog.RI_FKey_noaction_del'::text, 'objects_bucketId_fkey'::text, 'storage.objects'::text, 'AFTER DELETE · por fila'::text),
-  ('buckets', 'pg_catalog.RI_FKey_noaction_upd', 'objects_bucketId_fkey', 'storage.objects', 'AFTER UPDATE · por fila'),
-  ('buckets', 'pg_catalog.RI_FKey_noaction_del', 's3_multipart_uploads_bucket_id_fkey', 'storage.s3_multipart_uploads', 'AFTER DELETE · por fila'),
-  ('buckets', 'pg_catalog.RI_FKey_noaction_upd', 's3_multipart_uploads_bucket_id_fkey', 'storage.s3_multipart_uploads', 'AFTER UPDATE · por fila'),
-  ('buckets', 'pg_catalog.RI_FKey_noaction_del', 's3_multipart_uploads_parts_bucket_id_fkey', 'storage.s3_multipart_uploads_parts', 'AFTER DELETE · por fila'),
-  ('buckets', 'pg_catalog.RI_FKey_noaction_upd', 's3_multipart_uploads_parts_bucket_id_fkey', 'storage.s3_multipart_uploads_parts', 'AFTER UPDATE · por fila'),
-  ('objects', 'pg_catalog.RI_FKey_check_ins', 'objects_bucketId_fkey', 'storage.buckets', 'AFTER INSERT · por fila'),
-  ('objects', 'pg_catalog.RI_FKey_check_upd', 'objects_bucketId_fkey', 'storage.buckets', 'AFTER UPDATE · por fila')
+-- CTO 12-nov (orden 1-248, s14 y s14e del 12-nov): entra la cuarta FK, storage.bucket_lifecycle_states(bucket_id) →
+-- storage.buckets(id) ON DELETE CASCADE (RI_FKey_cascade_del y RI_FKey_noaction_upd en storage.buckets). Es la UNICA
+-- con ON DELETE CASCADE: las otras tres siguen NO ACTION (fk_medida mira la accion de cada tabla)
+internos_acreditados (tabla, funcion, restriccion, relacionada, disparo, cuando) as (values
+  ('buckets'::text, 'pg_catalog.RI_FKey_noaction_del'::text, 'objects_bucketId_fkey'::text, 'storage.objects'::text, 'AFTER DELETE · por fila'::text, 's14e, 16-oct'::text),
+  ('buckets', 'pg_catalog.RI_FKey_noaction_upd', 'objects_bucketId_fkey', 'storage.objects', 'AFTER UPDATE · por fila', 's14e, 16-oct'),
+  ('buckets', 'pg_catalog.RI_FKey_noaction_del', 's3_multipart_uploads_bucket_id_fkey', 'storage.s3_multipart_uploads', 'AFTER DELETE · por fila', 's14e, 16-oct'),
+  ('buckets', 'pg_catalog.RI_FKey_noaction_upd', 's3_multipart_uploads_bucket_id_fkey', 'storage.s3_multipart_uploads', 'AFTER UPDATE · por fila', 's14e, 16-oct'),
+  ('buckets', 'pg_catalog.RI_FKey_noaction_del', 's3_multipart_uploads_parts_bucket_id_fkey', 'storage.s3_multipart_uploads_parts', 'AFTER DELETE · por fila', 's14e, 16-oct'),
+  ('buckets', 'pg_catalog.RI_FKey_noaction_upd', 's3_multipart_uploads_parts_bucket_id_fkey', 'storage.s3_multipart_uploads_parts', 'AFTER UPDATE · por fila', 's14e, 16-oct'),
+  ('buckets', 'pg_catalog.RI_FKey_cascade_del', 'bucket_lifecycle_states_bucket_id_fkey', 'storage.bucket_lifecycle_states', 'AFTER DELETE · por fila', 'CTO 12-nov'),
+  ('buckets', 'pg_catalog.RI_FKey_noaction_upd', 'bucket_lifecycle_states_bucket_id_fkey', 'storage.bucket_lifecycle_states', 'AFTER UPDATE · por fila', 'CTO 12-nov'),
+  ('objects', 'pg_catalog.RI_FKey_check_ins', 'objects_bucketId_fkey', 'storage.buckets', 'AFTER INSERT · por fila', 's14e, 16-oct'),
+  ('objects', 'pg_catalog.RI_FKey_check_upd', 'objects_bucketId_fkey', 'storage.buckets', 'AFTER UPDATE · por fila', 's14e, 16-oct')
 ),
 internos as (
   -- R9I-02 (revisor interno): sin operadores sin calificar en lo nuevo (un «||» o un «&» ajenos de public, sin
@@ -310,7 +337,8 @@ internos as (
              t.tgenabled::text habilitado, l.lanname::text lenguaje, coalesce(k.contype::text, '-') tipo,
              -- R9I-01 (revisor interno): la FORMA de un interno de integridad referencial. Sin WHEN, sin argumentos ni
              -- columnas, con las tablas, el indice y lo diferible de SU restriccion, y la FK tal como la midio la s14e:
-             -- (bucket_id) → storage.buckets (id), NO ACTION en los dos sentidos, no diferible y validada
+             -- (bucket_id) → storage.buckets (id), NO ACTION en los dos sentidos (salvo ON DELETE CASCADE la del ciclo de vida, CTO
+             -- 12-nov), no diferible y validada
              t.tgqual, t.tgnargs::pg_catalog.int4 nargs, case when t.tgattr::pg_catalog.text operator(pg_catalog.=) '' then null else t.tgattr::pg_catalog.text end ncols,
              coalesce(k.oid is not null and ((t.tgrelid operator(pg_catalog.=) k.conrelid and t.tgconstrrelid operator(pg_catalog.=) k.confrelid)
                                            or (t.tgrelid operator(pg_catalog.=) k.confrelid and t.tgconstrrelid operator(pg_catalog.=) k.conrelid)), false) fk_coherente,
@@ -319,7 +347,10 @@ internos as (
              coalesce(k.contype operator(pg_catalog.=) 'f' and k.confrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.buckets')
                       and (select pg_catalog.array_agg(a.attname::text order by u.n) from pg_catalog.unnest(k.conkey) with ordinality u(c, n) join pg_catalog.pg_attribute a on a.attrelid operator(pg_catalog.=) k.conrelid and a.attnum operator(pg_catalog.=) u.c) operator(pg_catalog.=) array['bucket_id']::pg_catalog.text[]
                       and (select pg_catalog.array_agg(a.attname::text order by u.n) from pg_catalog.unnest(k.confkey) with ordinality u(c, n) join pg_catalog.pg_attribute a on a.attrelid operator(pg_catalog.=) k.confrelid and a.attnum operator(pg_catalog.=) u.c) operator(pg_catalog.=) array['id']::pg_catalog.text[]
-                      and k.confupdtype operator(pg_catalog.=) 'a' and k.confdeltype operator(pg_catalog.=) 'a' and not k.condeferrable and k.convalidated
+                      -- CTO 12-nov: ON DELETE CASCADE solo la de storage.bucket_lifecycle_states (s14e del 12-nov); las otras, NO ACTION
+                      and k.confupdtype operator(pg_catalog.=) 'a'
+                      and k.confdeltype operator(pg_catalog.=) (case when k.conrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states') then 'c' else 'a' end)::pg_catalog."char"
+                      and not k.condeferrable and k.convalidated
                       -- R9J-01 (revisor interno): los operadores de igualdad que ejecuta el RI, los de pg_catalog para text,
                       -- y el indice, el de la clave primaria de storage.buckets
                       and k.conpfeqop operator(pg_catalog.=) array['pg_catalog.=(text,text)'::pg_catalog.regoperator::pg_catalog.oid]
@@ -336,7 +367,10 @@ internos_veredicto as (
   select i.*, (i.forma operator(pg_catalog.=) '' and i.habilitado operator(pg_catalog.=) 'O' and i.lenguaje operator(pg_catalog.=) 'internal' and i.tipo operator(pg_catalog.=) 'f'
                and exists (select 1 from internos_acreditados a
                             where a.tabla operator(pg_catalog.=) i.tabla and a.funcion operator(pg_catalog.=) i.funcion and a.restriccion operator(pg_catalog.=) i.restriccion
-                              and a.relacionada operator(pg_catalog.=) i.relacionada and a.disparo operator(pg_catalog.=) i.disparo)) acreditado
+                              and a.relacionada operator(pg_catalog.=) i.relacionada and a.disparo operator(pg_catalog.=) i.disparo)) acreditado,
+         (select a.cuando from internos_acreditados a
+           where a.tabla operator(pg_catalog.=) i.tabla and a.funcion operator(pg_catalog.=) i.funcion and a.restriccion operator(pg_catalog.=) i.restriccion
+             and a.relacionada operator(pg_catalog.=) i.relacionada and a.disparo operator(pg_catalog.=) i.disparo) cuando
     from internos i
 ),
 -- R9I-01: CUENTA exacta. Cada entrada de la lista, con exactamente un interno acreditado (0: falta; 2 o mas: repetido)
@@ -353,12 +387,12 @@ otros as (
   select i.tabla, pg_catalog.concat('interno ', i.funcion, ' · ', i.restriccion),
          pg_catalog.concat('interno ', i.disparo, ' · relacionada=', i.relacionada, ' · habilitado=', i.habilitado, ' · lenguaje=', i.lenguaje,
                            case when i.forma operator(pg_catalog.<>) '' then pg_catalog.concat(' · forma: ', i.forma) else '' end,
-                           ': no esta en la lista de internos acreditados (s14e, 16-oct)')
+                           ': no esta en la lista de internos acreditados (s14e 16-oct, CTO 12-nov)')
     from internos_veredicto i where not i.acreditado
   union all
   select c.tabla, pg_catalog.concat('interno ', c.funcion, ' · ', c.restriccion),
-         case when c.n operator(pg_catalog.=) 0 then pg_catalog.concat('falta (interno ', c.disparo, ' de la s14e, 16-oct)')
-              else pg_catalog.concat('repetido (', c.n, ' internos ', c.disparo, ' para una sola entrada de la s14e, 16-oct)') end
+         case when c.n operator(pg_catalog.=) 0 then pg_catalog.concat('falta (interno ', c.disparo, ' de la lista: ', c.cuando, ')')
+              else pg_catalog.concat('repetido (', c.n, ' internos ', c.disparo, ' para una sola entrada de la lista: ', c.cuando, ')') end
     from internos_cuenta c where c.n operator(pg_catalog.<>) 1
 )
 -- <<< acreditados
@@ -536,7 +570,7 @@ select seccion, objeto, detalle from (
          || ' · ' || case when v.esquema = 'storage' then 'funcion de storage' else 'FUNCION AJENA (fuera de storage)' end
          || ' · ' || v.lenguaje || ' · SECURITY ' || v.seguridad || ' · dueño=' || v.dueno || ' · proconfig=' || v.proconfig || ' · volatilidad=' || v.volatilidad
          || ' · md5 del cuerpo ' || pg_catalog.left(v.md5, 12)
-         || case when v.acreditado then ' · acreditado (CTO 14-oct)' else ' · NO ACREDITADO (difiere: ' || v.difiere || ')' end
+         || case when v.acreditado then ' · acreditado (' || v.cuando || ')' else ' · NO ACREDITADO (difiere: ' || v.difiere || ')' end
     from veredictos v
   union all
   -- presencia exacta (CTO 15-oct, tras Astra r8): uno de la lista que no esta en su tabla
@@ -551,14 +585,14 @@ select seccion, objeto, detalle from (
   union all
   -- E2R8-01 (CTO 16-oct): los internos acreditados, cada uno con su ficha; los que no lo estan salen arriba (otros)
   select 2, 2, 'disparador', case when i.tabla = 'objects' then '' else 'buckets.' end || 'interno ' || i.funcion || ' · ' || i.restriccion,
-         i.disparo || ' · relacionada=' || i.relacionada || ' · habilitado=' || i.habilitado || ' · lenguaje=' || i.lenguaje || ' · acreditado (s14e, 16-oct)'
+         i.disparo || ' · relacionada=' || i.relacionada || ' · habilitado=' || i.habilitado || ' · lenguaje=' || i.lenguaje || ' · acreditado (' || i.cuando || ')'
     from internos_veredicto i where i.acreditado
   union all
   select 2, 2, 'disparador', '(internos)',
          'storage.objects: ' || (select count(*) from internos where tabla = 'objects') || ' · storage.buckets: ' || (select count(*) from internos where tabla = 'buckets')
          || ' · acreditados: ' || (select count(*) from internos_veredicto where acreditado) || ' de ' || (select count(*) from internos_acreditados)
          || case when exists (select 1 from internos_veredicto where not acreditado) or exists (select 1 from internos_cuenta where n <> 1)
-                 then ': NO ACREDITADOS (lista exacta de la s14e); PARAR' else ': la lista exacta de la s14e (CTO 16-oct)' end
+                 then ': NO ACREDITADOS (lista exacta de la s14e del 16-oct y la s14 del 12-nov); PARAR' else ': la lista exacta (s14e del 16-oct; CTO 12-nov, s14 y s14e del 12-nov)' end
   union all
   select 2, 2, 'disparador', '(reglas)',
          (select count(*) from reglas)::text || ' reglas (pg_rewrite) en storage.objects y storage.buckets'
@@ -579,7 +613,7 @@ select seccion, objeto, detalle from (
          || ' · sin acreditar: ' || (count(*) filter (where not v.acreditado) + (select count(*) from faltan) + (select count(*) from otros))
          || case when count(*) filter (where not v.acreditado) + (select count(*) from faltan) + (select count(*) from otros) > 0
                  then ': la sonda y el INSERT del bucket de mercado-001 los disparan; PARAR hasta que el CTO acredite cada uno como estandar de Supabase y sin efectos externos'
-                 else ': todos acreditados por el CTO (s14b y s14c, 14-oct)' end
+                 else ': todos acreditados por el CTO (s14b y s14c del 14-oct; s14, s14b, s14c y s14e del 12-nov)' end
     from veredictos v
   union all
   select 3, 1, 'politica', v.policyname, v.cmd || ' · ' || v.permissive || ' · ' || v.roles || ' · '

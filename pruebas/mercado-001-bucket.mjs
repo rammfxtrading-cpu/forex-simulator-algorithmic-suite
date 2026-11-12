@@ -49,6 +49,11 @@
  *     Astra; la sonda ya no toca filas de otros buckets (disparador por fila);
  *     lo que no deshace el rollback (por sentencia) lo enseña s14; los limites:
  *     lock_timeout corta una espera real, y el informe dice los que vio
+ *  18 CTO 12-nov (orden 1-248, Fase 0): el montaje es el Storage medido el 12-nov (cuatro disparadores nuevos en
+ *     storage.buckets, enforce_bucket_lifecycle_service_role con otro cuerpo, storage.bucket_lifecycle_states y su FK
+ *     ON DELETE CASCADE), con control contra la s14 de produccion de ese dia. Aplica sin escribir en el ciclo de vida;
+ *     la condicion 1 (0 filas de mercado tras el INSERT) con sus rojos; los mutantes de cada pieza nueva o cambiada
+ *     (quitada de la lista o con otro md5/otra funcion → aborta antes del INSERT); y lo que veria un DELETE del bucket
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -57,28 +62,40 @@ import path from 'node:path'
 import { titulo, ver, oraculo, fin, REPO } from './lib.mjs'
 import { BIN, hayPostgres, cluster } from './pg-ensayo.mjs'
 import { PRODUCCION } from './estado-s04.mjs'
-import { PROTECT_DELETE, UPDATE_UPDATED_AT, DISPARADORES_OBJETOS, COMPRUEBA_MD5, MD5_ESPERADO, ENFORCE_BUCKET_NAME_LENGTH, PROTECT_BUCKET_CONTROL_COLUMNS, ENFORCE_BUCKET_LIFECYCLE_SERVICE_ROLE, COLUMNAS_CICLO, TIPO_Y_VERSIONADO, DISPARADORES_BUCKETS, COMPRUEBA_MD5_BUCKETS, MD5_BUCKETS_ESPERADO, DUENO_STORAGE, FICHAS_MONTAJE } from './storage-supabase.mjs'
+import { PROTECT_DELETE, UPDATE_UPDATED_AT, DISPARADORES_OBJETOS, COMPRUEBA_MD5, MD5_ESPERADO, ENFORCE_BUCKET_NAME_LENGTH, PROTECT_BUCKET_CONTROL_COLUMNS, ENFORCE_BUCKET_LIFECYCLE_SERVICE_ROLE, COLUMNAS_CICLO, TIPO_Y_VERSIONADO, DISPARADORES_BUCKETS, COMPRUEBA_MD5_BUCKETS, MD5_BUCKETS_ESPERADO, DUENO_STORAGE, FICHAS_MONTAJE, TABLA_CICLO, FUNCIONES_CICLO, DISPARADORES_CICLO, DUENO_CICLO, MD5_BUCKETS, WAKE_LIFECYCLE_STATE } from './storage-supabase.mjs'
 if (!hayPostgres()) { ver(`PostgreSQL 17 en ${BIN}: NO hay, la prueba no se ha ejecutado`, false); fin() }
 const lee = p => readFileSync(path.join(REPO, p), 'utf8')
+// CTO 12-nov: las salidas de la Fase 0 son el Export del editor (CSV con comillas y CRLF): filas [seccion, objeto, detalle]
+const leeCsv = p => { const s = lee(p), filas = []; let fila = [], c = '', q = false
+  for (let i = 0; i < s.length; i++) { const ch = s[i]
+    if (q) { if (ch === '"') { if (s[i + 1] === '"') { c += '"'; i++ } else q = false } else c += ch }
+    else if (ch === '"') q = true; else if (ch === ',') { fila.push(c); c = '' } else if (ch === '\r') {} else if (ch === '\n') { fila.push(c); filas.push(fila); fila = []; c = '' } else c += ch }
+  if (c || fila.length) { fila.push(c); filas.push(fila) }
+  return filas.slice(1) }
 const M1 = lee('sql/mercado-001-bucket.sql')
 const S14 = lee('sql/consultas/s14-mercado-storage.sql')
 const pg = cluster()
 // E2R8-01 (s14e de produccion, 16-oct): la FK de objects se llama objects_bucketId_fkey, y hay otras dos FK a
-// storage.buckets(id), desde storage.s3_multipart_uploads y storage.s3_multipart_uploads_parts: ocho internos RI_FKey_*
+// storage.buckets(id), desde storage.s3_multipart_uploads y storage.s3_multipart_uploads_parts: ocho internos RI_FKey_*.
+// CTO 12-nov (s14 y s14e de la Fase 0): y la cuarta, desde storage.bucket_lifecycle_states (ON DELETE CASCADE): diez
+// internos. La tabla va aqui, como las de s3 (es del esquema de Storage, no de sus funciones)
 const REALES = `alter table storage.objects add column metadata jsonb, add column updated_at timestamptz default now(), add column owner uuid, add column owner_id text;
 alter table storage.objects rename constraint objects_bucket_id_fkey to "objects_bucketId_fkey";
 create table storage.s3_multipart_uploads (id text primary key, bucket_id text not null references storage.buckets(id));
-create table storage.s3_multipart_uploads_parts (id uuid primary key default gen_random_uuid(), upload_id text not null, bucket_id text not null references storage.buckets(id));`
-// CTO 14-oct (s14b, s14c): los disparadores de Supabase en storage.objects (2) y storage.buckets (5), con sus funciones
+create table storage.s3_multipart_uploads_parts (id uuid primary key default gen_random_uuid(), upload_id text not null, bucket_id text not null references storage.buckets(id));
+${TABLA_CICLO}`
+// CTO 14-oct (s14b, s14c): los disparadores de Supabase en storage.objects (2) y storage.buckets (5; CTO 12-nov: 9), con sus funciones
 // byte a byte. mercado-001 exige protect_objects_delete; sin el, ver la seccion 10. Las columnas NOT NULL type y
 // versioning_status de storage.buckets, con el enum y los valores por defecto de la s14d (15-oct)
-const STORAGE_SUPABASE = `${PROTECT_DELETE}\n${UPDATE_UPDATED_AT}\n${DISPARADORES_OBJETOS}\n${TIPO_Y_VERSIONADO}\n${COLUMNAS_CICLO}\n${ENFORCE_BUCKET_NAME_LENGTH}\n${PROTECT_BUCKET_CONTROL_COLUMNS}\n${ENFORCE_BUCKET_LIFECYCLE_SERVICE_ROLE}\n${DISPARADORES_BUCKETS}\n${DUENO_STORAGE}`
+const STORAGE_SUPABASE = `${PROTECT_DELETE}\n${UPDATE_UPDATED_AT}\n${DISPARADORES_OBJETOS}\n${TIPO_Y_VERSIONADO}\n${COLUMNAS_CICLO}\n${ENFORCE_BUCKET_NAME_LENGTH}\n${PROTECT_BUCKET_CONTROL_COLUMNS}\n${ENFORCE_BUCKET_LIFECYCLE_SERVICE_ROLE}\n${FUNCIONES_CICLO}\n${DISPARADORES_BUCKETS}\n${DISPARADORES_CICLO}\n${DUENO_STORAGE}\n${DUENO_CICLO}`
 // los grants de Supabase sobre storage a anon y authenticated (condicion del escenario)
 const SUPA = `grant usage on schema storage to anon, authenticated; grant all on storage.objects, storage.buckets to anon, authenticated;`
-// el postgres de produccion segun s06: no superusuario, bypassrls, miembro de anon y authenticated
+// el postgres de produccion segun s06: no superusuario, bypassrls, miembro de anon y authenticated; y (s14e del 12-nov)
+// SELECT en storage.bucket_lifecycle_states
 const PGX = `do $r$ begin if not exists (select 1 from pg_roles where rolname = 'pgx') then create role pgx login nosuperuser bypassrls createrole inherit; end if; end $r$;
 grant anon, authenticated, service_role to pgx with admin option;
-grant usage on schema storage, auth to pgx; grant all on storage.objects, storage.buckets to pgx;`
+grant usage on schema storage, auth to pgx; grant all on storage.objects, storage.buckets to pgx;
+grant select on storage.bucket_lifecycle_states to pgx;`
 let n = 0
 const monta = (extra = '', { sinStorage = false } = {}) => {
   const db = `m${++n}`
@@ -360,16 +377,16 @@ create policy "lectura forex" on storage.objects for select to public using (buc
   oraculo('E2R3-02', 'y con un esquema temporal delante de pg_catalog, el contexto NO queda acreditado', oculto.ok && /contexto\|lista blanca\|NO ACREDITADO: el search_path \(pg_temp_\d+,pg_catalog,public\) no empieza por pg_catalog/.test(oculto.out), oculto.out.split('\n').filter(x => /contexto/.test(x)).join(' / '))
   const rTemp = pg.psql('create temp table pg_trigger as select * from pg_catalog.pg_trigger where false; set search_path=pg_temp,pg_catalog,public;\n' + M1listaAbierta, dS)
   oraculo('E2R3-02', 'mercado-001 en esa misma sesion fija su contexto (pg_catalog, pg_temp) y no se deja engañar: aplica igual que sin la tabla temporal', rTemp.ok && /FIN\|mercado-001 aplicada$/.test(rTemp.out), err1(rTemp))
-  oraculo('E2R3-03', 's14: el AFTER INSERT por sentencia sale como POR SENTENCIA, con su lenguaje y el md5 de su cuerpo, y el resumen manda PARAR hasta que el CTO lo acredite', /disparador\|efecto_insert\|AFTER INSERT · POR SENTENCIA · storage\.efecto_insert · funcion de storage · plpgsql · SECURITY INVOKER · dueño=postgres · proconfig=- · volatilidad=v · md5 del cuerpo [0-9a-f]{12}/.test(visible.out) && /disparador\|efecto_insert\|.* · NO ACREDITADO \(difiere: no esta en la lista acreditada\)$/m.test(visible.out) && /disparador\|\(resumen\)\|storage\.objects: 3 \(2 por sentencia\) · storage\.buckets: 5 · sin acreditar: 1: .*PARAR hasta que el CTO acredite/.test(visible.out), visible.out.split('\n').filter(x => /disparador/.test(x)).join(' / '))
+  oraculo('E2R3-03', 's14: el AFTER INSERT por sentencia sale como POR SENTENCIA, con su lenguaje y el md5 de su cuerpo, y el resumen manda PARAR hasta que el CTO lo acredite', /disparador\|efecto_insert\|AFTER INSERT · POR SENTENCIA · storage\.efecto_insert · funcion de storage · plpgsql · SECURITY INVOKER · dueño=postgres · proconfig=- · volatilidad=v · md5 del cuerpo [0-9a-f]{12}/.test(visible.out) && /disparador\|efecto_insert\|.* · NO ACREDITADO \(difiere: no esta en la lista acreditada\)$/m.test(visible.out) && /disparador\|\(resumen\)\|storage\.objects: 3 \(2 por sentencia\) · storage\.buckets: 9 · sin acreditar: 1: .*PARAR hasta que el CTO acredite/.test(visible.out), visible.out.split('\n').filter(x => /disparador/.test(x)).join(' / '))
   const dS2 = monta(`create sequence public.efecto_insert; create function storage.efecto_insert() returns trigger language plpgsql as $$ begin perform nextval('public.efecto_insert'); return null; end $$; create trigger efecto_insert after insert on storage.objects for each statement execute function storage.efecto_insert();`)
   const efecto = pg.psql('begin;\n' + M1listaAbierta + '\ncommit;\nselect last_value || \'|\' || is_called from public.efecto_insert;', dS2)
   oraculo('E2R3-03', 'lo que documenta p.13.2: el INSERT del centinela dispara el INSERT por sentencia, y su efecto no transaccional queda tras el rollback', efecto.ok && efecto.out.split('\n').at(-1) === '1|true', efecto.out.split('\n').at(-1) || efecto.err)
   const dNo = monta('', { sinStorage: true })
   const qNo = s14(dNo)
-  // presencia exacta (CTO 15-oct, ronda 9): sin ninguno, los siete FALTAN y se para (antes decia «ninguno»)
-  oraculo('E2R3-03', 'sin disparadores: los siete «FALTA» y el resumen manda PARAR (presencia exacta, ronda 9)', qNo.ok && /^disparador\|\(resumen\)\|storage\.objects: 0 \(0 por sentencia\) · storage\.buckets: 0 · sin acreditar: 7: .*PARAR/m.test(qNo.out) && (qNo.out.match(/^disparador\|[^|]+\|FALTA: /mg) || []).length === 7, qNo.out.split('\n').filter(x => /disparador/.test(x)).join(' / '))
+  // presencia exacta (CTO 15-oct, ronda 9): sin ninguno, los once (CTO 12-nov) FALTAN y se para (antes decia «ninguno»)
+  oraculo('E2R3-03', 'sin disparadores: los once «FALTA» y el resumen manda PARAR (presencia exacta, ronda 9)', qNo.ok && /^disparador\|\(resumen\)\|storage\.objects: 0 \(0 por sentencia\) · storage\.buckets: 0 · sin acreditar: 11: .*PARAR/m.test(qNo.out) && (qNo.out.match(/^disparador\|[^|]+\|FALTA: /mg) || []).length === 11, qNo.out.split('\n').filter(x => /disparador/.test(x)).join(' / '))
   const qSupa = s14(monta())
-  oraculo('S14-CTO', 'con los siete de Supabase (cuerpos de la s14b y la s14c): cada uno «acreditado (CTO 14-oct)», ningun cuerpo, y el resumen no pide parar', qSupa.ok && (qSupa.out.match(/^disparador\|buckets\.[a-z_]+\|.* · acreditado \(CTO 14-oct\)$/mg) || []).length === 5 && !/^cuerpo\|/m.test(qSupa.out) && !/NO ACREDITADO/.test(qSupa.out) && /^disparador\|protect_objects_delete\|BEFORE DELETE · POR SENTENCIA · storage\.protect_delete · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo 998d324ea2b1 · acreditado \(CTO 14-oct\)$/m.test(qSupa.out) && /^disparador\|update_objects_updated_at\|BEFORE UPDATE · por fila · storage\.update_updated_at_column · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo 7596e66a7698 · acreditado \(CTO 14-oct\)$/m.test(qSupa.out) && /^disparador\|\(resumen\)\|storage\.objects: 2 \(1 por sentencia\) · storage\.buckets: 5 · sin acreditar: 0: todos acreditados por el CTO \(s14b y s14c, 14-oct\)$/m.test(qSupa.out), qSupa.out.split('\n').filter(x => /disparador/.test(x)).join(' / ') || qSupa.err)
+  oraculo('S14-CTO', 'con los once de Supabase (cuerpos de la s14b y la s14c, y del 12-nov): cuatro de buckets «acreditado (CTO 14-oct)» y cinco «(CTO 12-nov)», ningun cuerpo, y el resumen no pide parar', qSupa.ok && (qSupa.out.match(/^disparador\|buckets\.[a-z_]+\|.* · acreditado \(CTO 14-oct\)$/mg) || []).length === 4 && (qSupa.out.match(/^disparador\|buckets\.[a-z_]+\|.* · acreditado \(CTO 12-nov\)$/mg) || []).length === 5 && /^disparador\|buckets\.protect_bucket_control_update_role\|.* · md5 del cuerpo c517694a5eaa · acreditado \(CTO 12-nov\)$/m.test(qSupa.out) && !/^cuerpo\|/m.test(qSupa.out) && !/NO ACREDITADO/.test(qSupa.out) && /^disparador\|protect_objects_delete\|BEFORE DELETE · POR SENTENCIA · storage\.protect_delete · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo 998d324ea2b1 · acreditado \(CTO 14-oct\)$/m.test(qSupa.out) && /^disparador\|update_objects_updated_at\|BEFORE UPDATE · por fila · storage\.update_updated_at_column · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo 7596e66a7698 · acreditado \(CTO 14-oct\)$/m.test(qSupa.out) && /^disparador\|\(resumen\)\|storage\.objects: 2 \(1 por sentencia\) · storage\.buckets: 9 · sin acreditar: 0: todos acreditados por el CTO \(s14b y s14c del 14-oct; s14, s14b, s14c y s14e del 12-nov\)$/m.test(qSupa.out), qSupa.out.split('\n').filter(x => /disparador/.test(x)).join(' / ') || qSupa.err)
 
   titulo('5 · s14 (solo lectura)')
   const d3 = monta(`create policy "lectura forex" on storage.objects for select to public using (bucket_id = 'forex-data');
@@ -572,7 +589,7 @@ begin
 end;
 $f$;`)
     const qB = s14(dB)
-    oraculo('S14-CTO', 's14: una funcion de buckets con el cuerpo cambiado → su disparador NO ACREDITADO, los demas acreditados, y el resumen manda PARAR', qB.ok && /^disparador\|buckets\.enforce_bucket_name_length_trigger\|BEFORE INSERT\/UPDATE · por fila · storage\.enforce_bucket_name_length · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo [0-9a-f]{12} · NO ACREDITADO \(difiere: md5, atributos\)$/m.test(qB.out) && (qB.out.match(/^disparador\|buckets\.[a-z_]+\|.* · acreditado \(CTO 14-oct\)$/mg) || []).length === 4 && /^disparador\|\(resumen\)\|storage\.objects: 2 \(1 por sentencia\) · storage\.buckets: 5 · sin acreditar: 1: la sonda y el INSERT del bucket de mercado-001 los disparan; PARAR hasta que el CTO acredite/m.test(qB.out), qB.out.split('\n').filter(x => /disparador/.test(x)).join(' / ') || qB.err)
+    oraculo('S14-CTO', 's14: una funcion de buckets con el cuerpo cambiado → su disparador NO ACREDITADO, los demas acreditados, y el resumen manda PARAR', qB.ok && /^disparador\|buckets\.enforce_bucket_name_length_trigger\|BEFORE INSERT\/UPDATE · por fila · storage\.enforce_bucket_name_length · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo [0-9a-f]{12} · NO ACREDITADO \(difiere: md5, atributos\)$/m.test(qB.out) && (qB.out.match(/^disparador\|buckets\.[a-z_]+\|.* · acreditado \(CTO (14-oct|12-nov)\)$/mg) || []).length === 8 && /^disparador\|\(resumen\)\|storage\.objects: 2 \(1 por sentencia\) · storage\.buckets: 9 · sin acreditar: 1: la sonda y el INSERT del bucket de mercado-001 los disparan; PARAR hasta que el CTO acredite/m.test(qB.out), qB.out.split('\n').filter(x => /disparador/.test(x)).join(' / ') || qB.err)
     const cuerpo = qB.out.split('\n').filter(x => x.startsWith('cuerpo|storage.enforce_bucket_name_length ')).map(x => x.split('|').slice(2).join('|'))
     const md5B = pg.psql(`select md5(prosrc) from pg_proc where proname = 'enforce_bucket_name_length'`, dB).out
     oraculo('S14-CTO', 's14: el cuerpo de la funcion no acreditada, linea a linea, reconstruye prosrc byte a byte; las acreditadas no sacan cuerpo', cuerpo.length > 2 && createHash('md5').update(cuerpo.join('\n')).digest('hex') === md5B && qB.out.split('\n').filter(x => x.startsWith('cuerpo|')).every(x => x.startsWith('cuerpo|storage.enforce_bucket_name_length ')), `${cuerpo.length} lineas · ${md5B}`)
@@ -595,16 +612,17 @@ $f$;`)
 
   titulo('11 · E2R7-01 (Astra r7): la acreditacion compara tambien el contexto de cada funcion')
   {
-    // la ficha medida en produccion, literal de las salidas de la s14b y la s14c
-    const fichasProd = ['s14b-disparadores-storage-2026-10-14.csv', 's14c-disparadores-buckets-2026-10-14.csv']
-      .flatMap(f => lee(`sql/consultas/salidas/${f}`).split('\n').filter(l => l.startsWith('funcion,storage.')))
+    // la ficha medida en produccion, literal de las salidas de la s14b y la s14c (CTO 12-nov: las de la Fase 0 del 12-nov,
+    // con las funciones nuevas; el Export del editor las da con CRLF)
+    const fichasProd = ['s14b-disparadores-storage-2026-11-12.csv', 's14c-disparadores-buckets-2026-11-12.csv']
+      .flatMap(f => lee(`sql/consultas/salidas/${f}`).split(/\r?\n/).filter(l => l.startsWith('funcion,storage.')))
       .map(l => { const m = l.match(/^funcion,storage\.([a-z_]+)(?:\(\))?,"?existe · (plpgsql · SECURITY (?:INVOKER|DEFINER) · dueño=[^ ]+ · proconfig=[^ ]+) · (?:devuelve=[a-z]+ · )?(volatilidad=[ivs])/); return m && `${m[1]}: ${m[2]} · ${m[3]}` })
     const prod = [...new Set(fichasProd)].sort().join('\n')
     const d0 = monta(SUPA)
     const montaje = pg.psql(FICHAS_MONTAJE, d0).out
-    ver('control: en el montaje, la ficha de cada una de las cinco funciones (lenguaje, SECURITY, dueño, proconfig, volatilidad) es la literal de la s14b/s14c de produccion', !fichasProd.includes(null) && prod.split('\n').length === 5 && montaje === prod, `${montaje} ≠ ${prod}`)
+    ver('control: en el montaje, la ficha de cada una de las ocho funciones (lenguaje, SECURITY, dueño, proconfig, volatilidad) es la literal de la s14b/s14c de produccion del 12-nov', !fichasProd.includes(null) && prod.split('\n').length === 8 && montaje === prod, `${montaje} ≠ ${prod}`)
     const q0 = s14(d0)
-    oraculo('E2R7-01', 'con las fichas de produccion: los siete acreditados y el resumen no pide parar', q0.ok && (q0.out.match(/^disparador\|.* · acreditado \(CTO 14-oct\)$/mg) || []).length === 7 && /sin acreditar: 0: todos acreditados/.test(q0.out), q0.out.split('\n').filter(x => /disparador/.test(x)).join(' / ') || q0.err)
+    oraculo('E2R7-01', 'con las fichas de produccion: los once acreditados y el resumen no pide parar', q0.ok && (q0.out.match(/^disparador\|(?!(buckets\.)?interno )[^|(]+\|.* · acreditado \(CTO (14-oct|12-nov)\)$/mg) || []).length === 11 && /sin acreditar: 0: todos acreditados/.test(q0.out), q0.out.split('\n').filter(x => /disparador/.test(x)).join(' / ') || q0.err)
     const bloque = t => { const a = t.indexOf('-- >>> acreditados'), b = t.indexOf('-- <<< acreditados'); return a >= 0 && b > a ? t.slice(a, b) : null }
     oraculo('E2R7-01', 'la lista acreditada y su comparacion son el mismo bloque, byte a byte, en s14 y en mercado-001', bloque(M1) !== null && bloque(M1) === bloque(S14))
     const EFECTO = `create sequence public.astra_efecto;
@@ -623,7 +641,7 @@ create function public.length(text) returns integer language plpgsql as $x$ begi
       const q = s14(d)
       const lineas = q.out.split('\n').filter(x => x.startsWith('disparador|'))
       const malos = cuales.every(c => lineas.some(l => l.startsWith(`disparador|${c}|`) && l.endsWith(` · NO ACREDITADO (difiere: ${campo})`)))
-      const buenos = lineas.filter(l => / · acreditado \(CTO 14-oct\)$/.test(l)).length === 7 - cuales.length
+      const buenos = lineas.filter(l => !/^disparador\|(buckets\.)?interno /.test(l) && / · acreditado \(CTO (14-oct|12-nov)\)$/.test(l)).length === 11 - cuales.length
       oraculo('E2R7-01', `s14: ${nombre} → ${cuales.join(', ')} NO ACREDITADO (difiere: ${campo}), los demas acreditados, PARAR`, q.ok && malos && buenos && new RegExp(`^disparador\\|\\(resumen\\)\\|.*sin acreditar: ${cuales.length}: .*PARAR`, 'm').test(q.out), lineas.join(' / ') || q.err)
       const a = estado(d)
       const r = pg.psql(M1, d)
@@ -719,27 +737,29 @@ create function storage.ajena() returns trigger language plpgsql as $x$ begin pe
       const d = montaT('')
       ver('control: el testigo se consume con el INSERT de mercado-001 (aplica en el montaje limpio)', pg.psql(M1, d).ok && !sinInsert(d))
     }
+    // CTO 12-nov: los once (los siete del 14-oct y los cuatro nuevos de storage.buckets)
     const SIETE = [['objects', 'protect_objects_delete'], ['objects', 'update_objects_updated_at'], ['buckets', 'enforce_bucket_name_length_trigger'],
-      ['buckets', 'protect_bucket_control_insert'], ['buckets', 'protect_bucket_control_update'], ['buckets', 'protect_bucket_control_update_role'], ['buckets', 'protect_buckets_delete']]
+      ['buckets', 'protect_bucket_control_insert'], ['buckets', 'protect_bucket_control_update'], ['buckets', 'protect_bucket_control_update_role'], ['buckets', 'protect_buckets_delete'],
+      ['buckets', 'enforce_versioning_status_transition'], ['buckets', 'protect_active_lifecycle_states'], ['buckets', 'wake_lifecycle_on_policy_write'], ['buckets', 'wake_lifecycle_on_versioning_enable']]
     const cual = ([t, n]) => (t === 'objects' ? n : `buckets.${n}`)
     const SEMILLA_PRESENCIA = 20261015
     let sp = SEMILLA_PRESENCIA
     const azarP = () => { sp = (sp * 1103515245 + 12345) % 2147483648; return sp / 2147483648 }
     const pares = []
-    while (pares.length < 4) { const a = Math.floor(azarP() * 7), b = Math.floor(azarP() * 7); if (a < b && !pares.some(([x, y]) => x === a && y === b)) pares.push([a, b]) }
+    while (pares.length < 4) { const a = Math.floor(azarP() * SIETE.length), b = Math.floor(azarP() * SIETE.length); if (a < b && !pares.some(([x, y]) => x === a && y === b)) pares.push([a, b]) }
     const familia = [
       ...SIETE.map(x => [`${x[1]} borrado${x[1] === 'enforce_bucket_name_length_trigger' ? ' (el caso de Astra r8)' : ''}`, [x], `drop trigger ${x[1]} on storage.${x[0]};`, []]),
       ...pares.map(([a, b]) => [`${SIETE[a][1]} y ${SIETE[b][1]} borrados (semilla ${SEMILLA_PRESENCIA})`, [SIETE[a], SIETE[b]], `drop trigger ${SIETE[a][1]} on storage.${SIETE[a][0]}; drop trigger ${SIETE[b][1]} on storage.${SIETE[b][0]};`, []]),
       ['update_objects_updated_at renombrado (falta el suyo, sobra otro)', [SIETE[1]], `alter trigger update_objects_updated_at on storage.objects rename to update_objects_updated_at2;`, ['update_objects_updated_at2 (difiere: no esta en la lista acreditada)']],
     ]
-    ver(`control: la familia de presencia tiene los siete sueltos, ${pares.length} pares distintos y el renombrado`, familia.length === 7 + 4 + 1)
+    ver(`control: la familia de presencia tiene los once sueltos, ${pares.length} pares distintos y el renombrado`, SIETE.length === 11 && familia.length === 11 + 4 + 1)
     for (const [nombre, quitados, extra, sobran] of familia) {
       const d = montaT(extra)
       const q = s14(d)
       const lineas = q.out.split('\n').filter(x => x.startsWith('disparador|'))
       const filasFalta = quitados.every(x => lineas.includes(`disparador|${cual(x)}|FALTA: no esta en storage.${x[0]} · NO ACREDITADO (difiere: falta)`))
       const k = quitados.length + sobran.length
-      const resumen = new RegExp(`^disparador\\|\\(resumen\\)\\|storage\\.objects: ${2 - quitados.filter(x => x[0] === 'objects').length + sobran.length} .* · storage\\.buckets: ${5 - quitados.filter(x => x[0] === 'buckets').length} · sin acreditar: ${k}: .*PARAR`, 'm')
+      const resumen = new RegExp(`^disparador\\|\\(resumen\\)\\|storage\\.objects: ${2 - quitados.filter(x => x[0] === 'objects').length + sobran.length} .* · storage\\.buckets: ${9 - quitados.filter(x => x[0] === 'buckets').length} · sin acreditar: ${k}: .*PARAR`, 'm')
       oraculo('PRESENCIA', `s14: ${nombre} → fila «FALTA … NO ACREDITADO (difiere: falta)», el resumen cuenta ${k} sin acreditar y manda PARAR`, q.ok && filasFalta && resumen.test(q.out), lineas.join(' / ') || q.err)
       const a = estado(d)
       const r = pg.psql(M1, d)
@@ -752,7 +772,7 @@ create function storage.ajena() returns trigger language plpgsql as $x$ begin pe
       // el escenario literal de Astra r8: en ed96d3e s14 decia «storage.buckets: 4 · sin acreditar: 0» y mercado-001 aplicaba
       const d = monta(SUPA + `drop trigger enforce_bucket_name_length_trigger on storage.buckets;`)
       const q = s14(d)
-      oraculo('PRESENCIA', 'Astra r8: con enforce_bucket_name_length_trigger borrado, el resumen ya no dice «sin acreditar: 0»: «storage.buckets: 4 · sin acreditar: 1 … PARAR»', q.ok && /^disparador\|\(resumen\)\|storage\.objects: 2 \(1 por sentencia\) · storage\.buckets: 4 · sin acreditar: 1: .*PARAR/m.test(q.out) && !/sin acreditar: 0/.test(q.out), q.out.split('\n').filter(x => x.startsWith('disparador|(resumen)')).join(' / '))
+      oraculo('PRESENCIA', 'Astra r8: con enforce_bucket_name_length_trigger borrado, el resumen ya no dice «sin acreditar: 0»: «storage.buckets: 8 · sin acreditar: 1 … PARAR»', q.ok && /^disparador\|\(resumen\)\|storage\.objects: 2 \(1 por sentencia\) · storage\.buckets: 8 · sin acreditar: 1: .*PARAR/m.test(q.out) && !/sin acreditar: 0/.test(q.out), q.out.split('\n').filter(x => x.startsWith('disparador|(resumen)')).join(' / '))
       const rM = pg.psql(M1listaAbierta, monta(SUPA + `drop trigger enforce_bucket_name_length_trigger on storage.buckets;`))
       ver('control: el mutante de lista abierta sigue abortando por un disparador que falta, con «(difiere: falta)» (la presencia no depende de en_lista; R9-03)', !rM.ok && rM.err.includes('buckets.enforce_bucket_name_length_trigger (difiere: falta)'), err1(rM))
     }
@@ -878,14 +898,14 @@ create operator public.= (leftarg = text[], rightarg = text[], function = public
         const quien = t === 'objects' ? `regla ${n}` : `buckets.regla ${n}`
         const fila = `disparador|${quien}|storage.${t} · NO ACREDITADO (difiere: ${detalle}: no se acredita ninguna)`
         const lineas = qq.out.split('\n').filter(x => x.startsWith('disparador|'))
-        oraculo('REGLAS', `s14: ${nombre} → su fila NO ACREDITADO, «(reglas)» 1 y el resumen cuenta 1 sin acreditar: PARAR`, qq.ok && lineas.includes(fila) && lineas.includes('disparador|(reglas)|1 reglas (pg_rewrite) en storage.objects y storage.buckets: NO ACREDITADAS (lo acreditado es ninguna); PARAR') && /^disparador\|\(resumen\)\|storage\.objects: 2 \(1 por sentencia\) · storage\.buckets: 5 · sin acreditar: 1: .*PARAR/m.test(qq.out), lineas.join(' / ') || qq.err)
+        oraculo('REGLAS', `s14: ${nombre} → su fila NO ACREDITADO, «(reglas)» 1 y el resumen cuenta 1 sin acreditar: PARAR`, qq.ok && lineas.includes(fila) && lineas.includes('disparador|(reglas)|1 reglas (pg_rewrite) en storage.objects y storage.buckets: NO ACREDITADAS (lo acreditado es ninguna); PARAR') && /^disparador\|\(resumen\)\|storage\.objects: 2 \(1 por sentencia\) · storage\.buckets: 9 · sin acreditar: 1: .*PARAR/m.test(qq.out), lineas.join(' / ') || qq.err)
         const a = estado(d)
         const r = pg.psql(M1, d)
         oraculo('REGLAS', `mercado-001: ${nombre} → aborta antes del INSERT (testigo y efecto sin consumir) nombrando la regla, y nada cambia`, !r.ok && r.err.includes(`mercado-001: disparadores de storage NO ACREDITADOS: ${quien} (difiere: ${detalle}: no se acredita ninguna)`) && sinInsert(d) && efecto(d) === e0 && estado(d) === a, err1(r))
       }
       {
         const qq = s14(monta(SUPA))
-        oraculo('REGLAS', 'positivo: sin reglas, «(reglas)» dice 0 y ninguna, y los siete siguen acreditados', qq.ok && /^disparador\|\(reglas\)\|0 reglas \(pg_rewrite\) en storage\.objects y storage\.buckets: ninguna, como lo acreditado \(CTO 16-oct\)$/m.test(qq.out) && /sin acreditar: 0: todos acreditados/.test(qq.out), qq.out.split('\n').filter(x => x.startsWith('disparador|(')).join(' / ') || qq.err)
+        oraculo('REGLAS', 'positivo: sin reglas, «(reglas)» dice 0 y ninguna, y los once siguen acreditados', qq.ok && /^disparador\|\(reglas\)\|0 reglas \(pg_rewrite\) en storage\.objects y storage\.buckets: ninguna, como lo acreditado \(CTO 16-oct\)$/m.test(qq.out) && /sin acreditar: 0: todos acreditados/.test(qq.out), qq.out.split('\n').filter(x => x.startsWith('disparador|(')).join(' / ') || qq.err)
         const d = monta(SUPA + EFECTO + `\ncreate table public.otra (x int); create rule r_otra as on insert to public.otra do also select nextval('public.efecto_regla');`)
         const q2 = s14(d)
         ver('control: una regla en otra tabla (public.otra) no cuenta: «(reglas)» 0 y mercado-001 aplica', q2.ok && /^disparador\|\(reglas\)\|0 reglas /m.test(q2.out) && pg.psql(M1, d).ok, q2.out.split('\n').filter(x => x.startsWith('disparador|(')).join(' / ') || q2.err)
@@ -903,11 +923,27 @@ create operator public.= (leftarg = text[], rightarg = text[], function = public
       const literal = lee('sql/consultas/salidas/s14e-internos-storage-2026-10-16.csv').split('\n').filter(l => /^(interno|fk|regla|externos|tabla),/.test(l))
         .map(l => { const m = /^([^,]+),([^,]+),(.*)$/.exec(l); return sinOid(`${m[1]}|${m[2]}|${m[3].replace(/^"|"$/g, '')}`) }).sort()
       const enMontaje = pg.psql(`begin read only;\n${S14E}\nrollback;`, monta(SUPA)).out.split('\n').filter(l => /^(interno|fk|regla|externos|tabla)\|/.test(l)).map(sinOid).sort()
-      ver(`control: el montaje reproduce la s14e de produccion (${literal.length} filas: tablas, recuentos, 8 internos, 3 FK y 0 reglas), sin el oid del nombre`, literal.length === 16 && JSON.stringify(enMontaje) === JSON.stringify(literal), enMontaje.filter(x => !literal.includes(x)).concat(literal.filter(x => !enMontaje.includes(x)).map(x => 'falta: ' + x)).join(' / '))
+      // CTO 12-nov: lo que cambio, de lo MEDIDO en la Fase 0 del 12-nov (la s14e de los internos no se volvio a correr): de
+      // la s14, cuantos disparadores tiene storage.buckets (no internos e internos) y los dos internos nuevos; de la s14e del
+      // ciclo de vida, la FK (pg_get_constraintdef: sin ON UPDATE ni DEFERRABLE ni NOT VALID → a, false, true)
+      const s14hoy = leeCsv('sql/consultas/salidas/s14-mercado-storage-2026-11-12.csv')
+      const s14eHoy = leeCsv('sql/consultas/salidas/s14e-lifecycle-storage-2026-11-12.csv')
+      const resHoy = /storage\.buckets: (\d+) · /.exec(s14hoy.find(x => x[0] === 'disparador' && x[1] === '(resumen)')?.[2] || '')
+      const intHoy = /^storage\.objects: (\d+) · storage\.buckets: (\d+) · /.exec(s14hoy.find(x => x[0] === 'disparador' && x[1] === '(internos)')?.[2] || '')
+      const nuevosInt = s14hoy.filter(x => x[0] === 'disparador' && /^buckets\.interno pg_catalog\.RI_FKey_\w+ · bucket_lifecycle_states_bucket_id_fkey$/.test(x[1]))
+        .map(x => { const m = /^storage\.buckets · NO ACREDITADO \(difiere: interno (AFTER \w+ · por fila) · relacionada=(storage\.\w+) · habilitado=(\w) · lenguaje=(\w+) · /.exec(x[2]); const fn = x[1].replace(/^buckets\.interno /, '').replace(/ · .*$/, '')
+          return m && `interno|storage.buckets · ${fn} · bucket_lifecycle_states_bucket_id_fkey|${m[1]} · habilitado=${m[3]} · lenguaje=${m[4]} · restriccion=bucket_lifecycle_states_bucket_id_fkey (f) · tabla relacionada=${m[2]}` })
+      const fkHoy = s14eHoy.find(x => x[0] === 'restriccion' && x[1] === 'bucket_lifecycle_states_bucket_id_fkey')?.[2]
+      const fkM = /^FOREIGN KEY \((\w+)\) REFERENCES storage\.buckets\((\w+)\) ON DELETE CASCADE$/.exec(fkHoy || '')
+      ver('control: la s14 y la s14e del 12-nov dan lo nuevo (storage.buckets 9 no internos y 8 internos, los dos internos de la FK del ciclo de vida y esa FK)', resHoy?.[1] === '9' && intHoy?.[2] === '8' && intHoy?.[1] === '2' && nuevosInt.length === 2 && !nuevosInt.includes(null) && !!fkM, JSON.stringify({ resHoy, intHoy, nuevosInt, fkHoy }))
+      const esperado = literal.map(l => l.startsWith('externos|storage.buckets|') ? `externos|storage.buckets|${resHoy?.[1]} no internos · ${intHoy?.[2]} internos` : l)
+        .concat(nuevosInt, fkM ? [`fk|bucket_lifecycle_states_bucket_id_fkey|storage.bucket_lifecycle_states (${fkM[1]}) → storage.buckets (${fkM[2]}) · on delete=c · on update=a · diferible=false · validada=true`] : []).sort()
+      ver(`control: el montaje reproduce la s14e de produccion del 16-oct (${literal.length} filas) con lo nuevo del 12-nov (${esperado.length} filas: 10 internos y 4 FK), sin el oid del nombre`, literal.length === 16 && esperado.length === 19 && JSON.stringify(enMontaje) === JSON.stringify(esperado), enMontaje.filter(x => !esperado.includes(x)).concat(esperado.filter(x => !enMontaje.includes(x)).map(x => 'falta: ' + x)).join(' / '))
       {
         const qq = s14(monta(SUPA))
         const acr = qq.out.split('\n').filter(l => /^disparador\|(buckets\.)?interno pg_catalog\.RI_FKey_\w+ · \w+\|.* · acreditado \(s14e, 16-oct\)$/.test(l))
-        oraculo('INTERNOS', 'positivo: los ocho internos «acreditado (s14e, 16-oct)», «(internos)» 2 + 6, 8 de 8, y el resumen sin acreditar 0', qq.ok && acr.length === 8 && /^disparador\|\(internos\)\|storage\.objects: 2 · storage\.buckets: 6 · acreditados: 8 de 8: la lista exacta de la s14e \(CTO 16-oct\)$/m.test(qq.out) && /sin acreditar: 0: todos acreditados/.test(qq.out), qq.out.split('\n').filter(l => /interno|\(internos\)|\(resumen\)/.test(l)).join(' / ') || qq.err)
+        const acr12 = qq.out.split('\n').filter(l => /^disparador\|buckets\.interno pg_catalog\.RI_FKey_(cascade_del|noaction_upd) · bucket_lifecycle_states_bucket_id_fkey\|AFTER (DELETE|UPDATE) · por fila · relacionada=storage\.bucket_lifecycle_states · habilitado=O · lenguaje=internal · acreditado \(CTO 12-nov\)$/.test(l))
+        oraculo('INTERNOS', 'positivo: los ocho internos del 16-oct «acreditado (s14e, 16-oct)» y los dos del ciclo de vida «(CTO 12-nov)», «(internos)» 2 + 8, 10 de 10, y el resumen sin acreditar 0', qq.ok && acr.length === 8 && acr12.length === 2 && /^disparador\|\(internos\)\|storage\.objects: 2 · storage\.buckets: 8 · acreditados: 10 de 10: la lista exacta \(s14e del 16-oct; CTO 12-nov, s14 y s14e del 12-nov\)$/m.test(qq.out) && /sin acreditar: 0: todos acreditados/.test(qq.out), qq.out.split('\n').filter(l => /interno|\(internos\)|\(resumen\)/.test(l)).join(' / ') || qq.err)
       }
       // la familia: cada FK quitada (uno de menos), una FK de mas, otra accion, la FK renombrada, un interno
       // desactivado, y los dos escenarios de Astra r8 (un disparador propio marcado interno; un acreditado marcado
@@ -980,12 +1016,12 @@ alter table storage.objects drop constraint "objects_bucketId_fkey", add constra
         const qq = s14(d)
         const lineas = qq.out.split('\n').filter(x => x.startsWith('disparador|'))
         const noAcr = lineas.filter(l => / · NO ACREDITADO \(difiere: /.test(l))
-        oraculo('INTERNOS', `s14: ${nombre} → ${k} sin acreditar, «(internos)» PARAR y el resumen PARAR`, qq.ok && noAcr.length === k && new RegExp(`^disparador\\|\\(resumen\\)\\|.* · sin acreditar: ${k}: .*PARAR`, 'm').test(qq.out) && /^disparador\|\(internos\)\|.*: NO ACREDITADOS \(lista exacta de la s14e\); PARAR$/m.test(qq.out), noAcr.concat(lineas.filter(l => /\((internos|resumen)\)/.test(l))).join(' / ') || qq.err)
+        oraculo('INTERNOS', `s14: ${nombre} → ${k} sin acreditar, «(internos)» PARAR y el resumen PARAR`, qq.ok && noAcr.length === k && new RegExp(`^disparador\\|\\(resumen\\)\\|.* · sin acreditar: ${k}: .*PARAR`, 'm').test(qq.out) && /^disparador\|\(internos\)\|.*: NO ACREDITADOS \(lista exacta de la s14e del 16-oct y la s14 del 12-nov\); PARAR$/m.test(qq.out), noAcr.concat(lineas.filter(l => /\((internos|resumen)\)/.test(l))).join(' / ') || qq.err)
         const a = estado(d)
         const r = pg.psql(M1, d)
         oraculo('INTERNOS', `mercado-001: ${nombre} → aborta antes del INSERT (testigo y efecto sin consumir) nombrandolo, y nada cambia`, !r.ok && /mercado-001: disparadores de storage NO ACREDITADOS: /.test(r.err) && dice.every(x => r.err.includes(x)) && sinInsert(d) && efecto(d) === e0 && estado(d) === a, err1(r))
       }
-      const exprI = t => (t.match(/internos_acreditados \(tabla, funcion, restriccion, relacionada, disparo\) as \(values/g) || [])
+      const exprI = t => (t.match(/internos_acreditados \(tabla, funcion, restriccion, relacionada, disparo, cuando\) as \(values/g) || [])
       oraculo('INTERNOS', 'la lista de internos esta dentro del bloque compartido (una vez en cada fichero)', exprI(S14).length === 1 && exprI(M1).length === 1)
     }
 
@@ -1024,11 +1060,19 @@ alter table storage.objects drop constraint "objects_bucketId_fkey", add constra
         const literal = lee('sql/consultas/salidas/s14f-atributos-funciones-storage-2026-10-16.csv').split('\n').filter(l => /^(funcion|resumen),/.test(l))
           .map(l => { const k = /^([^,]+),([^,]+),(.*)$/.exec(l); return `${k[1]}|${k[2]}|${k[3]}` }).sort()
         const enMontaje = pg.psql(`begin read only;\n${S14F}\nrollback;`, monta(SUPA)).out.split('\n').filter(l => /^(funcion|resumen)\|/.test(l)).sort()
-        ver(`control: el montaje reproduce la s14f de produccion (${literal.length} filas: las siete funciones con todos sus atributos y el md5 de pg_get_functiondef)`, literal.length === 8 && JSON.stringify(enMontaje) === JSON.stringify(literal), enMontaje.filter(x => !literal.includes(x)).concat(literal.filter(x => !enMontaje.includes(x)).map(x => 'falta: ' + x)).join(' / ').slice(0, 400))
+        // CTO 12-nov: la s14f NO se volvio a correr en la Fase 0. De las siete filas del 16-oct, las seis cuya funcion no
+        // cambio (mismo md5 de prosrc el 12-nov) tienen que salir iguales; la de protect_bucket_control_update_role cambio de
+        // cuerpo y, con las cuatro nuevas, lleva los atributos del ensayo (por defecto): NO MEDIDOS, los confirma la s14f
+        const cambiada = l => l.startsWith('funcion|storage.buckets · protect_bucket_control_update_role · ')
+        const iguales = literal.filter(l => l.startsWith('funcion|') && !cambiada(l))
+        ver(`control: el montaje reproduce las ${iguales.length} filas de la s14f de produccion del 16-oct cuya funcion no cambio (todos sus atributos y el md5 de pg_get_functiondef)`, iguales.length === 6 && iguales.every(l => enMontaje.includes(l)), iguales.filter(l => !enMontaje.includes(l)).join(' / ').slice(0, 400))
+        const nuevas = enMontaje.filter(l => l.startsWith('funcion|') && !literal.includes(l))
+        ver('control: las cinco filas del 12-nov (la cambiada y las cuatro nuevas) tienen el md5 de prosrc medido el 12-nov y los atributos por defecto del ensayo (STRICT, LEAKPROOF, PARALLEL, COST y ROWS: NO medidos en produccion)', nuevas.length === 5
+          && nuevas.every(l => /proisstrict=false · proleakproof=false · proparallel=u · /.test(l) && / procost=100 · prorows=0 · /.test(l) && Object.values(MD5_BUCKETS).some(m => l.includes(`prosrc md5=${m} `))), nuevas.join(' / ').slice(0, 400))
       }
       {
         const qq = s14(monta(SUPA))
-        ver('control: con las funciones medidas, los siete acreditados (atributos incluidos) y el resumen sin acreditar 0', qq.ok && /sin acreditar: 0: todos acreditados/.test(qq.out) && !/difiere: [^)]*atributos/.test(qq.out), qq.out.split('\n').filter(l => /\(resumen\)/.test(l)).join(' / ') || qq.err)
+        ver('control: con las funciones medidas, los once acreditados (atributos incluidos) y el resumen sin acreditar 0', qq.ok && /sin acreditar: 0: todos acreditados/.test(qq.out) && !/difiere: [^)]*atributos/.test(qq.out), qq.out.split('\n').filter(l => /\(resumen\)/.test(l)).join(' / ') || qq.err)
       }
       for (const [nombre, mutante] of ATRIB) {
         const d = montaT(mutante)
@@ -1041,6 +1085,170 @@ alter table storage.objects drop constraint "objects_bucketId_fkey", add constra
       }
       const exprA = t => (t.match(/pg_catalog\.concat\('def=', pg_catalog\.md5\(pg_catalog\.pg_get_functiondef\(f\.oid\)\)\)\) atributos/g) || [])
       oraculo('ATRIB', 'la expresion de los atributos esta dentro del bloque compartido (una vez en cada fichero)', exprA(S14).length === 1 && exprA(M1).length === 1)
+    }
+
+    titulo('18 · CTO 12-nov (orden 1-248): el Storage de la Fase 0 (ciclo de vida), acreditado con sus condiciones')
+    {
+      // control: el montaje reproduce, disparador a disparador, la s14 de PRODUCCION del 12-nov (el Export de la Fase 0),
+      // quitando el veredicto (alli NO ACREDITADO, aqui acreditado): momento, ordenes, funcion, SECURITY, dueño, proconfig,
+      // volatilidad y md5. Y los internos que alli ya estaban acreditados, iguales con veredicto
+      const s14hoy = leeCsv('sql/consultas/salidas/s14-mercado-storage-2026-11-12.csv')
+      const sinVer = s => s.replace(/ · (acreditado \(.*\)|NO ACREDITADO \(.*\))$/, '')
+      const prodDisp = s14hoy.filter(x => x[0] === 'disparador' && !/^\(|interno /.test(x[1])).map(x => `${x[1]}|${sinVer(x[2])}`).sort()
+      const prodInt = s14hoy.filter(x => x[0] === 'disparador' && /interno /.test(x[1]) && / · acreditado \(s14e, 16-oct\)$/.test(x[2])).map(x => `${x[1]}|${x[2]}`).sort()
+      const q0 = s14(monta(SUPA))
+      const lin = q0.out.split('\n').filter(l => l.startsWith('disparador|')).map(l => l.slice('disparador|'.length))
+      const monDisp = lin.filter(l => !/^\(|interno /.test(l)).map(l => { const [o, ...d] = l.split('|'); return `${o}|${sinVer(d.join('|'))}` }).sort()
+      ver(`control: el montaje reproduce los ${prodDisp.length} disparadores de la s14 de produccion del 12-nov (sin el veredicto) y sus 8 internos ya acreditados`, prodDisp.length === 11 && JSON.stringify(monDisp) === JSON.stringify(prodDisp) && prodInt.length === 8 && prodInt.every(x => lin.includes(x)),
+        monDisp.filter(x => !prodDisp.includes(x)).concat(prodDisp.filter(x => !monDisp.includes(x)).map(x => 'falta: ' + x)).join(' / ').slice(0, 600))
+      ver('control: el montaje tiene storage.bucket_lifecycle_states con dueño supabase_storage_admin, RLS y 0 filas (los md5 de las funciones, en el control de la seccion 10)', pg.psql(`select pg_get_userbyid(c.relowner) || ':' || c.relrowsecurity || ':' || (select count(*) from storage.bucket_lifecycle_states) from pg_class c where c.oid = 'storage.bucket_lifecycle_states'::regclass`, monta(SUPA)).out === 'supabase_storage_admin:true:0')
+
+      // 1 positivo: aplica; con el INSERT de mercado, wake_lifecycle_state SE EJECUTA (una vez) y no llama a
+      // reconcile_lifecycle_state; storage.bucket_lifecycle_states sigue con 0 filas (medido con las estadisticas de la
+      // propia transaccion: track_functions = pl)
+      {
+        const d = monta(SUPA)
+        const r = pg.psql(`begin;\nset local track_functions = 'pl';\n${M1}\nselect 'llamadas|' || coalesce(string_agg(funcname || '=' || calls, ',' order by funcname), '-') from pg_stat_xact_user_functions where schemaname = 'storage';\nselect 'ciclo|' || count(*) from storage.bucket_lifecycle_states;\ncommit;`, d)
+        const ll = (r.out.split('\n').find(l => l.startsWith('llamadas|')) || '').slice('llamadas|'.length).split(',')
+        ver('control: las estadisticas de la transaccion ven las funciones de los disparadores (enforce_bucket_name_length y protect_bucket_control_columns, una vez cada una)', ll.includes('enforce_bucket_name_length=1') && ll.includes('protect_bucket_control_columns=1'), ll.join(','))
+        oraculo('CICLO', 'mercado-001 aplica con el Storage del 12-nov; wake_lifecycle_state corre una vez (AFTER INSERT) y NO llama a reconcile_lifecycle_state; 0 filas en bucket_lifecycle_states', r.ok && /FIN\|mercado-001 aplicada$/m.test(r.out) && ll.includes('wake_lifecycle_state=1') && !ll.some(x => x.startsWith('reconcile_lifecycle_state=')) && /^ciclo\|0$/m.test(r.out), err1(r) || ll.join(','))
+        oraculo('CICLO', 'con el INSERT no corren enforce_versioning_status_transition, protect_active_lifecycle_states ni enforce_bucket_lifecycle_service_role (solo UPDATE o DELETE)', r.ok && !ll.some(x => /^(enforce_versioning_status_transition|protect_active_lifecycle_states|enforce_bucket_lifecycle_service_role)=/.test(x)), ll.join(','))
+      }
+
+      // 2 condicion 1: 0 filas de mercado en storage.bucket_lifecycle_states DESPUES del INSERT
+      {
+        // a) la reejecucion con una fila de mercado ya puesta (inactiva: continuation NULL)
+        const d = monta(SUPA)
+        const r1 = pg.psql(M1, d)
+        pg.psql(`insert into storage.bucket_lifecycle_states (bucket_id) values ('mercado');`, d)
+        const a = estado(d) + pg.psql(`select count(*) from storage.bucket_lifecycle_states`, d).out
+        const r2 = pg.psql(M1, d)
+        oraculo('CICLO-1', 'reejecucion con una fila de mercado en storage.bucket_lifecycle_states: aborta «tiene 1 filas … tras el INSERT» y nada cambia', r1.ok && !r2.ok && /mercado-001: el bucket mercado tiene 1 filas en storage\.bucket_lifecycle_states tras el INSERT/.test(r2.err) && estado(d) + pg.psql(`select count(*) from storage.bucket_lifecycle_states`, d).out === a, err1(r2))
+      }
+      {
+        // b) un INSERT que SI escribe: una variante de wake_lifecycle_state (inventada, de prueba) que crea la fila de estado
+        // al insertar el bucket. Para que la lista no la pare antes, un mutante de prueba de mercado-001 acredita SU md5 y SU
+        // def: lo que se prueba es la condicion 1 sola. El testigo SI se consume (el INSERT ocurrio) y el ROLLBACK lo deshace
+        const VARIANTE = WAKE_LIFECYCLE_STATE.replace('create function', 'create or replace function')
+          .replace("    IF TG_OP = 'INSERT' AND NEW.lifecycle_configuration IS NULL THEN\n        RETURN NEW;", "    IF TG_OP = 'INSERT' AND NEW.lifecycle_configuration IS NULL THEN\n        INSERT INTO storage.bucket_lifecycle_states (bucket_id) VALUES (NEW.id);\n        RETURN NEW;")
+        const d = montaT(VARIANTE)
+        const [md5v, defv] = pg.psql(`select md5(prosrc) || '|' || md5(pg_get_functiondef(oid)) from pg_proc where oid = 'storage.wake_lifecycle_state()'::regprocedure`, d).out.split('|')
+        const M1v = M1.split(`'${MD5_BUCKETS.wake_lifecycle_state}',`).join(`'${md5v}',`).split('def=326028b9d567ca2de47e9ecf67a4553b').join(`def=${defv}`)
+        ver('control: la variante escribe (su cuerpo cambio) y el mutante acredita exactamente sus dos filas (md5 y def de las dos de wake)', VARIANTE !== WAKE_LIFECYCLE_STATE.replace('create function', 'create or replace function') && md5v !== MD5_BUCKETS.wake_lifecycle_state && M1v.split(md5v).length === 3 && M1v.split(`def=${defv}`).length === 3)
+        const a = estado(d)
+        const r = pg.psql(M1v, d)
+        oraculo('CICLO-1', 'con un INSERT que deja una fila de mercado en bucket_lifecycle_states: mercado-001 aborta DESPUES del INSERT (el testigo se consume) por la condicion 1 y nada cambia', !r.ok && /mercado-001: el bucket mercado tiene 1 filas en storage\.bucket_lifecycle_states tras el INSERT/.test(r.err) && !sinInsert(d) && estado(d) === a && pg.psql(`select count(*) from storage.bucket_lifecycle_states`, d).out === '0', err1(r))
+        const M1vSin = M1v.replace('  if k operator(pg_catalog.<>) 0 then\n', '  if false then\n')
+        const r2 = pg.psql(M1vSin, montaT(VARIANTE))
+        ver('control (el mutante sin la condicion 1): el mismo caso APLICA y deja la fila: es la condicion la que lo para', M1vSin !== M1v && r2.ok && /FIN\|mercado-001 aplicada$/m.test(r2.out), err1(r2))
+      }
+      {
+        // c) para que el 0 valga: sin SELECT, o sin poder saltarse la RLS de la tabla, aborta (pgx, el postgres de s06)
+        // (pgx hereda de service_role, que tiene todo en la tabla: se le quita a los dos)
+        const dS = monta(SUPA + PGX + `revoke select on storage.bucket_lifecycle_states from pgx, service_role;`)
+        const aS = estado(dS), rS = comoPgx(M1, dS)
+        oraculo('CICLO-1', 'quien ejecuta sin SELECT en storage.bucket_lifecycle_states: aborta «no puede leer …» y nada cambia', !rS.ok && /mercado-001: pgx no puede leer storage\.bucket_lifecycle_states \(SELECT\)/.test(rS.err) && estado(dS) === aS, err1(rS))
+        const dR = monta(SUPA + PGX + `alter role pgx nobypassrls;`)
+        const aR = estado(dR), rR = comoPgx(M1, dR)
+        pg.psql(`alter role pgx bypassrls;`, dR)
+        oraculo('CICLO-1', 'quien ejecuta sin BYPASSRLS (la RLS de la tabla le daria 0 filas siempre): aborta «su recuento no seria fiable» y nada cambia', !rR.ok && /mercado-001: storage\.bucket_lifecycle_states tiene RLS y pgx no es superusuario ni BYPASSRLS/.test(rR.err) && estado(dR) === aR, err1(rR))
+        const dP = monta(SUPA + PGX)
+        ver('control: pgx (BYPASSRLS y SELECT, como el postgres de produccion) aplica', comoPgx(M1, dP).ok)
+        const dN = montaT(`drop table storage.bucket_lifecycle_states;`)
+        const rN = pg.psql(M1, dN)
+        oraculo('CICLO-1', 'sin la tabla storage.bucket_lifecycle_states: aborta ANTES del INSERT (faltan los dos internos de su FK; el testigo sin consumir)', !rN.ok && rN.err.includes('buckets.interno pg_catalog.RI_FKey_cascade_del · bucket_lifecycle_states_bucket_id_fkey (difiere: falta') && sinInsert(dN), err1(rN))
+      }
+
+      // 3 los mutantes del CTO (condicion 4): una pieza nueva o cambiada fuera de la lista → aborta antes del INSERT
+      const filaDe = nombre => { const i = M1.indexOf(`  ('buckets', '${nombre}', `); const j = M1.indexOf('\n  (', i + 1), k = M1.indexOf('\n),', i + 1); return [i, Math.min(...[j, k].filter(x => x > 0)) + 1] }
+      const quita = nombre => {
+        const [i, j] = filaDe(nombre)
+        const fila = M1.slice(i, j)
+        if (fila.trimEnd().endsWith(',')) return M1.slice(0, i) + M1.slice(j)
+        // la ultima de la lista: la anterior pierde su coma
+        const antes = M1.slice(0, i).replace(/,\n$/, '\n')
+        return antes + M1.slice(j)
+      }
+      const PIEZAS = [
+        ['enforce_versioning_status_transition', '4cc0836bc06678a1abf7c410df0872ff'],
+        ['protect_active_lifecycle_states', 'ce85f784575599c82dbd0e279c552124'],
+        ['wake_lifecycle_on_policy_write', '1fcec20f577b1adcedc870f7d8679e74'],
+        ['wake_lifecycle_on_versioning_enable', '1fcec20f577b1adcedc870f7d8679e74'],
+        ['protect_bucket_control_update_role', 'c517694a5eaa460a5516815ab42e1424'],
+      ]
+      for (const [nombre, md5] of PIEZAS) {
+        const [i, j] = filaDe(nombre)
+        const fila = M1.slice(i, j)
+        const sin = quita(nombre)
+        const otroMd5 = M1.slice(0, i) + fila.replace(`'${md5}'`, `'${'0'.repeat(32)}'`) + M1.slice(j)
+        ver(`control: el mutante «sin ${nombre}» quita exactamente su fila (dos lineas) y el de «otro md5» cambia solo su md5`, i > 0 && fila.split('\n').filter(Boolean).length === 2 && sin.length === M1.length - fila.length - (fila.trimEnd().endsWith(',') ? 0 : 1) && !sin.includes(`'${nombre}'`) && otroMd5.length === M1.length && otroMd5 !== M1)
+        for (const [que, m, dice] of [['quitada de la lista', sin, `buckets.${nombre} (difiere: no esta en la lista acreditada)`], ['con otro md5 en la lista', otroMd5, `buckets.${nombre} (difiere: md5)`]]) {
+          const d = montaT('')
+          const a = estado(d)
+          const r = pg.psql(m, d)
+          oraculo('MUT-12N', `${nombre} ${que}: mercado-001 aborta antes del INSERT (testigo sin consumir) «NO ACREDITADOS: ${dice}» y nada cambia`, !r.ok && r.err.includes(`disparadores de storage NO ACREDITADOS: `) && r.err.includes(dice) && sinInsert(d) && estado(d) === a, err1(r))
+        }
+      }
+      {
+        // la cambiada, con el md5 del 14-oct (lo que habia antes del r4p): aborta (difiere: md5, atributos)
+        const viejo = M1.replace("'c517694a5eaa460a5516815ab42e1424',", "'7691066f4111610b457b74bdead6e80b',").replace('def=b4b21fec5ffef02e74e2477049138937', 'def=b839722d462ea1003fbcf028bd6f6c01')
+        const d = montaT(''), a = estado(d), r = pg.psql(viejo, d)
+        oraculo('MUT-12N', 'protect_bucket_control_update_role con la ficha del 14-oct (7691066f…, b839722d…): aborta antes del INSERT «(difiere: md5, atributos)»', viejo !== M1 && !r.ok && r.err.includes('buckets.protect_bucket_control_update_role (difiere: md5, atributos)') && sinInsert(d) && estado(d) === a, err1(r))
+      }
+      // las dos FK internas nuevas: quitada de la lista, y otra funcion en la lista
+      for (const fn of ['RI_FKey_cascade_del', 'RI_FKey_noaction_upd']) {
+        const fila = `  ('buckets', 'pg_catalog.${fn}', 'bucket_lifecycle_states_bucket_id_fkey', `
+        const i = M1.indexOf(fila), j = M1.indexOf('\n', i) + 1
+        const sin = M1.slice(0, i) + M1.slice(j)
+        const otra = fn === 'RI_FKey_cascade_del' ? 'RI_FKey_noaction_del' : 'RI_FKey_cascade_upd'
+        const cambiada = M1.slice(0, i) + M1.slice(i, j).replace(fn, otra) + M1.slice(j)
+        ver(`control: los mutantes de ${fn} (bucket_lifecycle_states) quitan o cambian exactamente su linea`, i > 0 && M1.split(fila).length === 2 && sin.length === M1.length - (j - i) && cambiada.length === M1.length + otra.length - fn.length)
+        for (const [que, m, dice] of [['quitada de la lista', sin, [`buckets.interno pg_catalog.${fn} · bucket_lifecycle_states_bucket_id_fkey (difiere: interno `, 'no esta en la lista de internos acreditados']],
+          [`con ${otra} en la lista`, cambiada, [`buckets.interno pg_catalog.${fn} · bucket_lifecycle_states_bucket_id_fkey (difiere: interno `, `buckets.interno pg_catalog.${otra} · bucket_lifecycle_states_bucket_id_fkey (difiere: falta`]]]) {
+          const d = montaT('')
+          const a = estado(d)
+          const r = pg.psql(m, d)
+          oraculo('MUT-12N', `la FK interna ${fn} del ciclo de vida ${que}: mercado-001 aborta antes del INSERT nombrandola y nada cambia`, !r.ok && dice.every(x => r.err.includes(x)) && sinInsert(d) && estado(d) === a, err1(r))
+        }
+      }
+      {
+        // la accion medida de esa FK (ON DELETE CASCADE): con NO ACTION en el montaje, o la lista esperando NO ACTION, aborta
+        const d = montaT(`alter table storage.bucket_lifecycle_states drop constraint bucket_lifecycle_states_bucket_id_fkey, add constraint bucket_lifecycle_states_bucket_id_fkey foreign key (bucket_id) references storage.buckets(id);`)
+        const a = estado(d), r = pg.psql(M1, d)
+        oraculo('MUT-12N', 'la FK del ciclo de vida sin ON DELETE CASCADE (no es la medida): aborta antes del INSERT («definicion de la FK») y nada cambia', !r.ok && r.err.includes('bucket_lifecycle_states_bucket_id_fkey (difiere: interno ') && r.err.includes('forma: definicion de la FK') && sinInsert(d) && estado(d) === a, err1(r))
+        const ACC = "then 'c' else 'a' end)::pg_catalog.\"char\""
+        const M1acc = M1.replace(ACC, "then 'a' else 'a' end)::pg_catalog.\"char\"")
+        const d2 = montaT(''), a2 = estado(d2), r2 = pg.psql(M1acc, d2)
+        oraculo('MUT-12N', 'mutante: la lista espera NO ACTION tambien para la FK del ciclo de vida → con el CASCADE medido, aborta antes del INSERT', M1.split(ACC).length === 2 && !r2.ok && r2.err.includes('pg_catalog.RI_FKey_cascade_del · bucket_lifecycle_states_bucket_id_fkey (difiere: interno ') && sinInsert(d2) && estado(d2) === a2, err1(r2))
+      }
+      {
+        // condicion 3 (fallar cerrado ante lo demas): una funcion nueva con el MISMO cuerpo pero otra ficha, y un disparador
+        // nuevo con la funcion acreditada wake_lifecycle_state, tambien abortan
+        for (const [nombre, extra, dice] of [
+          ['wake_lifecycle_state SECURITY INVOKER (el md5 igual)', `alter function storage.wake_lifecycle_state() security invoker;`, 'buckets.wake_lifecycle_on_policy_write (difiere: seguridad, atributos)'],
+          ['otro disparador con wake_lifecycle_state (AFTER DELETE)', `create trigger wake_otra after delete on storage.buckets for each row execute function storage.wake_lifecycle_state();`, 'buckets.wake_otra (difiere: no esta en la lista acreditada)'],
+          ['wake_lifecycle_on_policy_write tambien en UPDATE de lifecycle_configuration', `drop trigger wake_lifecycle_on_policy_write on storage.buckets; create trigger wake_lifecycle_on_policy_write after insert or update of lifecycle_configuration, lifecycle_configuration_generation on storage.buckets for each row execute function storage.wake_lifecycle_state();`, 'buckets.wake_lifecycle_on_policy_write (difiere: definicion)'],
+        ]) {
+          const d = montaT(extra), a = estado(d), r = pg.psql(M1, d)
+          oraculo('MUT-12N', `${nombre}: aborta antes del INSERT «${dice}» y nada cambia`, !r.ok && r.err.includes(dice) && sinInsert(d) && estado(d) === a, err1(r))
+        }
+      }
+
+      // 4 la vuelta atras (condicion 2, que NO esta en mercado-001: no tiene vuelta atras en SQL). Lo que veria un DELETE
+      // del bucket: con 0 filas, borra; con una fila inactiva, borra y la arrastra (CASCADE); con una ACTIVA,
+      // protect_active_lifecycle_states lo para (23503). Por eso la comprobacion de 0 filas tiene que ir ANTES del DELETE
+      {
+        const d = monta(SUPA)
+        pg.psql(M1, d)
+        const borra = extra => pg.psql(`begin;\n${extra}\nset local storage.allow_delete_query = 'true';\ndelete from storage.buckets where id = 'mercado';\nselect 'tras|' || (select count(*) from storage.buckets where id = 'mercado') || ':' || (select count(*) from storage.bucket_lifecycle_states);\nrollback;`, d)
+        const b0 = borra('')
+        oraculo('VUELTA', 'DELETE del bucket mercado con 0 filas de ciclo de vida: borra (protect_active_lifecycle_states no lo para)', b0.ok && /^tras\|0:0$/m.test(b0.out), b0.err || b0.out)
+        const b1 = borra(`insert into storage.bucket_lifecycle_states (bucket_id) values ('mercado');`)
+        oraculo('VUELTA', 'con una fila INACTIVA de mercado (continuation NULL): el DELETE borra el bucket y arrastra la fila (ON DELETE CASCADE)', b1.ok && /^tras\|0:0$/m.test(b1.out), b1.err || b1.out)
+        const b2 = borra(`insert into storage.bucket_lifecycle_states (bucket_id, continuation, next_run_at) values ('mercado', '{"batch": {"inFlight": {}}}', now());`)
+        oraculo('VUELTA', 'con una fila ACTIVA de mercado (un lote en vuelo): protect_active_lifecycle_states para el DELETE (23503, bucket_lifecycle_states_bucket_id_fkey)', !b2.ok && /violates foreign key constraint "bucket_lifecycle_states_bucket_id_fkey"/.test(b2.err), b2.err || b2.out)
+      }
+      oraculo('CICLO-1', 'la condicion 1 esta en mercado-001 DESPUES del INSERT y de la postcondicion, y antes de la sonda', (() => { const i = M1.indexOf("insert into storage.buckets (id, name, public"), p = M1.indexOf('mercado-001: el bucket mercado no es el esperado'), c = M1.indexOf('if k operator(pg_catalog.<>) 0 then'), s = M1.indexOf('-- CAPA 2: sonda'); return i > 0 && i < p && p < c && c < s })())
     }
   }
 

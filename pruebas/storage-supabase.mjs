@@ -1,5 +1,6 @@
 // LAS FUNCIONES DE STORAGE DE SUPABASE QUE SE HAN MEDIDO EN PRODUCCION, byte a
-// byte (s14b y s14c del 14-oct: sql/consultas/salidas/). El cuerpo de cada una
+// byte (s14b y s14c del 14-oct y, CTO 12-nov, s14, s14b, s14c y s14e de la Fase 0 del 12-nov:
+// sql/consultas/salidas/). El cuerpo de cada una
 // reproduce su prosrc exacto: la prueba que las usa comprueba el md5 contra el
 // medido. Lo que no se ha medido no esta aqui.
 export const MD5 = {
@@ -91,16 +92,14 @@ BEGIN
   RETURN NEW;
 END;
 $f$;`
+// CTO 12-nov (orden 1-248): Supabase cambio Storage. enforce_bucket_lifecycle_service_role tiene OTRO cuerpo (7691066f… →
+// c517694a…) y hay cuatro funciones nuevas (y la tabla storage.bucket_lifecycle_states). Byte a byte como las midieron
+// la s14c y la s14e de la Fase 0 del 12-nov (sql/consultas/salidas/*-2026-11-12.csv), con su SECURITY y su proconfig
 export const ENFORCE_BUCKET_LIFECYCLE_SERVICE_ROLE = `create function storage.enforce_bucket_lifecycle_service_role() returns trigger language plpgsql set search_path = pg_catalog as $f$
 BEGIN
-  IF current_user::text IS DISTINCT FROM TG_ARGV[0]
-     AND (
-       OLD.lifecycle_configuration IS DISTINCT FROM NEW.lifecycle_configuration
-       OR OLD.lifecycle_configuration_generation IS DISTINCT FROM NEW.lifecycle_configuration_generation
-     ) THEN
-    -- AFTER runs only after caller RLS has accepted the proposed row. The API
-    -- recognizes this specific error after rolling back its permission probe;
-    -- direct non-service writes still fail and cannot persist the change.
+  IF current_user::text IS DISTINCT FROM TG_ARGV[0] THEN
+    -- Keep this check AFTER caller RLS accepts the proposed row. The API
+    -- recognizes this exact signal after rolling back its permission probe.
     RAISE EXCEPTION 'bucket control columns may only be changed by the configured storage service role'
       USING ERRCODE = 'PST01',
             SCHEMA = TG_TABLE_SCHEMA,
@@ -111,10 +110,125 @@ BEGIN
   RETURN NULL;
 END;
 $f$;`
+export const ENFORCE_VERSIONING_STATUS_TRANSITION = `create function storage.enforce_versioning_status_transition() returns trigger language plpgsql as $f$
+BEGIN
+    IF NEW.versioning_status = OLD.versioning_status THEN
+        RETURN NEW;
+    END IF;
+
+    IF NEW.versioning_status = 'DISABLED' OR
+       (OLD.versioning_status = 'DISABLED' AND NEW.versioning_status = 'SUSPENDED') THEN
+        RAISE EXCEPTION 'Cannot transition bucket versioning status from % to %',
+            OLD.versioning_status, NEW.versioning_status;
+    END IF;
+
+    RETURN NEW;
+END;
+$f$;`
+export const PROTECT_ACTIVE_LIFECYCLE_STATES = `create function storage.protect_active_lifecycle_states() returns trigger language plpgsql security definer set search_path = pg_catalog as $f$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM storage.bucket_lifecycle_states
+        WHERE bucket_id = OLD.id
+          AND NOT (
+              continuation IS NULL
+              OR (continuation @> '{"continuationVersion": 1}' AND continuation #> '{batch,inFlight}' IS NULL)
+          )
+    ) THEN
+        RAISE EXCEPTION 'update or delete on table "buckets" violates foreign key constraint "bucket_lifecycle_states_bucket_id_fkey" on table "bucket_lifecycle_states"'
+            USING ERRCODE = 'foreign_key_violation',
+                  DETAIL = format('Key (id)=(%s) is still referenced from table "bucket_lifecycle_states".', OLD.id),
+                  SCHEMA = 'storage',
+                  TABLE = 'bucket_lifecycle_states',
+                  CONSTRAINT = 'bucket_lifecycle_states_bucket_id_fkey';
+    END IF;
+    RETURN OLD;
+END;
+$f$;`
+export const WAKE_LIFECYCLE_STATE = `create function storage.wake_lifecycle_state() returns trigger language plpgsql security definer set search_path = pg_catalog as $f$
+BEGIN
+    IF TG_OP = 'INSERT' AND NEW.lifecycle_configuration IS NULL THEN
+        RETURN NEW;
+    END IF;
+
+    PERFORM storage.reconcile_lifecycle_state(NEW.id, false);
+    RETURN NEW;
+END;
+$f$;`
+export const RECONCILE_LIFECYCLE_STATE = `create function storage.reconcile_lifecycle_state(target_bucket_id text, policy_changed boolean) returns void language plpgsql security definer set search_path = pg_catalog as $f$
+DECLARE
+    bucket storage.buckets%ROWTYPE;
+    active boolean;
+    idle boolean;
+    state_generation uuid;
+BEGIN
+    SELECT * INTO bucket FROM storage.buckets WHERE id = target_bucket_id FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    SELECT continuation IS NULL OR (
+               continuation @> '{"continuationVersion": 1}'
+               AND continuation #> '{batch,inFlight}' IS NULL
+           ), generation
+    INTO idle, state_generation
+    FROM storage.bucket_lifecycle_states
+    WHERE bucket_id = target_bucket_id
+    FOR UPDATE;
+
+    IF bucket.lifecycle_configuration IS NULL THEN
+        DELETE FROM storage.bucket_lifecycle_states
+        WHERE bucket_id = target_bucket_id
+          AND idle IS TRUE;
+
+        UPDATE storage.bucket_lifecycle_states
+        SET next_run_at = clock_timestamp(), updated_at = clock_timestamp()
+        WHERE bucket_id = target_bucket_id
+          AND idle IS NOT TRUE;
+        RETURN;
+    END IF;
+
+    active := bucket.versioning_status <> 'DISABLED'
+        AND bucket.lifecycle_configuration @> '{"rules":[{"status":"Enabled"}]}'::jsonb;
+
+    -- The state row records the generation it was reconciled with so callers need not detect
+    -- policy changes. Rows without a recorded generation keep their work.
+    policy_changed := policy_changed OR (
+        state_generation IS NOT NULL AND state_generation <> bucket.lifecycle_configuration_generation
+    );
+
+    INSERT INTO storage.bucket_lifecycle_states AS state (bucket_id, generation, next_run_at)
+    VALUES (bucket.id, bucket.lifecycle_configuration_generation, CASE WHEN active THEN clock_timestamp() END)
+    ON CONFLICT (bucket_id) DO UPDATE
+    SET next_run_at = CASE
+            WHEN policy_changed THEN
+                CASE WHEN active OR idle IS NOT TRUE THEN clock_timestamp() END
+            ELSE EXCLUDED.next_run_at
+        END,
+        generation = EXCLUDED.generation,
+        claim_id = CASE WHEN policy_changed AND idle IS TRUE
+                        THEN NULL ELSE state.claim_id END,
+        claim_until = CASE WHEN policy_changed AND idle IS TRUE
+                           THEN NULL ELSE state.claim_until END,
+        continuation = CASE WHEN policy_changed AND idle IS TRUE
+                            THEN NULL ELSE state.continuation END,
+        failure_count = CASE WHEN policy_changed AND idle IS TRUE
+                             THEN 0 ELSE state.failure_count END,
+        last_error = CASE WHEN policy_changed AND idle IS TRUE
+                          THEN NULL ELSE state.last_error END,
+        updated_at = clock_timestamp()
+    WHERE policy_changed OR (state.next_run_at IS NULL AND EXCLUDED.next_run_at IS NOT NULL);
+END;
+$f$;`
 export const MD5_BUCKETS = {
   enforce_bucket_name_length: 'bd3d77a2603f7f344035a81def5502fa',
   protect_bucket_control_columns: '7870415452678f5aa85f91dde952ef12',
-  enforce_bucket_lifecycle_service_role: '7691066f4111610b457b74bdead6e80b',
+  // CTO 12-nov: el cuerpo cambio (7691066f4111610b457b74bdead6e80b el 14-oct); y las cuatro nuevas (s14c y s14e del 12-nov)
+  enforce_bucket_lifecycle_service_role: 'c517694a5eaa460a5516815ab42e1424',
+  enforce_versioning_status_transition: '4cc0836bc06678a1abf7c410df0872ff',
+  protect_active_lifecycle_states: 'ce85f784575599c82dbd0e279c552124',
+  wake_lifecycle_state: '1fcec20f577b1adcedc870f7d8679e74',
+  reconcile_lifecycle_state: '568b64543cf9c6705d3ed7c41b63150d',
 }
 // las columnas de ciclo de vida que esas funciones leen (s14c: jsonb y uuid, admiten NULL; s14d: sin valor por defecto)
 export const COLUMNAS_CICLO = `alter table storage.buckets add column if not exists lifecycle_configuration jsonb, add column if not exists lifecycle_configuration_generation uuid;`
@@ -128,7 +242,7 @@ create trigger protect_bucket_control_insert before insert on storage.buckets fo
 create trigger protect_bucket_control_update before update of lifecycle_configuration, lifecycle_configuration_generation on storage.buckets for each row execute function storage.protect_bucket_control_columns();
 create trigger protect_bucket_control_update_role after update of lifecycle_configuration, lifecycle_configuration_generation on storage.buckets for each row execute function storage.enforce_bucket_lifecycle_service_role('service_role');
 create trigger protect_buckets_delete before delete on storage.buckets for each statement execute function storage.protect_delete();`
-export const COMPRUEBA_MD5_BUCKETS = `select string_agg(proname || '=' || md5(prosrc), ',' order by proname) from pg_proc where pronamespace = 'storage'::regnamespace and proname in ('enforce_bucket_name_length', 'protect_bucket_control_columns', 'enforce_bucket_lifecycle_service_role')`
+export const COMPRUEBA_MD5_BUCKETS = `select string_agg(proname || '=' || md5(prosrc), ',' order by proname) from pg_proc where pronamespace = 'storage'::regnamespace and proname in ('enforce_bucket_name_length', 'protect_bucket_control_columns', 'enforce_bucket_lifecycle_service_role', 'enforce_versioning_status_transition', 'protect_active_lifecycle_states', 'wake_lifecycle_state', 'reconcile_lifecycle_state')`
 export const MD5_BUCKETS_ESPERADO = Object.entries(MD5_BUCKETS).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => `${k}=${v}`).join(',')
 
 // E2R7-01: el dueño medido de las cinco funciones (s14b y s14c: supabase_storage_admin). En el montaje las crea el
@@ -143,4 +257,55 @@ alter function storage.enforce_bucket_lifecycle_service_role() owner to supabase
 export const FICHAS_MONTAJE = `select string_agg(p.proname || ': ' || l.lanname || ' · SECURITY ' || case when p.prosecdef then 'DEFINER' else 'INVOKER' end || ' · dueño=' || pg_get_userbyid(p.proowner)
   || ' · proconfig=' || coalesce(array_to_string(p.proconfig, ','), '-') || ' · volatilidad=' || p.provolatile::text, E'\n' order by p.proname)
   from pg_proc p join pg_language l on l.oid = p.prolang where p.pronamespace = 'storage'::regnamespace
-   and p.proname in ('protect_delete', 'update_updated_at_column', 'enforce_bucket_name_length', 'protect_bucket_control_columns', 'enforce_bucket_lifecycle_service_role')`
+   and p.proname in ('protect_delete', 'update_updated_at_column', 'enforce_bucket_name_length', 'protect_bucket_control_columns', 'enforce_bucket_lifecycle_service_role',
+                     'enforce_versioning_status_transition', 'protect_active_lifecycle_states', 'wake_lifecycle_state')`
+
+// CTO 12-nov (orden 1-248): LA TABLA DEL CICLO DE VIDA, como la midio la s14e del 12-nov
+// (sql/consultas/salidas/s14e-lifecycle-storage-2026-11-12.csv): columnas, valores por defecto, restricciones (con sus
+// nombres), la FK a storage.buckets(id) ON DELETE CASCADE, RLS activada y no forzada, sin politicas, dueño
+// supabase_storage_admin, service_role con todo y postgres con SELECT. El orden de las columnas NO se midio (la s14e las
+// ordena por nombre): aqui, el de la salida. En las pruebas, el postgres de produccion es pgx (lo da PGX de cada prueba)
+export const TABLA_CICLO = `do $r$ begin if not exists (select 1 from pg_roles where rolname = 'supabase_storage_admin') then create role supabase_storage_admin nologin; end if; end $r$;
+create table storage.bucket_lifecycle_states (
+  bucket_id text not null references storage.buckets(id) on delete cascade,
+  claim_id uuid,
+  claim_until timestamp with time zone,
+  continuation jsonb,
+  failure_count integer not null default 0,
+  generation uuid,
+  last_completed_at timestamp with time zone,
+  last_error jsonb,
+  last_result jsonb,
+  last_started_at timestamp with time zone,
+  last_success_at timestamp with time zone,
+  next_run_at timestamp with time zone,
+  updated_at timestamp with time zone not null default now(),
+  constraint bucket_lifecycle_states_pkey primary key (bucket_id),
+  constraint bucket_lifecycle_continuation_object_check check (((continuation IS NULL) OR (jsonb_typeof(continuation) = 'object'::text))),
+  constraint bucket_lifecycle_failure_count_check check ((failure_count >= 0)),
+  constraint bucket_lifecycle_last_result_object_check check (((last_result IS NULL) OR (jsonb_typeof(last_result) = 'object'::text))),
+  constraint bucket_lifecycle_recovery_due_check check (((next_run_at IS NOT NULL) OR (NOT jsonb_path_exists(COALESCE(continuation, '{}'::jsonb), '$."batch"."inFlight"'::jsonpath))))
+);
+alter table storage.bucket_lifecycle_states enable row level security;
+alter table storage.bucket_lifecycle_states owner to supabase_storage_admin;
+grant all on storage.bucket_lifecycle_states to service_role;
+grant select on storage.bucket_lifecycle_states to postgres;
+-- NO medido: en produccion supabase_storage_admin es el dueño de Storage; aqui, lo justo para que sus funciones SECURITY
+-- DEFINER (wake_lifecycle_state → reconcile_lifecycle_state, protect_active_lifecycle_states) puedan correr como el
+grant usage on schema storage to supabase_storage_admin;
+grant select, update on storage.buckets to supabase_storage_admin;`
+// las cuatro funciones nuevas (la de reconciliar no es de ningun disparador: la llama wake_lifecycle_state)
+export const FUNCIONES_CICLO = `${ENFORCE_VERSIONING_STATUS_TRANSITION}\n${PROTECT_ACTIVE_LIFECYCLE_STATES}\n${WAKE_LIFECYCLE_STATE}\n${RECONCILE_LIFECYCLE_STATE}`
+// los cuatro disparadores nuevos de storage.buckets, como los enseño la s14b del 12-nov (pg_get_triggerdef)
+export const DISPARADORES_CICLO = `create trigger enforce_versioning_status_transition before update of versioning_status on storage.buckets for each row execute function storage.enforce_versioning_status_transition();
+create trigger protect_active_lifecycle_states before delete on storage.buckets for each row execute function storage.protect_active_lifecycle_states();
+create trigger wake_lifecycle_on_policy_write after insert or update of lifecycle_configuration_generation on storage.buckets for each row execute function storage.wake_lifecycle_state();
+create trigger wake_lifecycle_on_versioning_enable after update of versioning_status on storage.buckets for each row when (new.lifecycle_configuration is not null) execute function storage.wake_lifecycle_state();`
+// su dueño (s14c y s14e: supabase_storage_admin) y el EXECUTE medido por la s14e en las dos que enseño (sin PUBLIC)
+export const DUENO_CICLO = `alter function storage.enforce_versioning_status_transition() owner to supabase_storage_admin;
+alter function storage.protect_active_lifecycle_states() owner to supabase_storage_admin;
+alter function storage.wake_lifecycle_state() owner to supabase_storage_admin;
+alter function storage.reconcile_lifecycle_state(text, boolean) owner to supabase_storage_admin;
+revoke execute on function storage.protect_active_lifecycle_states() from public;
+revoke execute on function storage.reconcile_lifecycle_state(text, boolean) from public;
+grant execute on function storage.reconcile_lifecycle_state(text, boolean) to service_role;`
