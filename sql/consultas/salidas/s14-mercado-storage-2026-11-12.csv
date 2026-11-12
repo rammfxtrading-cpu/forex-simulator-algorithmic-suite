@@ -1,0 +1,101 @@
+seccion,objeto,detalle
+bucket,forex-data,public=true · file_size_limit=- · allowed_mime_types=- · objetos=27 · bytes=749918097
+bucket,hub-producto-imagenes,"public=true · file_size_limit=5242880 · allowed_mime_types={image/jpeg,image/png,image/webp} · objetos=0 · bytes=0"
+bucket,mercado,NO EXISTE
+cerrojo,pertenencias,anon: - · authenticated: - · service_role: -
+cerrojo,por defecto,"postgres: en public: authenticated=DELETE,INSERT,SELECT,UPDATE; postgres=DELETE,INSERT,MAINTAIN,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE; service_role=DELETE,INSERT,MAINTAIN,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE · global: -"
+cerrojo,public.mercado_cerrojo,NO EXISTE (mercado-000 sin aplicar); el nombre esta libre
+cerrojo,roles,dueño que sera (quien ejecuta)=postgres · anon: - · authenticated: - · service_role: BYPASSRLS (el de Supabase: se informa) · authenticator: no puede actuar como el dueño
+columnas-bucket,storage.buckettype,"{STANDARD,ANALYTICS,VECTOR} · acreditado (s14d, 15-oct)"
+columnas-bucket,type,"por defecto 'STANDARD'::storage.buckettype · acreditado (s14d, 15-oct)"
+columnas-bucket,type (su tipo),"storage.buckettype · acreditado (s14d, 15-oct)"
+columnas-bucket,versioning_status,"por defecto 'DISABLED'::text · acreditado (s14d, 15-oct)"
+disparador,(internos),storage.objects: 2 · storage.buckets: 8 · acreditados: 8 de 8: NO ACREDITADOS (lista exacta de la s14e); PARAR
+disparador,(reglas),"0 reglas (pg_rewrite) en storage.objects y storage.buckets: ninguna, como lo acreditado (CTO 16-oct)"
+disparador,(resumen),storage.objects: 2 (1 por sentencia) · storage.buckets: 9 · sin acreditar: 7: la sonda y el INSERT del bucket de mercado-001 los disparan; PARAR hasta que el CTO acredite cada uno como estandar de Supabase y sin efectos externos
+disparador,buckets.enforce_bucket_name_length_trigger,BEFORE INSERT/UPDATE · por fila · storage.enforce_bucket_name_length · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo bd3d77a2603f · acreditado (CTO 14-oct)
+disparador,buckets.enforce_versioning_status_transition,BEFORE UPDATE · por fila · storage.enforce_versioning_status_transition · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo 4cc0836bc066 · NO ACREDITADO (difiere: no esta en la lista acreditada)
+disparador,buckets.interno pg_catalog.RI_FKey_cascade_del · bucket_lifecycle_states_bucket_id_fkey,"storage.buckets · NO ACREDITADO (difiere: interno AFTER DELETE · por fila · relacionada=storage.bucket_lifecycle_states · habilitado=O · lenguaje=internal · forma: definicion de la FK: no esta en la lista de internos acreditados (s14e, 16-oct))"
+disparador,buckets.interno pg_catalog.RI_FKey_noaction_del · objects_bucketId_fkey,"AFTER DELETE · por fila · relacionada=storage.objects · habilitado=O · lenguaje=internal · acreditado (s14e, 16-oct)"
+disparador,buckets.interno pg_catalog.RI_FKey_noaction_del · s3_multipart_uploads_bucket_id_fkey,"AFTER DELETE · por fila · relacionada=storage.s3_multipart_uploads · habilitado=O · lenguaje=internal · acreditado (s14e, 16-oct)"
+disparador,buckets.interno pg_catalog.RI_FKey_noaction_del · s3_multipart_uploads_parts_bucket_id_fkey,"AFTER DELETE · por fila · relacionada=storage.s3_multipart_uploads_parts · habilitado=O · lenguaje=internal · acreditado (s14e, 16-oct)"
+disparador,buckets.interno pg_catalog.RI_FKey_noaction_upd · bucket_lifecycle_states_bucket_id_fkey,"storage.buckets · NO ACREDITADO (difiere: interno AFTER UPDATE · por fila · relacionada=storage.bucket_lifecycle_states · habilitado=O · lenguaje=internal · forma: definicion de la FK: no esta en la lista de internos acreditados (s14e, 16-oct))"
+disparador,buckets.interno pg_catalog.RI_FKey_noaction_upd · objects_bucketId_fkey,"AFTER UPDATE · por fila · relacionada=storage.objects · habilitado=O · lenguaje=internal · acreditado (s14e, 16-oct)"
+disparador,buckets.interno pg_catalog.RI_FKey_noaction_upd · s3_multipart_uploads_bucket_id_fkey,"AFTER UPDATE · por fila · relacionada=storage.s3_multipart_uploads · habilitado=O · lenguaje=internal · acreditado (s14e, 16-oct)"
+disparador,buckets.interno pg_catalog.RI_FKey_noaction_upd · s3_multipart_uploads_parts_bucket_id_fkey,"AFTER UPDATE · por fila · relacionada=storage.s3_multipart_uploads_parts · habilitado=O · lenguaje=internal · acreditado (s14e, 16-oct)"
+disparador,buckets.protect_active_lifecycle_states,BEFORE DELETE · por fila · storage.protect_active_lifecycle_states · funcion de storage · plpgsql · SECURITY DEFINER · dueño=supabase_storage_admin · proconfig={search_path=pg_catalog} · volatilidad=v · md5 del cuerpo ce85f7845755 · NO ACREDITADO (difiere: no esta en la lista acreditada)
+disparador,buckets.protect_bucket_control_insert,BEFORE INSERT · por fila · storage.protect_bucket_control_columns · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig={search_path=pg_catalog} · volatilidad=v · md5 del cuerpo 787041545267 · acreditado (CTO 14-oct)
+disparador,buckets.protect_bucket_control_update,BEFORE UPDATE · por fila · storage.protect_bucket_control_columns · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig={search_path=pg_catalog} · volatilidad=v · md5 del cuerpo 787041545267 · acreditado (CTO 14-oct)
+disparador,buckets.protect_bucket_control_update_role,"AFTER UPDATE · por fila · storage.enforce_bucket_lifecycle_service_role · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig={search_path=pg_catalog} · volatilidad=v · md5 del cuerpo c517694a5eaa · NO ACREDITADO (difiere: md5, atributos)"
+disparador,buckets.protect_buckets_delete,BEFORE DELETE · POR SENTENCIA · storage.protect_delete · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo 998d324ea2b1 · acreditado (CTO 14-oct)
+disparador,buckets.wake_lifecycle_on_policy_write,AFTER INSERT/UPDATE · por fila · storage.wake_lifecycle_state · funcion de storage · plpgsql · SECURITY DEFINER · dueño=supabase_storage_admin · proconfig={search_path=pg_catalog} · volatilidad=v · md5 del cuerpo 1fcec20f577b · NO ACREDITADO (difiere: no esta en la lista acreditada)
+disparador,buckets.wake_lifecycle_on_versioning_enable,AFTER UPDATE · por fila · storage.wake_lifecycle_state · funcion de storage · plpgsql · SECURITY DEFINER · dueño=supabase_storage_admin · proconfig={search_path=pg_catalog} · volatilidad=v · md5 del cuerpo 1fcec20f577b · NO ACREDITADO (difiere: no esta en la lista acreditada)
+disparador,interno pg_catalog.RI_FKey_check_ins · objects_bucketId_fkey,"AFTER INSERT · por fila · relacionada=storage.buckets · habilitado=O · lenguaje=internal · acreditado (s14e, 16-oct)"
+disparador,interno pg_catalog.RI_FKey_check_upd · objects_bucketId_fkey,"AFTER UPDATE · por fila · relacionada=storage.buckets · habilitado=O · lenguaje=internal · acreditado (s14e, 16-oct)"
+contexto,lista blanca,acreditada: search_path empieza por pg_catalog; ningun operador = ajeno que acepte texto; texteq; bucket_id text con la colacion por defecto
+disparador,protect_objects_delete,BEFORE DELETE · POR SENTENCIA · storage.protect_delete · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo 998d324ea2b1 · acreditado (CTO 14-oct)
+cuerpo,storage.enforce_bucket_lifecycle_service_role 001,
+cuerpo,storage.enforce_bucket_lifecycle_service_role 002,BEGIN
+cuerpo,storage.enforce_bucket_lifecycle_service_role 003,"  IF current_user::text IS DISTINCT FROM TG_ARGV[0] THEN"
+cuerpo,storage.enforce_bucket_lifecycle_service_role 004,"    -- Keep this check AFTER caller RLS accepts the proposed row. The API"
+cuerpo,storage.enforce_bucket_lifecycle_service_role 005,"    -- recognizes this exact signal after rolling back its permission probe."
+cuerpo,storage.enforce_bucket_lifecycle_service_role 006,"    RAISE EXCEPTION 'bucket control columns may only be changed by the configured storage service role'"
+cuerpo,storage.enforce_bucket_lifecycle_service_role 007,"      USING ERRCODE = 'PST01',"
+cuerpo,storage.enforce_bucket_lifecycle_service_role 008,"            SCHEMA = TG_TABLE_SCHEMA,"
+cuerpo,storage.enforce_bucket_lifecycle_service_role 009,"            TABLE = TG_TABLE_NAME,"
+cuerpo,storage.enforce_bucket_lifecycle_service_role 010,"            CONSTRAINT = TG_NAME;"
+cuerpo,storage.enforce_bucket_lifecycle_service_role 011,"  END IF;"
+cuerpo,storage.enforce_bucket_lifecycle_service_role 012,
+cuerpo,storage.enforce_bucket_lifecycle_service_role 013,"  RETURN NULL;"
+cuerpo,storage.enforce_bucket_lifecycle_service_role 014,END;
+cuerpo,storage.enforce_bucket_lifecycle_service_role 015,
+cuerpo,storage.enforce_versioning_status_transition 001,
+cuerpo,storage.enforce_versioning_status_transition 002,BEGIN
+cuerpo,storage.enforce_versioning_status_transition 003,"    IF NEW.versioning_status = OLD.versioning_status THEN"
+cuerpo,storage.enforce_versioning_status_transition 004,"        RETURN NEW;"
+cuerpo,storage.enforce_versioning_status_transition 005,"    END IF;"
+cuerpo,storage.enforce_versioning_status_transition 006,
+cuerpo,storage.enforce_versioning_status_transition 007,"    IF NEW.versioning_status = 'DISABLED' OR"
+cuerpo,storage.enforce_versioning_status_transition 008,"       (OLD.versioning_status = 'DISABLED' AND NEW.versioning_status = 'SUSPENDED') THEN"
+cuerpo,storage.enforce_versioning_status_transition 009,"        RAISE EXCEPTION 'Cannot transition bucket versioning status from % to %',"
+cuerpo,storage.enforce_versioning_status_transition 010,"            OLD.versioning_status, NEW.versioning_status;"
+cuerpo,storage.enforce_versioning_status_transition 011,"    END IF;"
+cuerpo,storage.enforce_versioning_status_transition 012,
+cuerpo,storage.enforce_versioning_status_transition 013,"    RETURN NEW;"
+cuerpo,storage.enforce_versioning_status_transition 014,END;
+cuerpo,storage.enforce_versioning_status_transition 015,
+rls,storage.objects,rls=true
+cuerpo,storage.protect_active_lifecycle_states 001,
+cuerpo,storage.protect_active_lifecycle_states 002,BEGIN
+cuerpo,storage.protect_active_lifecycle_states 003,"    IF EXISTS ("
+cuerpo,storage.protect_active_lifecycle_states 004,"        SELECT 1 FROM storage.bucket_lifecycle_states"
+cuerpo,storage.protect_active_lifecycle_states 005,"        WHERE bucket_id = OLD.id"
+cuerpo,storage.protect_active_lifecycle_states 006,"          AND NOT ("
+cuerpo,storage.protect_active_lifecycle_states 007,"              continuation IS NULL"
+cuerpo,storage.protect_active_lifecycle_states 008,"              OR (continuation @> '{""continuationVersion"": 1}' AND continuation #> '{batch,inFlight}' IS NULL)"
+cuerpo,storage.protect_active_lifecycle_states 009,"          )"
+cuerpo,storage.protect_active_lifecycle_states 010,"    ) THEN"
+cuerpo,storage.protect_active_lifecycle_states 011,"        RAISE EXCEPTION 'update or delete on table ""buckets"" violates foreign key constraint ""bucket_lifecycle_states_bucket_id_fkey"" on table ""bucket_lifecycle_states""'"
+cuerpo,storage.protect_active_lifecycle_states 012,"            USING ERRCODE = 'foreign_key_violation',"
+cuerpo,storage.protect_active_lifecycle_states 013,"                  DETAIL = format('Key (id)=(%s) is still referenced from table ""bucket_lifecycle_states"".', OLD.id),"
+cuerpo,storage.protect_active_lifecycle_states 014,"                  SCHEMA = 'storage',"
+cuerpo,storage.protect_active_lifecycle_states 015,"                  TABLE = 'bucket_lifecycle_states',"
+cuerpo,storage.protect_active_lifecycle_states 016,"                  CONSTRAINT = 'bucket_lifecycle_states_bucket_id_fkey';"
+cuerpo,storage.protect_active_lifecycle_states 017,"    END IF;"
+cuerpo,storage.protect_active_lifecycle_states 018,"    RETURN OLD;"
+cuerpo,storage.protect_active_lifecycle_states 019,END;
+cuerpo,storage.protect_active_lifecycle_states 020,
+cuerpo,storage.wake_lifecycle_state 001,
+cuerpo,storage.wake_lifecycle_state 002,BEGIN
+cuerpo,storage.wake_lifecycle_state 003,"    IF TG_OP = 'INSERT' AND NEW.lifecycle_configuration IS NULL THEN"
+cuerpo,storage.wake_lifecycle_state 004,"        RETURN NEW;"
+cuerpo,storage.wake_lifecycle_state 005,"    END IF;"
+cuerpo,storage.wake_lifecycle_state 006,
+cuerpo,storage.wake_lifecycle_state 007,"    PERFORM storage.reconcile_lifecycle_state(NEW.id, false);"
+cuerpo,storage.wake_lifecycle_state 008,"    RETURN NEW;"
+cuerpo,storage.wake_lifecycle_state 009,END;
+cuerpo,storage.wake_lifecycle_state 010,
+disparador,update_objects_updated_at,BEFORE UPDATE · por fila · storage.update_updated_at_column · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo 7596e66a7698 · acreditado (CTO 14-oct)
+politica,(ninguna),storage.objects no tiene politicas
+escritura,(ninguna),"ninguna politica UPDATE/DELETE/ALL aplicable a anon, authenticated o public"
+FIN,s14,consulta
