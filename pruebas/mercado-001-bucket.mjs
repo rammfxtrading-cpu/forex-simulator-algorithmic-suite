@@ -53,7 +53,8 @@
  *     storage.buckets, enforce_bucket_lifecycle_service_role con otro cuerpo, storage.bucket_lifecycle_states y su FK
  *     ON DELETE CASCADE), con control contra la s14 de produccion de ese dia. Aplica sin escribir en el ciclo de vida;
  *     la condicion 1 (0 filas de mercado tras el INSERT) con sus rojos; los mutantes de cada pieza nueva o cambiada
- *     (quitada de la lista o con otro md5/otra funcion → aborta antes del INSERT); y lo que veria un DELETE del bucket
+ *     (quitada de la lista o con otro md5/otra funcion → aborta antes del INSERT); y lo que veria un DELETE del bucket.
+ *     Orden 1-249: la funcion FIJADA storage.reconcile_lifecycle_state (ficha de la s14e, ACL incluida) y sus mutantes
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -384,7 +385,7 @@ create policy "lectura forex" on storage.objects for select to public using (buc
   const dNo = monta('', { sinStorage: true })
   const qNo = s14(dNo)
   // presencia exacta (CTO 15-oct, ronda 9): sin ninguno, los once (CTO 12-nov) FALTAN y se para (antes decia «ninguno»)
-  oraculo('E2R3-03', 'sin disparadores: los once «FALTA» y el resumen manda PARAR (presencia exacta, ronda 9)', qNo.ok && /^disparador\|\(resumen\)\|storage\.objects: 0 \(0 por sentencia\) · storage\.buckets: 0 · sin acreditar: 11: .*PARAR/m.test(qNo.out) && (qNo.out.match(/^disparador\|[^|]+\|FALTA: /mg) || []).length === 11, qNo.out.split('\n').filter(x => /disparador/.test(x)).join(' / '))
+  oraculo('E2R3-03', 'sin disparadores: los once «FALTA», la funcion fijada que falta (orden 1-249: 12 sin acreditar) y el resumen manda PARAR (presencia exacta, ronda 9)', qNo.ok && /^disparador\|\(resumen\)\|storage\.objects: 0 \(0 por sentencia\) · storage\.buckets: 0 · sin acreditar: 12: .*PARAR/m.test(qNo.out) && (qNo.out.match(/^disparador\|[^|]+\|FALTA: /mg) || []).length === 11, qNo.out.split('\n').filter(x => /disparador/.test(x)).join(' / '))
   const qSupa = s14(monta())
   oraculo('S14-CTO', 'con los once de Supabase (cuerpos de la s14b y la s14c, y del 12-nov): cuatro de buckets «acreditado (CTO 14-oct)» y cinco «(CTO 12-nov)», ningun cuerpo, y el resumen no pide parar', qSupa.ok && (qSupa.out.match(/^disparador\|buckets\.[a-z_]+\|.* · acreditado \(CTO 14-oct\)$/mg) || []).length === 4 && (qSupa.out.match(/^disparador\|buckets\.[a-z_]+\|.* · acreditado \(CTO 12-nov\)$/mg) || []).length === 5 && /^disparador\|buckets\.protect_bucket_control_update_role\|.* · md5 del cuerpo c517694a5eaa · acreditado \(CTO 12-nov\)$/m.test(qSupa.out) && !/^cuerpo\|/m.test(qSupa.out) && !/NO ACREDITADO/.test(qSupa.out) && /^disparador\|protect_objects_delete\|BEFORE DELETE · POR SENTENCIA · storage\.protect_delete · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo 998d324ea2b1 · acreditado \(CTO 14-oct\)$/m.test(qSupa.out) && /^disparador\|update_objects_updated_at\|BEFORE UPDATE · por fila · storage\.update_updated_at_column · funcion de storage · plpgsql · SECURITY INVOKER · dueño=supabase_storage_admin · proconfig=- · volatilidad=v · md5 del cuerpo 7596e66a7698 · acreditado \(CTO 14-oct\)$/m.test(qSupa.out) && /^disparador\|\(resumen\)\|storage\.objects: 2 \(1 por sentencia\) · storage\.buckets: 9 · sin acreditar: 0: todos acreditados por el CTO \(s14b y s14c del 14-oct; s14, s14b, s14c y s14e del 12-nov\)$/m.test(qSupa.out), qSupa.out.split('\n').filter(x => /disparador/.test(x)).join(' / ') || qSupa.err)
 
@@ -622,7 +623,7 @@ $f$;`)
     const montaje = pg.psql(FICHAS_MONTAJE, d0).out
     ver('control: en el montaje, la ficha de cada una de las ocho funciones (lenguaje, SECURITY, dueño, proconfig, volatilidad) es la literal de la s14b/s14c de produccion del 12-nov', !fichasProd.includes(null) && prod.split('\n').length === 8 && montaje === prod, `${montaje} ≠ ${prod}`)
     const q0 = s14(d0)
-    oraculo('E2R7-01', 'con las fichas de produccion: los once acreditados y el resumen no pide parar', q0.ok && (q0.out.match(/^disparador\|(?!(buckets\.)?interno )[^|(]+\|.* · acreditado \(CTO (14-oct|12-nov)\)$/mg) || []).length === 11 && /sin acreditar: 0: todos acreditados/.test(q0.out), q0.out.split('\n').filter(x => /disparador/.test(x)).join(' / ') || q0.err)
+    oraculo('E2R7-01', 'con las fichas de produccion: los once acreditados y el resumen no pide parar', q0.ok && (q0.out.match(/^disparador\|(?!(buckets\.)?(interno|funcion) )[^|(]+\|.* · acreditado \(CTO (14-oct|12-nov)\)$/mg) || []).length === 11 && /sin acreditar: 0: todos acreditados/.test(q0.out), q0.out.split('\n').filter(x => /disparador/.test(x)).join(' / ') || q0.err)
     const bloque = t => { const a = t.indexOf('-- >>> acreditados'), b = t.indexOf('-- <<< acreditados'); return a >= 0 && b > a ? t.slice(a, b) : null }
     oraculo('E2R7-01', 'la lista acreditada y su comparacion son el mismo bloque, byte a byte, en s14 y en mercado-001', bloque(M1) !== null && bloque(M1) === bloque(S14))
     const EFECTO = `create sequence public.astra_efecto;
@@ -641,7 +642,7 @@ create function public.length(text) returns integer language plpgsql as $x$ begi
       const q = s14(d)
       const lineas = q.out.split('\n').filter(x => x.startsWith('disparador|'))
       const malos = cuales.every(c => lineas.some(l => l.startsWith(`disparador|${c}|`) && l.endsWith(` · NO ACREDITADO (difiere: ${campo})`)))
-      const buenos = lineas.filter(l => !/^disparador\|(buckets\.)?interno /.test(l) && / · acreditado \(CTO (14-oct|12-nov)\)$/.test(l)).length === 11 - cuales.length
+      const buenos = lineas.filter(l => !/^disparador\|(buckets\.)?(interno|funcion) /.test(l) && / · acreditado \(CTO (14-oct|12-nov)\)$/.test(l)).length === 11 - cuales.length
       oraculo('E2R7-01', `s14: ${nombre} → ${cuales.join(', ')} NO ACREDITADO (difiere: ${campo}), los demas acreditados, PARAR`, q.ok && malos && buenos && new RegExp(`^disparador\\|\\(resumen\\)\\|.*sin acreditar: ${cuales.length}: .*PARAR`, 'm').test(q.out), lineas.join(' / ') || q.err)
       const a = estado(d)
       const r = pg.psql(M1, d)
@@ -1084,7 +1085,10 @@ alter table storage.objects drop constraint "objects_bucketId_fkey", add constra
         oraculo('ATRIB', `mercado-001: ${nombre} → aborta antes del INSERT (testigo sin consumir) nombrando «atributos», y nada cambia`, !r.ok && /buckets\.enforce_bucket_name_length_trigger \(difiere: [^)]*atributos\)/.test(r.err) && sinInsert(d) && estado(d) === a, err1(r))
       }
       const exprA = t => (t.match(/pg_catalog\.concat\('def=', pg_catalog\.md5\(pg_catalog\.pg_get_functiondef\(f\.oid\)\)\)\) atributos/g) || [])
-      oraculo('ATRIB', 'la expresion de los atributos esta dentro del bloque compartido (una vez en cada fichero)', exprA(S14).length === 1 && exprA(M1).length === 1)
+      // orden 1-249: y la de las funciones fijadas (con el def= protegido de los agregados), tambien en el bloque compartido
+      const exprF = t => (t.match(/pg_catalog\.concat\('def=', case when f\.prokind operator\(pg_catalog\.=\) 'a' then '\(agregado\)' else pg_catalog\.md5\(pg_catalog\.pg_get_functiondef\(f\.oid\)\) end\)\) atributos/g) || [])
+      const blq = x => x.slice(x.indexOf('-- >>> acreditados'), x.indexOf('-- <<< acreditados'))
+      oraculo('ATRIB', 'la expresion de los atributos esta dentro del bloque compartido (una vez en cada fichero, y otra la de las funciones fijadas)', exprA(S14).length === 1 && exprA(M1).length === 1 && exprA(blq(M1)).length === 1 && exprF(blq(S14)).length === 1 && exprF(blq(M1)).length === 1 && exprF(S14).length === 1 && exprF(M1).length === 1)
     }
 
     titulo('18 · CTO 12-nov (orden 1-248): el Storage de la Fase 0 (ciclo de vida), acreditado con sus condiciones')
@@ -1098,7 +1102,7 @@ alter table storage.objects drop constraint "objects_bucketId_fkey", add constra
       const prodInt = s14hoy.filter(x => x[0] === 'disparador' && /interno /.test(x[1]) && / · acreditado \(s14e, 16-oct\)$/.test(x[2])).map(x => `${x[1]}|${x[2]}`).sort()
       const q0 = s14(monta(SUPA))
       const lin = q0.out.split('\n').filter(l => l.startsWith('disparador|')).map(l => l.slice('disparador|'.length))
-      const monDisp = lin.filter(l => !/^\(|interno /.test(l)).map(l => { const [o, ...d] = l.split('|'); return `${o}|${sinVer(d.join('|'))}` }).sort()
+      const monDisp = lin.filter(l => !/^\(|interno |^buckets\.funcion /.test(l)).map(l => { const [o, ...d] = l.split('|'); return `${o}|${sinVer(d.join('|'))}` }).sort()
       ver(`control: el montaje reproduce los ${prodDisp.length} disparadores de la s14 de produccion del 12-nov (sin el veredicto) y sus 8 internos ya acreditados`, prodDisp.length === 11 && JSON.stringify(monDisp) === JSON.stringify(prodDisp) && prodInt.length === 8 && prodInt.every(x => lin.includes(x)),
         monDisp.filter(x => !prodDisp.includes(x)).concat(prodDisp.filter(x => !monDisp.includes(x)).map(x => 'falta: ' + x)).join(' / ').slice(0, 600))
       ver('control: el montaje tiene storage.bucket_lifecycle_states con dueño supabase_storage_admin, RLS y 0 filas (los md5 de las funciones, en el control de la seccion 10)', pg.psql(`select pg_get_userbyid(c.relowner) || ':' || c.relrowsecurity || ':' || (select count(*) from storage.bucket_lifecycle_states) from pg_class c where c.oid = 'storage.bucket_lifecycle_states'::regclass`, monta(SUPA)).out === 'supabase_storage_admin:true:0')
@@ -1130,7 +1134,7 @@ alter table storage.objects drop constraint "objects_bucketId_fkey", add constra
         // al insertar el bucket. Para que la lista no la pare antes, un mutante de prueba de mercado-001 acredita SU md5 y SU
         // def: lo que se prueba es la condicion 1 sola. El testigo SI se consume (el INSERT ocurrio) y el ROLLBACK lo deshace
         const VARIANTE = WAKE_LIFECYCLE_STATE.replace('create function', 'create or replace function')
-          .replace("    IF TG_OP = 'INSERT' AND NEW.lifecycle_configuration IS NULL THEN\n        RETURN NEW;", "    IF TG_OP = 'INSERT' AND NEW.lifecycle_configuration IS NULL THEN\n        INSERT INTO storage.bucket_lifecycle_states (bucket_id) VALUES (NEW.id);\n        RETURN NEW;")
+          .replace("    IF TG_OP = 'INSERT' AND NEW.lifecycle_configuration IS NULL THEN\n        RETURN NEW;", "    IF TG_OP = 'INSERT' AND NEW.lifecycle_configuration IS NULL THEN\n        INSERT INTO storage.bucket_lifecycle_states VALUES (NEW.id);\n        RETURN NEW;")
         const d = montaT(VARIANTE)
         const [md5v, defv] = pg.psql(`select md5(prosrc) || '|' || md5(pg_get_functiondef(oid)) from pg_proc where oid = 'storage.wake_lifecycle_state()'::regprocedure`, d).out.split('|')
         const M1v = M1.split(`'${MD5_BUCKETS.wake_lifecycle_state}',`).join(`'${md5v}',`).split('def=326028b9d567ca2de47e9ecf67a4553b').join(`def=${defv}`)
@@ -1232,6 +1236,40 @@ alter table storage.objects drop constraint "objects_bucketId_fkey", add constra
           const d = montaT(extra), a = estado(d), r = pg.psql(M1, d)
           oraculo('MUT-12N', `${nombre}: aborta antes del INSERT «${dice}» y nada cambia`, !r.ok && r.err.includes(dice) && sinInsert(d) && estado(d) === a, err1(r))
         }
+      }
+
+      // 5 orden 1-249: la funcion FIJADA storage.reconcile_lifecycle_state (la llama wake_lifecycle_state por su nombre)
+      {
+        const q = s14(monta(SUPA))
+        oraculo('FIJADA', 's14: «buckets.funcion storage.reconcile_lifecycle_state | <firma> · fijada · acreditado (CTO 12-nov)» y el resumen sin acreditar 0', q.ok && q.out.split('\n').includes('disparador|buckets.funcion storage.reconcile_lifecycle_state|storage.reconcile_lifecycle_state(target_bucket_id text, policy_changed boolean) returns void · fijada · acreditado (CTO 12-nov)') && /sin acreditar: 0: todos acreditados/.test(q.out), q.out.split('\n').filter(l => /funcion|\(resumen\)/.test(l)).join(' / ') || q.err)
+        const FILA = "  ('storage.reconcile_lifecycle_state'::text, "
+        const quitada = M1.replace(FILA, "  ('storage.otra_que_no_existe'::text, ")
+        const otroMd5 = M1.replace("'568b64543cf9c6705d3ed7c41b63150d'::text,", `'${'0'.repeat(32)}'::text,`)
+        ver('control: los mutantes de la funcion fijada cambian exactamente su nombre en la lista o su md5', M1.split(FILA).length === 2 && quitada !== M1 && M1.split("'568b64543cf9c6705d3ed7c41b63150d'::text,").length === 2 && otroMd5.length === M1.length)
+        const CASOS = [
+          ['reconcile_lifecycle_state quitada de la lista (mutante)', quitada, '', ['buckets.funcion storage.reconcile_lifecycle_state (difiere: no esta en la lista de funciones fijadas']],
+          ['reconcile_lifecycle_state con otro md5 en la lista (mutante)', otroMd5, '', ['buckets.funcion storage.reconcile_lifecycle_state (difiere: md5)']],
+          ['reconcile_lifecycle_state con otro cuerpo (un espacio)', M1, `create or replace function storage.reconcile_lifecycle_state(target_bucket_id text, policy_changed boolean) returns void language plpgsql security definer set search_path = pg_catalog as $f$ begin return; end; $f$;`, ['buckets.funcion storage.reconcile_lifecycle_state (difiere: md5, atributos)']],
+          ['reconcile_lifecycle_state con EXECUTE para anon (otra ACL)', M1, `grant execute on function storage.reconcile_lifecycle_state(text, boolean) to anon;`, ['buckets.funcion storage.reconcile_lifecycle_state (difiere: acl)']],
+          ['reconcile_lifecycle_state SECURITY INVOKER', M1, `alter function storage.reconcile_lifecycle_state(text, boolean) security invoker;`, ['buckets.funcion storage.reconcile_lifecycle_state (difiere: seguridad, atributos)']],
+          ['reconcile_lifecycle_state con COST 7 (solo atributos)', M1, `alter function storage.reconcile_lifecycle_state(text, boolean) cost 7;`, ['buckets.funcion storage.reconcile_lifecycle_state (difiere: atributos)']],
+          ['reconcile_lifecycle_state de otro dueño', M1, `alter function storage.reconcile_lifecycle_state(text, boolean) owner to postgres;`, ['buckets.funcion storage.reconcile_lifecycle_state (difiere: dueño, acl)']],
+          ['reconcile_lifecycle_state borrada', M1, `drop function storage.reconcile_lifecycle_state(text, boolean);`, ['buckets.funcion storage.reconcile_lifecycle_state (difiere: falta)']],
+          ['otra sobrecarga de reconcile_lifecycle_state', M1, `create function storage.reconcile_lifecycle_state(x text) returns void language sql as $f$ select $f$; alter function storage.reconcile_lifecycle_state(text) owner to supabase_storage_admin;`, ['buckets.funcion storage.reconcile_lifecycle_state (difiere: firma']],
+        ]
+        for (const [nombre, m, extra, dice] of CASOS) {
+          const d = montaT(extra), a = estado(d), r = pg.psql(m, d)
+          oraculo('FIJADA', `${nombre}: mercado-001 aborta antes del INSERT (testigo sin consumir) nombrandola, y nada cambia`, !r.ok && r.err.includes('disparadores de storage NO ACREDITADOS: ') && dice.every(x => r.err.includes(x)) && sinInsert(d) && estado(d) === a, err1(r))
+          if (!extra) continue
+          const qq = s14(d)
+          oraculo('FIJADA', `s14: ${nombre} → NO ACREDITADO y PARAR`, qq.ok && qq.out.split('\n').some(l => l.startsWith('disparador|buckets.funcion storage.reconcile_lifecycle_state|storage.buckets · NO ACREDITADO (difiere: ')) && /^disparador\|\(resumen\)\|.*sin acreditar: [1-9]\d*: .*PARAR/m.test(qq.out), qq.out.split('\n').filter(l => /funcion|\(resumen\)/.test(l)).join(' / ') || qq.err)
+        }
+        // una llamada por nombre NUEVA en un disparador (aunque fuera acreditado): la funcion llamada tiene que estar fijada
+        const d = montaT(`create function storage.otra_llamada() returns void language sql as $f$ select $f$;
+create function storage.llama() returns trigger language plpgsql as $f$ begin perform storage.otra_llamada(); return new; end $f$;
+create trigger llama before update on storage.objects for each row execute function storage.llama();`)
+        const r = pg.psql(M1, d)
+        oraculo('FIJADA', 'un disparador que llama por su nombre a otra funcion de storage: aborta nombrando la llamada sin fijar (ademas del disparador fuera de lista)', !r.ok && r.err.includes('buckets.funcion storage.otra_llamada (difiere: no esta en la lista de funciones fijadas') && r.err.includes('llama (difiere: no esta en la lista acreditada)') && sinInsert(d), err1(r))
       }
 
       // 4 la vuelta atras (condicion 2, que NO esta en mercado-001: no tiene vuelta atras en SQL). Lo que veria un DELETE

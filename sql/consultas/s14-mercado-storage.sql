@@ -77,6 +77,11 @@
 --                 12-nov): cada uno «interno … · acreditado (s14e, 16-oct)» o
 --                 «(CTO 12-nov)»; uno de mas o uno de menos, NO ACREDITADO.
 --                 La fila «(internos)» los cuenta.
+--                 FIJADAS (CTO 12-nov, orden 1-249): las funciones que un
+--                 disparador llama por su nombre (reconcile_lifecycle_state),
+--                 con su ficha de la s14e del 12-nov (ACL incluida): «funcion …
+--                 · fijada · acreditado (CTO 12-nov)»; si difiere, falta, o hay
+--                 una llamada por nombre sin fijar, NO ACREDITADO y PARAR.
 --                 La fila «(reglas)» las cuenta. El resumen cuenta los dos
 --                 sitios y los sin acreditar (reglas incluidas): PARAR
 --   3 politica    cada politica de storage.objects: orden, PERMISSIVE o
@@ -380,6 +385,49 @@ internos_cuenta as (
                   and i.relacionada operator(pg_catalog.=) a.relacionada and i.disparo operator(pg_catalog.=) a.disparo)::pg_catalog.int4 n
     from internos_acreditados a
 ),
+-- CTO 12-nov (orden 1-249): FUNCIONES FIJADAS. Las que un disparador acreditado llama POR SU NOMBRE (storage.x( en su
+-- cuerpo: wake_lifecycle_state → reconcile_lifecycle_state) no son de ningun disparador y la lista de arriba no las ve.
+-- Cada una, con la ficha completa de la s14e del 12-nov (firma, md5 COMPLETO, lenguaje, SECURITY, dueño, proconfig,
+-- volatilidad y ACL); los atributos («def=»), del ensayo como los de las piezas del 12-nov: los confirma la s14g. Por
+-- nombre: TODAS las funciones de ese nombre tienen que coincidir (otra sobrecarga difiere en la firma); ninguna: falta.
+-- Y una llamada por nombre que NO esta en esta lista tambien es NO ACREDITADA (llamadas)
+fijadas_acreditadas (funcion, firma, md5, lenguaje, seguridad, dueno, proconfig, volatilidad, acl, atributos, cuando) as (values
+  ('storage.reconcile_lifecycle_state'::text, 'storage.reconcile_lifecycle_state(target_bucket_id text, policy_changed boolean) returns void'::text, '568b64543cf9c6705d3ed7c41b63150d'::text,
+   'plpgsql'::text, 'DEFINER'::text, 'supabase_storage_admin'::text, '{search_path=pg_catalog}'::text, 'v'::text, '{supabase_storage_admin=X/supabase_storage_admin,service_role=X/supabase_storage_admin}'::text,
+   'strict=false|leakproof=false|parallel=u|kind=f|retset=false|ret=void|nargs=2|modes=-|names={target_bucket_id,policy_changed}|defaults=-|ndefaults=0|cost=100|rows=0|def=271a57ecfb24df02a5d9100c2a801323'::text, 'CTO 12-nov'::text)
+),
+fijadas as (
+  select x.*, (x.difiere operator(pg_catalog.=) '') acreditado from (
+    select a.funcion, a.cuando, m.firma,
+           case when m.firma is null then 'falta'
+                else pg_catalog.concat_ws(', ',
+                       case when m.firma is distinct from a.firma then 'firma' end,
+                       case when m.md5 is distinct from a.md5 then 'md5' end,
+                       case when m.lenguaje is distinct from a.lenguaje then 'lenguaje' end,
+                       case when m.seguridad is distinct from a.seguridad then 'seguridad' end,
+                       case when m.dueno is distinct from a.dueno then 'dueño' end,
+                       case when m.proconfig is distinct from a.proconfig then 'proconfig' end,
+                       case when m.volatilidad is distinct from a.volatilidad then 'volatilidad' end,
+                       case when m.acl is distinct from a.acl then 'acl' end,
+                       case when m.atributos is distinct from a.atributos then 'atributos' end) end difiere
+      from fijadas_acreditadas a left join (
+        select pg_catalog.concat(n.nspname, '.', f.proname) funcion,
+               pg_catalog.concat(n.nspname, '.', f.proname, '(', pg_catalog.pg_get_function_identity_arguments(f.oid), ') returns ', pg_catalog.pg_get_function_result(f.oid)) firma,
+               pg_catalog.md5(coalesce(f.prosrc, '')) md5, l.lanname::text lenguaje, case when f.prosecdef then 'DEFINER' else 'INVOKER' end seguridad,
+               pg_catalog.pg_get_userbyid(f.proowner)::text dueno, coalesce(f.proconfig::text, '-') proconfig, f.provolatile::text volatilidad,
+               coalesce(f.proacl::text, '-') acl,
+               pg_catalog.concat_ws('|', pg_catalog.concat('strict=', f.proisstrict::pg_catalog.text), pg_catalog.concat('leakproof=', f.proleakproof::pg_catalog.text), pg_catalog.concat('parallel=', f.proparallel::pg_catalog.text), pg_catalog.concat('kind=', f.prokind::pg_catalog.text), pg_catalog.concat('retset=', f.proretset::pg_catalog.text), pg_catalog.concat('ret=', pg_catalog.format_type(f.prorettype, null)), pg_catalog.concat('nargs=', f.pronargs::pg_catalog.text), pg_catalog.concat('modes=', coalesce(f.proargmodes::pg_catalog.text, '-')), pg_catalog.concat('names=', coalesce(f.proargnames::pg_catalog.text, '-')), pg_catalog.concat('defaults=', coalesce(pg_catalog.pg_get_expr(f.proargdefaults, 0), '-')), pg_catalog.concat('ndefaults=', f.pronargdefaults::pg_catalog.text), pg_catalog.concat('cost=', f.procost::pg_catalog.text), pg_catalog.concat('rows=', f.prorows::pg_catalog.text), pg_catalog.concat('def=', case when f.prokind operator(pg_catalog.=) 'a' then '(agregado)' else pg_catalog.md5(pg_catalog.pg_get_functiondef(f.oid)) end)) atributos
+          from pg_catalog.pg_proc f join pg_catalog.pg_namespace n on n.oid = f.pronamespace join pg_catalog.pg_language l on l.oid = f.prolang
+         -- solo las de la lista; y pg_get_functiondef no admite agregados (el plan puede calcular la fila antes de filtrar)
+         where pg_catalog.concat(n.nspname, '.', f.proname) operator(pg_catalog.=) any (select a2.funcion from fijadas_acreditadas a2)) m
+        on m.funcion operator(pg_catalog.=) a.funcion) x
+),
+-- las funciones de storage que los cuerpos de los disparadores (los de la lista y los que no) llaman por su nombre
+-- (por el texto «storage.x(»: conservador, tambien cuenta un «INSERT INTO storage.t (columnas)»; falla cerrado)
+llamadas as (
+  select distinct pg_catalog.lower(m.x[1]) funcion
+    from fichas d, pg_catalog.regexp_matches(coalesce(d.prosrc, ''), '(storage\.[a-z_0-9]+)\s*\(', 'gi') m(x)
+),
 -- lo que no es un disparador de la lista y tampoco se acredita: (tabla, objeto, difiere)
 otros as (
   select g.tabla, pg_catalog.concat('regla ', g.nombre) objeto, pg_catalog.concat('regla ', g.detalle, ': no se acredita ninguna') difiere from reglas g
@@ -394,6 +442,12 @@ otros as (
          case when c.n operator(pg_catalog.=) 0 then pg_catalog.concat('falta (interno ', c.disparo, ' de la lista: ', c.cuando, ')')
               else pg_catalog.concat('repetido (', c.n, ' internos ', c.disparo, ' para una sola entrada de la lista: ', c.cuando, ')') end
     from internos_cuenta c where c.n operator(pg_catalog.<>) 1
+  union all
+  -- CTO 12-nov (orden 1-249): las funciones fijadas que no coinciden (o faltan), y las llamadas por nombre sin fijar
+  select 'buckets', pg_catalog.concat('funcion ', j.funcion), j.difiere from fijadas j where not j.acreditado
+  union all
+  select 'buckets', pg_catalog.concat('funcion ', l.funcion), 'no esta en la lista de funciones fijadas (la llama por su nombre un disparador de storage)'
+    from llamadas l where not exists (select 1 from fijadas_acreditadas a where a.funcion operator(pg_catalog.=) l.funcion)
 )
 -- <<< acreditados
 , m as (
@@ -587,6 +641,10 @@ select seccion, objeto, detalle from (
   select 2, 2, 'disparador', case when i.tabla = 'objects' then '' else 'buckets.' end || 'interno ' || i.funcion || ' · ' || i.restriccion,
          i.disparo || ' · relacionada=' || i.relacionada || ' · habilitado=' || i.habilitado || ' · lenguaje=' || i.lenguaje || ' · acreditado (' || i.cuando || ')'
     from internos_veredicto i where i.acreditado
+  union all
+  -- CTO 12-nov (orden 1-249): las funciones fijadas acreditadas (las que no, salen arriba, en otros)
+  select 2, 2, 'disparador', 'buckets.funcion ' || j.funcion, j.firma || ' · fijada · acreditado (' || j.cuando || ')'
+    from fijadas j where j.acreditado
   union all
   select 2, 2, 'disparador', '(internos)',
          'storage.objects: ' || (select count(*) from internos where tabla = 'objects') || ' · storage.buckets: ' || (select count(*) from internos where tabla = 'buckets')
