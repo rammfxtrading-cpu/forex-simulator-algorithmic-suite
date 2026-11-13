@@ -1,0 +1,61 @@
+seccion,objeto,detalle
+tabla,storage.buckets,relkind=r · dueño=supabase_storage_admin · columnas=14
+tabla,storage.objects,relkind=r · dueño=supabase_storage_admin · columnas=15
+columna,storage.buckets.id,text · clase=b · esquema del tipo=pg_catalog · not null · colacion=default
+columna,storage.buckets.name,text · clase=b · esquema del tipo=pg_catalog · not null · colacion=default
+columna,storage.buckets.owner,uuid · clase=b · esquema del tipo=pg_catalog
+columna,storage.buckets.created_at,timestamp with time zone · clase=b · esquema del tipo=pg_catalog · DEFAULT now()
+columna,storage.buckets.updated_at,timestamp with time zone · clase=b · esquema del tipo=pg_catalog · DEFAULT now()
+columna,storage.buckets.public,boolean · clase=b · esquema del tipo=pg_catalog · DEFAULT false
+columna,storage.buckets.avif_autodetection,boolean · clase=b · esquema del tipo=pg_catalog · DEFAULT false
+columna,storage.buckets.file_size_limit,bigint · clase=b · esquema del tipo=pg_catalog
+columna,storage.buckets.allowed_mime_types,text[] · clase=b · esquema del tipo=pg_catalog · colacion=default
+columna,storage.buckets.owner_id,text · clase=b · esquema del tipo=pg_catalog · colacion=default
+columna,storage.buckets.type,storage.buckettype · clase=e · esquema del tipo=storage · not null · DEFAULT 'STANDARD'::storage.buckettype
+columna,storage.buckets.versioning_status,text · clase=b · esquema del tipo=pg_catalog · not null · colacion=default · DEFAULT 'DISABLED'::text
+columna,storage.buckets.lifecycle_configuration,jsonb · clase=b · esquema del tipo=pg_catalog
+columna,storage.buckets.lifecycle_configuration_generation,uuid · clase=b · esquema del tipo=pg_catalog
+columna,storage.objects.id,uuid · clase=b · esquema del tipo=pg_catalog · not null · DEFAULT gen_random_uuid()
+columna,storage.objects.bucket_id,text · clase=b · esquema del tipo=pg_catalog · colacion=default
+columna,storage.objects.name,text · clase=b · esquema del tipo=pg_catalog · colacion=default
+columna,storage.objects.owner,uuid · clase=b · esquema del tipo=pg_catalog
+columna,storage.objects.created_at,timestamp with time zone · clase=b · esquema del tipo=pg_catalog · DEFAULT now()
+columna,storage.objects.updated_at,timestamp with time zone · clase=b · esquema del tipo=pg_catalog · DEFAULT now()
+columna,storage.objects.last_accessed_at,timestamp with time zone · clase=b · esquema del tipo=pg_catalog · DEFAULT now()
+columna,storage.objects.metadata,jsonb · clase=b · esquema del tipo=pg_catalog
+columna,storage.objects.path_tokens,"text[] · clase=b · esquema del tipo=pg_catalog · colacion=default · GENERADA=s · expresion string_to_array(name, '/'::text)"
+columna,storage.objects.version,text · clase=b · esquema del tipo=pg_catalog · colacion=default
+columna,storage.objects.owner_id,text · clase=b · esquema del tipo=pg_catalog · colacion=default
+columna,storage.objects.user_metadata,jsonb · clase=b · esquema del tipo=pg_catalog
+columna,storage.objects.archived_at,timestamp with time zone · clase=b · esquema del tipo=pg_catalog
+columna,storage.objects.is_delete_marker,boolean · clase=b · esquema del tipo=pg_catalog · not null · DEFAULT false
+columna,storage.objects.is_versioned,boolean · clase=b · esquema del tipo=pg_catalog · not null · DEFAULT false
+restriccion,storage.buckets · buckets_lifecycle_configuration_pair_check,tipo=c · CHECK (((lifecycle_configuration IS NULL) = (lifecycle_configuration_generation IS NULL))) · validada=true · diferible=false · sin herencia=false
+restriccion,storage.buckets · buckets_lifecycle_configuration_shape_check,"tipo=c · CHECK (((lifecycle_configuration IS NULL) OR ((jsonb_typeof(lifecycle_configuration) = 'object'::text) AND (lifecycle_configuration ? 'rules'::text) AND
+CASE
+    WHEN (jsonb_typeof((lifecycle_configuration -> 'rules'::text)) = 'array'::text) THEN ((jsonb_array_length((lifecycle_configuration -> 'rules'::text)) >= 1) AND (jsonb_array_length((lifecycle_configuration -> 'rules'::text)) <= 1000))
+    ELSE false
+END))) · validada=true · diferible=false · sin herencia=false"
+restriccion,storage.buckets · buckets_lifecycle_configuration_standard_only_check,tipo=c · CHECK (((type = 'STANDARD'::storage.buckettype) OR ((lifecycle_configuration IS NULL) AND (lifecycle_configuration_generation IS NULL)))) · validada=true · diferible=false · sin herencia=false
+restriccion,storage.buckets · buckets_pkey,tipo=p · PRIMARY KEY (id) · validada=true · diferible=false · sin herencia=true
+restriccion,storage.buckets · buckets_versioning_standard_only_check,tipo=c · CHECK (((type = 'STANDARD'::storage.buckettype) OR (versioning_status = 'DISABLED'::text))) · validada=true · diferible=false · sin herencia=false
+restriccion,storage.buckets · buckets_versioning_status_check,"tipo=c · CHECK ((versioning_status = ANY (ARRAY['DISABLED'::text, 'ENABLED'::text, 'SUSPENDED'::text]))) · validada=true · diferible=false · sin herencia=false"
+restriccion,storage.objects · objects_bucketId_fkey,tipo=f · FOREIGN KEY (bucket_id) REFERENCES storage.buckets(id) · validada=true · diferible=false · sin herencia=true
+restriccion,storage.objects · objects_pkey,tipo=p · PRIMARY KEY (id) · validada=true · diferible=false · sin herencia=true
+indice,storage.buckets · bname,CREATE UNIQUE INDEX bname ON storage.buckets USING btree (name) · unico=true · primario=false · valido=true
+indice,storage.buckets · buckets_pkey,CREATE UNIQUE INDEX buckets_pkey ON storage.buckets USING btree (id) · unico=true · primario=true · valido=true
+indice,storage.objects · idx_objects_bucket_id_name,"CREATE INDEX idx_objects_bucket_id_name ON storage.objects USING btree (bucket_id, name COLLATE ""C"") · unico=false · primario=false · valido=true"
+indice,storage.objects · idx_objects_bucket_id_name_lower,"CREATE INDEX idx_objects_bucket_id_name_lower ON storage.objects USING btree (bucket_id, lower(name) COLLATE ""C"") · CON EXPRESION · unico=false · primario=false · valido=true"
+indice,storage.objects · idx_objects_current_version,"CREATE UNIQUE INDEX idx_objects_current_version ON storage.objects USING btree (bucket_id, name COLLATE ""C"") WHERE (archived_at IS NULL) · CON PREDICADO · unico=true · primario=false · valido=true"
+indice,storage.objects · idx_objects_delete_markers,"CREATE INDEX idx_objects_delete_markers ON storage.objects USING btree (bucket_id, name COLLATE ""C"") WHERE is_delete_marker · CON PREDICADO · unico=false · primario=false · valido=true"
+indice,storage.objects · idx_objects_null_version,"CREATE UNIQUE INDEX idx_objects_null_version ON storage.objects USING btree (bucket_id, name COLLATE ""C"") WHERE (NOT is_versioned) · CON PREDICADO · unico=true · primario=false · valido=true"
+indice,storage.objects · name_prefix_search,CREATE INDEX name_prefix_search ON storage.objects USING btree (name text_pattern_ops) · unico=false · primario=false · valido=true
+indice,storage.objects · objects_archived_due_idx,"CREATE INDEX objects_archived_due_idx ON storage.objects USING btree (bucket_id, archived_at, name COLLATE ""C"") INCLUDE (id, version, is_delete_marker) WHERE (archived_at IS NOT NULL) · CON PREDICADO · unico=false · primario=false · valido=true"
+indice,storage.objects · objects_archived_order_uq,"CREATE UNIQUE INDEX objects_archived_order_uq ON storage.objects USING btree (bucket_id, name COLLATE ""C"", archived_at) WHERE (archived_at IS NOT NULL) · CON PREDICADO · unico=true · primario=false · valido=true"
+indice,storage.objects · objects_bucket_id_name_version_key,"CREATE UNIQUE INDEX objects_bucket_id_name_version_key ON storage.objects USING btree (bucket_id, name COLLATE ""C"", version) NULLS NOT DISTINCT · unico=true · primario=false · valido=true"
+indice,storage.objects · objects_pkey,CREATE UNIQUE INDEX objects_pkey ON storage.objects USING btree (id) · unico=true · primario=true · valido=true
+tipo,storage.buckettype,"clase=e · esquema=storage · dueño=supabase_storage_admin · etiquetas={STANDARD,ANALYTICS,VECTOR}"
+llama,restriccion · storage.objects · objects_bucketId_fkey,"relacion → storage.buckets_pkey (relkind=i, dueño=supabase_storage_admin)"
+resumen,clases,restricciones=8 · defaults=12 · generadas=1 · indices=12 · con expresion o predicado=6 · tipos fuera de pg_catalog=1 · restricciones de dominio=0
+resumen,funciones,0 funciones llamadas (no del sistema) · fuera de pg_catalog: 0
+FIN,s14h,consulta

@@ -137,6 +137,13 @@
 --     le filtra la RLS (superusuario o BYPASSRLS, como el postgres de s06);
 --     si no, aborta: no se puede comprobar. La VUELTA ATRAS (condicion 2) no
 --     esta aqui: mercado-001 no tiene vuelta atras en SQL (se deja inerte).
+--   · EXPRESIONES (CTO 13-nov, orden 1-251; hallazgo del revisor interno del
+--     r4p): CHECK, DEFAULT, columnas generadas, indices de expresion o de
+--     predicado, tipos y dominios de storage.buckets y storage.objects, y lo
+--     que llaman (pg_depend), por LISTA EXACTA de la s14h del 13-nov; una
+--     pieza de mas, de menos o distinta, o una funcion que no sea del sistema
+--     llamada por una expresion, aborta antes del INSERT: «expresiones de
+--     storage NO ACREDITADAS …». Despues de las guardas del tipo y del enum.
 --   · ENUM (E2R8-02, CTO 15-oct): antes del INSERT, el array EXACTO de
 --     etiquetas de storage.buckettype en el orden de enumsortorder tiene que
 --     ser {STANDARD,ANALYTICS,VECTOR} (s14d); si no, aborta: «el enum
@@ -190,6 +197,7 @@ declare
   ajuste_inicio text;
   ajuste_previo text;
   no_acreditados text;
+  expresiones_no text;
   creada jsonb;
 begin
   -- E2R2-01: contexto de resolucion fijo antes de inspeccionar nada; E2R2-02: esperas acotadas
@@ -348,9 +356,12 @@ select (select c.problemas from ctx c) problemas,
   -- E2R7-01 (Astra r7, CTO 15-oct): ANTES de tocar storage.buckets (su INSERT dispara los de INSERT), cada disparador
   -- de la lista acreditada tiene que coincidir en todo con su ficha: definicion, habilitado, md5 y el contexto de la
   -- funcion (lenguaje, SECURITY, dueño, proconfig, volatilidad, firma). El bloque es el mismo texto que en s14
-  select string_agg(case when v.tabla = 'objects' then v.nombre else 'buckets.' || v.nombre end || ' (difiere: ' || v.difiere || ')', ', ' order by v.tabla, v.nombre)
-    into no_acreditados
-    from (with
+  -- CTO 13-nov (orden 1-251): la misma consulta da tambien las expresiones no acreditadas (tabla = 'expresion'); su
+  -- aborto va despues de las guardas del tipo y del enum, y antes del INSERT
+  select string_agg(case when v.tabla = 'objects' then v.nombre else 'buckets.' || v.nombre end || ' (difiere: ' || v.difiere || ')', ', ' order by v.tabla, v.nombre) filter (where v.tabla <> 'expresion'),
+         string_agg(v.nombre || ' (difiere: ' || v.difiere || ')', ', ' order by v.nombre, v.difiere) filter (where v.tabla = 'expresion')
+    into no_acreditados, expresiones_no
+    from (with recursive
 -- >>> acreditados (identico en sql/mercado-001-bucket.sql y sql/consultas/s14-mercado-storage.sql)
 -- Los disparadores que el CTO ha acreditado (14-oct, s14b y s14c de produccion: estandar de Supabase y sin efectos
 -- externos), cada uno con la FICHA COMPLETA de la funcion a la que apunta (tgfoid, no por nombre): md5 COMPLETO del
@@ -569,6 +580,181 @@ llamadas as (
   select distinct pg_catalog.lower(m.x[1]) funcion
     from fichas d, pg_catalog.regexp_matches(coalesce(d.prosrc, ''), '(storage\.[a-z_0-9]+)\s*\(', 'gi') m(x)
 ),
+-- CTO 13-nov (orden 1-251; hallazgo del revisor interno del r4p): LO QUE EJECUTA UN INSERT SIN SER DISPARADOR NI
+-- REGLA. Un CHECK, un DEFAULT, una columna generada, un indice de expresion o de predicado, un dominio o un tipo con
+-- funciones propias corren con el INSERT del bucket (o con el del centinela de la sonda). Se acredita por LISTA EXACTA,
+-- por clase, lo que midio la s14h de produccion del 13-nov (sql/consultas/salidas/s14h-expresiones-storage-2026-11-13.csv):
+-- tabla (dueño y numero de columnas), columna (tipo, NOT NULL, colacion, identidad, generada y DEFAULT o expresion),
+-- restriccion (pg_get_constraintdef), indice (pg_get_indexdef), tipo fuera de pg_catalog y restriccion de dominio, y
+-- «llama» (lo que cada expresion llama segun pg_depend: funciones, operadores y relaciones). Las filas son las de la
+-- s14h, texto a texto (la misma construccion). Una de mas, una de menos o una distinta: NO ACREDITADA. En produccion
+-- ninguna expresion llama a una funcion que no sea del sistema: cualquiera que aparezca es una fila de mas y aborta.
+-- LIMITE (el de la s14h): lo del sistema (now(), nextval(), los operadores de initdb) no esta en pg_depend; se ve en el
+-- texto de la columna, la restriccion o el indice, que tambien se compara
+xp_acreditadas (seccion, objeto, detalle) as (values
+  ('tabla'::text, 'storage.buckets'::text, 'relkind=r · dueño=supabase_storage_admin · columnas=14'::text),
+  ('tabla', 'storage.objects', 'relkind=r · dueño=supabase_storage_admin · columnas=15'),
+  ('columna', 'storage.buckets.id', 'text · clase=b · esquema del tipo=pg_catalog · not null · colacion=default'),
+  ('columna', 'storage.buckets.name', 'text · clase=b · esquema del tipo=pg_catalog · not null · colacion=default'),
+  ('columna', 'storage.buckets.owner', 'uuid · clase=b · esquema del tipo=pg_catalog'),
+  ('columna', 'storage.buckets.created_at', 'timestamp with time zone · clase=b · esquema del tipo=pg_catalog · DEFAULT now()'),
+  ('columna', 'storage.buckets.updated_at', 'timestamp with time zone · clase=b · esquema del tipo=pg_catalog · DEFAULT now()'),
+  ('columna', 'storage.buckets.public', 'boolean · clase=b · esquema del tipo=pg_catalog · DEFAULT false'),
+  ('columna', 'storage.buckets.avif_autodetection', 'boolean · clase=b · esquema del tipo=pg_catalog · DEFAULT false'),
+  ('columna', 'storage.buckets.file_size_limit', 'bigint · clase=b · esquema del tipo=pg_catalog'),
+  ('columna', 'storage.buckets.allowed_mime_types', 'text[] · clase=b · esquema del tipo=pg_catalog · colacion=default'),
+  ('columna', 'storage.buckets.owner_id', 'text · clase=b · esquema del tipo=pg_catalog · colacion=default'),
+  ('columna', 'storage.buckets.type', 'storage.buckettype · clase=e · esquema del tipo=storage · not null · DEFAULT ''STANDARD''::storage.buckettype'),
+  ('columna', 'storage.buckets.versioning_status', 'text · clase=b · esquema del tipo=pg_catalog · not null · colacion=default · DEFAULT ''DISABLED''::text'),
+  ('columna', 'storage.buckets.lifecycle_configuration', 'jsonb · clase=b · esquema del tipo=pg_catalog'),
+  ('columna', 'storage.buckets.lifecycle_configuration_generation', 'uuid · clase=b · esquema del tipo=pg_catalog'),
+  ('columna', 'storage.objects.id', 'uuid · clase=b · esquema del tipo=pg_catalog · not null · DEFAULT gen_random_uuid()'),
+  ('columna', 'storage.objects.bucket_id', 'text · clase=b · esquema del tipo=pg_catalog · colacion=default'),
+  ('columna', 'storage.objects.name', 'text · clase=b · esquema del tipo=pg_catalog · colacion=default'),
+  ('columna', 'storage.objects.owner', 'uuid · clase=b · esquema del tipo=pg_catalog'),
+  ('columna', 'storage.objects.created_at', 'timestamp with time zone · clase=b · esquema del tipo=pg_catalog · DEFAULT now()'),
+  ('columna', 'storage.objects.updated_at', 'timestamp with time zone · clase=b · esquema del tipo=pg_catalog · DEFAULT now()'),
+  ('columna', 'storage.objects.last_accessed_at', 'timestamp with time zone · clase=b · esquema del tipo=pg_catalog · DEFAULT now()'),
+  ('columna', 'storage.objects.metadata', 'jsonb · clase=b · esquema del tipo=pg_catalog'),
+  ('columna', 'storage.objects.path_tokens', 'text[] · clase=b · esquema del tipo=pg_catalog · colacion=default · GENERADA=s · expresion string_to_array(name, ''/''::text)'),
+  ('columna', 'storage.objects.version', 'text · clase=b · esquema del tipo=pg_catalog · colacion=default'),
+  ('columna', 'storage.objects.owner_id', 'text · clase=b · esquema del tipo=pg_catalog · colacion=default'),
+  ('columna', 'storage.objects.user_metadata', 'jsonb · clase=b · esquema del tipo=pg_catalog'),
+  ('columna', 'storage.objects.archived_at', 'timestamp with time zone · clase=b · esquema del tipo=pg_catalog'),
+  ('columna', 'storage.objects.is_delete_marker', 'boolean · clase=b · esquema del tipo=pg_catalog · not null · DEFAULT false'),
+  ('columna', 'storage.objects.is_versioned', 'boolean · clase=b · esquema del tipo=pg_catalog · not null · DEFAULT false'),
+  ('restriccion', 'storage.buckets · buckets_lifecycle_configuration_pair_check', 'tipo=c · CHECK (((lifecycle_configuration IS NULL) = (lifecycle_configuration_generation IS NULL))) · validada=true · diferible=false · sin herencia=false'),
+  ('restriccion', 'storage.buckets · buckets_lifecycle_configuration_shape_check', 'tipo=c · CHECK (((lifecycle_configuration IS NULL) OR ((jsonb_typeof(lifecycle_configuration) = ''object''::text) AND (lifecycle_configuration ? ''rules''::text) AND
+CASE
+    WHEN (jsonb_typeof((lifecycle_configuration -> ''rules''::text)) = ''array''::text) THEN ((jsonb_array_length((lifecycle_configuration -> ''rules''::text)) >= 1) AND (jsonb_array_length((lifecycle_configuration -> ''rules''::text)) <= 1000))
+    ELSE false
+END))) · validada=true · diferible=false · sin herencia=false'),
+  ('restriccion', 'storage.buckets · buckets_lifecycle_configuration_standard_only_check', 'tipo=c · CHECK (((type = ''STANDARD''::storage.buckettype) OR ((lifecycle_configuration IS NULL) AND (lifecycle_configuration_generation IS NULL)))) · validada=true · diferible=false · sin herencia=false'),
+  ('restriccion', 'storage.buckets · buckets_pkey', 'tipo=p · PRIMARY KEY (id) · validada=true · diferible=false · sin herencia=true'),
+  ('restriccion', 'storage.buckets · buckets_versioning_standard_only_check', 'tipo=c · CHECK (((type = ''STANDARD''::storage.buckettype) OR (versioning_status = ''DISABLED''::text))) · validada=true · diferible=false · sin herencia=false'),
+  ('restriccion', 'storage.buckets · buckets_versioning_status_check', 'tipo=c · CHECK ((versioning_status = ANY (ARRAY[''DISABLED''::text, ''ENABLED''::text, ''SUSPENDED''::text]))) · validada=true · diferible=false · sin herencia=false'),
+  ('restriccion', 'storage.objects · objects_bucketId_fkey', 'tipo=f · FOREIGN KEY (bucket_id) REFERENCES storage.buckets(id) · validada=true · diferible=false · sin herencia=true'),
+  ('restriccion', 'storage.objects · objects_pkey', 'tipo=p · PRIMARY KEY (id) · validada=true · diferible=false · sin herencia=true'),
+  ('indice', 'storage.buckets · bname', 'CREATE UNIQUE INDEX bname ON storage.buckets USING btree (name) · unico=true · primario=false · valido=true'),
+  ('indice', 'storage.buckets · buckets_pkey', 'CREATE UNIQUE INDEX buckets_pkey ON storage.buckets USING btree (id) · unico=true · primario=true · valido=true'),
+  ('indice', 'storage.objects · idx_objects_bucket_id_name', 'CREATE INDEX idx_objects_bucket_id_name ON storage.objects USING btree (bucket_id, name COLLATE "C") · unico=false · primario=false · valido=true'),
+  ('indice', 'storage.objects · idx_objects_bucket_id_name_lower', 'CREATE INDEX idx_objects_bucket_id_name_lower ON storage.objects USING btree (bucket_id, lower(name) COLLATE "C") · CON EXPRESION · unico=false · primario=false · valido=true'),
+  ('indice', 'storage.objects · idx_objects_current_version', 'CREATE UNIQUE INDEX idx_objects_current_version ON storage.objects USING btree (bucket_id, name COLLATE "C") WHERE (archived_at IS NULL) · CON PREDICADO · unico=true · primario=false · valido=true'),
+  ('indice', 'storage.objects · idx_objects_delete_markers', 'CREATE INDEX idx_objects_delete_markers ON storage.objects USING btree (bucket_id, name COLLATE "C") WHERE is_delete_marker · CON PREDICADO · unico=false · primario=false · valido=true'),
+  ('indice', 'storage.objects · idx_objects_null_version', 'CREATE UNIQUE INDEX idx_objects_null_version ON storage.objects USING btree (bucket_id, name COLLATE "C") WHERE (NOT is_versioned) · CON PREDICADO · unico=true · primario=false · valido=true'),
+  ('indice', 'storage.objects · name_prefix_search', 'CREATE INDEX name_prefix_search ON storage.objects USING btree (name text_pattern_ops) · unico=false · primario=false · valido=true'),
+  ('indice', 'storage.objects · objects_archived_due_idx', 'CREATE INDEX objects_archived_due_idx ON storage.objects USING btree (bucket_id, archived_at, name COLLATE "C") INCLUDE (id, version, is_delete_marker) WHERE (archived_at IS NOT NULL) · CON PREDICADO · unico=false · primario=false · valido=true'),
+  ('indice', 'storage.objects · objects_archived_order_uq', 'CREATE UNIQUE INDEX objects_archived_order_uq ON storage.objects USING btree (bucket_id, name COLLATE "C", archived_at) WHERE (archived_at IS NOT NULL) · CON PREDICADO · unico=true · primario=false · valido=true'),
+  ('indice', 'storage.objects · objects_bucket_id_name_version_key', 'CREATE UNIQUE INDEX objects_bucket_id_name_version_key ON storage.objects USING btree (bucket_id, name COLLATE "C", version) NULLS NOT DISTINCT · unico=true · primario=false · valido=true'),
+  ('indice', 'storage.objects · objects_pkey', 'CREATE UNIQUE INDEX objects_pkey ON storage.objects USING btree (id) · unico=true · primario=true · valido=true'),
+  ('tipo', 'storage.buckettype', 'clase=e · esquema=storage · dueño=supabase_storage_admin · etiquetas={STANDARD,ANALYTICS,VECTOR}'),
+  ('llama', 'restriccion · storage.objects · objects_bucketId_fkey', 'relacion → storage.buckets_pkey (relkind=i, dueño=supabase_storage_admin)')
+),
+xp_rel as (
+  select c.oid, c.relname::text tabla from pg_catalog.pg_class c
+   where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('storage.objects')]::pg_catalog.oid[])
+),
+xp_col as (
+  select r.tabla, a.attnum, a.attname::text columna, a.atttypid, a.atttypmod, a.attnotnull, a.attidentity::text identidad,
+         a.attgenerated::text generada, a.attcollation, a.attrelid
+    from xp_rel r join pg_catalog.pg_attribute a on a.attrelid operator(pg_catalog.=) r.oid and a.attnum operator(pg_catalog.>) 0 and not a.attisdropped
+),
+xp_tipos (oid) as (
+  select c.atttypid from xp_col c
+  union
+  select x.y from xp_tipos t join pg_catalog.pg_type ty on ty.oid operator(pg_catalog.=) t.oid,
+         lateral (values (case when ty.typbasetype operator(pg_catalog.<>) '0'::pg_catalog.oid then ty.typbasetype end), (case when ty.typelem operator(pg_catalog.<>) '0'::pg_catalog.oid then ty.typelem end)) x(y)
+   where x.y is not null
+),
+xp_obj as (
+  select 'restriccion'::text clase, 'pg_catalog.pg_constraint'::pg_catalog.regclass::pg_catalog.oid cat, k.oid, r.tabla, k.conname::text nombre
+    from xp_rel r join pg_catalog.pg_constraint k on k.conrelid operator(pg_catalog.=) r.oid
+  union all
+  select case when a.attgenerated operator(pg_catalog.<>) '' then 'generada' else 'default' end, 'pg_catalog.pg_attrdef'::pg_catalog.regclass::pg_catalog.oid, d.oid, r.tabla, a.attname::text
+    from xp_rel r join pg_catalog.pg_attrdef d on d.adrelid operator(pg_catalog.=) r.oid
+         join pg_catalog.pg_attribute a on a.attrelid operator(pg_catalog.=) d.adrelid and a.attnum operator(pg_catalog.=) d.adnum
+  union all
+  select 'indice', 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid, i.indexrelid, r.tabla, ic.relname::text
+    from xp_rel r join pg_catalog.pg_index i on i.indrelid operator(pg_catalog.=) r.oid join pg_catalog.pg_class ic on ic.oid operator(pg_catalog.=) i.indexrelid
+  union all
+  select 'tipo', 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid, t.oid, '-', pg_catalog.format_type(t.oid, null)
+    from xp_tipos t join pg_catalog.pg_type ty on ty.oid operator(pg_catalog.=) t.oid where ty.typnamespace operator(pg_catalog.<>) 'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid
+  union all
+  select 'restriccion de dominio', 'pg_catalog.pg_constraint'::pg_catalog.regclass::pg_catalog.oid, k.oid, pg_catalog.format_type(k.contypid, null), k.conname::text
+    from xp_tipos t join pg_catalog.pg_constraint k on k.contypid operator(pg_catalog.=) t.oid
+),
+xp_dep as (
+  select e.clase, e.tabla, e.nombre, 'funcion'::text via, d.refobjid fn, null::pg_catalog.oid rl
+    from xp_obj e join pg_catalog.pg_depend d on d.classid operator(pg_catalog.=) e.cat and d.objid operator(pg_catalog.=) e.oid and d.refclassid operator(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass::pg_catalog.oid
+  union
+  select e.clase, e.tabla, e.nombre, pg_catalog.concat('operador ', o.oprnamespace::pg_catalog.regnamespace::text, '.', o.oprname), o.oprcode::pg_catalog.oid, null
+    from xp_obj e join pg_catalog.pg_depend d on d.classid operator(pg_catalog.=) e.cat and d.objid operator(pg_catalog.=) e.oid and d.refclassid operator(pg_catalog.=) 'pg_catalog.pg_operator'::pg_catalog.regclass::pg_catalog.oid
+         join pg_catalog.pg_operator o on o.oid operator(pg_catalog.=) d.refobjid
+  union
+  select e.clase, e.tabla, e.nombre, 'relacion', null, d.refobjid
+    from xp_obj e join pg_catalog.pg_depend d on d.classid operator(pg_catalog.=) e.cat and d.objid operator(pg_catalog.=) e.oid and d.refclassid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid
+   where not exists (select 1 from xp_rel r where r.oid operator(pg_catalog.=) d.refobjid)
+),
+xp_ficha as (
+  select p.oid,
+         pg_catalog.concat(n.nspname, '.', p.proname, '(', pg_catalog.pg_get_function_identity_arguments(p.oid), ') returns ', coalesce(pg_catalog.pg_get_function_result(p.oid), '-'),
+           ' · ', l.lanname, ' · SECURITY ', case when p.prosecdef then 'DEFINER' else 'INVOKER' end, ' · dueño=', pg_catalog.pg_get_userbyid(p.proowner),
+           ' · proconfig=', coalesce(p.proconfig::text, '-'), ' · volatilidad=', p.provolatile::text, ' · prokind=', p.prokind::text,
+           ' · md5 del cuerpo ', pg_catalog.left(pg_catalog.md5(coalesce(p.prosrc, '')), 12), ' (completo ', pg_catalog.md5(coalesce(p.prosrc, '')), ')') texto
+    from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) p.pronamespace join pg_catalog.pg_language l on l.oid operator(pg_catalog.=) p.prolang
+   where exists (select 1 from xp_dep x where x.fn operator(pg_catalog.=) p.oid)
+),
+-- las filas de la s14h, la misma construccion (con concat y operadores calificados)
+xp_filas (seccion, objeto, detalle) as (
+  select 'tabla', pg_catalog.concat('storage.', r.tabla),
+         pg_catalog.concat('relkind=', c.relkind::text, ' · dueño=', pg_catalog.pg_get_userbyid(c.relowner), ' · columnas=', (select pg_catalog.count(*) from xp_col x where x.tabla operator(pg_catalog.=) r.tabla))
+    from xp_rel r join pg_catalog.pg_class c on c.oid operator(pg_catalog.=) r.oid
+  union all
+  select 'columna', pg_catalog.concat('storage.', x.tabla, '.', x.columna),
+         pg_catalog.concat(pg_catalog.format_type(x.atttypid, x.atttypmod), ' · clase=', ty.typtype::text, ' · esquema del tipo=', ty.typnamespace::pg_catalog.regnamespace::text,
+           case when x.attnotnull then ' · not null' else '' end,
+           case when x.attcollation operator(pg_catalog.<>) '0'::pg_catalog.oid then pg_catalog.concat(' · colacion=', (select co.collname::text from pg_catalog.pg_collation co where co.oid operator(pg_catalog.=) x.attcollation)) else '' end,
+           case when x.identidad operator(pg_catalog.<>) '' then pg_catalog.concat(' · identidad=', x.identidad) else '' end,
+           case when x.generada operator(pg_catalog.<>) '' then pg_catalog.concat(' · GENERADA=', x.generada) else '' end,
+           case when d.adbin is null then '' else pg_catalog.concat(case when x.generada operator(pg_catalog.<>) '' then ' · expresion ' else ' · DEFAULT ' end, pg_catalog.pg_get_expr(d.adbin, d.adrelid)) end)
+    from xp_col x join pg_catalog.pg_type ty on ty.oid operator(pg_catalog.=) x.atttypid
+         left join pg_catalog.pg_attrdef d on d.adrelid operator(pg_catalog.=) x.attrelid and d.adnum operator(pg_catalog.=) x.attnum
+  union all
+  select 'restriccion', pg_catalog.concat('storage.', r.tabla, ' · ', k.conname),
+         pg_catalog.concat('tipo=', k.contype::text, ' · ', pg_catalog.pg_get_constraintdef(k.oid), ' · validada=', k.convalidated::text,
+           ' · diferible=', k.condeferrable::text, case when k.condeferred then ' (inicialmente diferida)' else '' end, ' · sin herencia=', k.connoinherit::text)
+    from xp_rel r join pg_catalog.pg_constraint k on k.conrelid operator(pg_catalog.=) r.oid
+  union all
+  select 'indice', pg_catalog.concat('storage.', r.tabla, ' · ', ic.relname),
+         pg_catalog.concat(pg_catalog.pg_get_indexdef(i.indexrelid), case when i.indexprs is not null then ' · CON EXPRESION' else '' end,
+           case when i.indpred is not null then ' · CON PREDICADO' else '' end,
+           ' · unico=', i.indisunique::text, ' · primario=', i.indisprimary::text, ' · valido=', i.indisvalid::text)
+    from xp_rel r join pg_catalog.pg_index i on i.indrelid operator(pg_catalog.=) r.oid join pg_catalog.pg_class ic on ic.oid operator(pg_catalog.=) i.indexrelid
+  union all
+  select 'tipo', pg_catalog.format_type(t.oid, null),
+         pg_catalog.concat('clase=', ty.typtype::text, ' · esquema=', ty.typnamespace::pg_catalog.regnamespace::text, ' · dueño=', pg_catalog.pg_get_userbyid(ty.typowner),
+           case when ty.typtype operator(pg_catalog.=) 'd' then pg_catalog.concat(' · base=', pg_catalog.format_type(ty.typbasetype, ty.typtypmod), case when ty.typnotnull then ' · not null' else '' end,
+                                                         ' · DEFAULT ', coalesce(pg_catalog.pg_get_expr(ty.typdefaultbin, 0), '-')) else '' end,
+           case when ty.typtype operator(pg_catalog.=) 'e' then pg_catalog.concat(' · etiquetas=', coalesce((select pg_catalog.array_agg(v.enumlabel::text order by v.enumsortorder) from pg_catalog.pg_enum v where v.enumtypid operator(pg_catalog.=) t.oid)::text, '{}')) else '' end)
+    from xp_tipos t join pg_catalog.pg_type ty on ty.oid operator(pg_catalog.=) t.oid where ty.typnamespace operator(pg_catalog.<>) 'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid
+  union all
+  select 'restriccion de dominio', pg_catalog.concat(pg_catalog.format_type(k.contypid, null), ' · ', k.conname),
+         pg_catalog.concat('tipo=', k.contype::text, ' · ', pg_catalog.pg_get_constraintdef(k.oid), ' · validada=', k.convalidated::text)
+    from xp_tipos t join pg_catalog.pg_constraint k on k.contypid operator(pg_catalog.=) t.oid
+  union all
+  select 'llama', pg_catalog.concat(x.clase, ' · ', case when x.clase operator(pg_catalog.=) any (array['restriccion', 'default', 'generada', 'indice']) then pg_catalog.concat('storage.', x.tabla, ' · ')
+                                                        when x.tabla operator(pg_catalog.=) '-' then '' else pg_catalog.concat(x.tabla, ' · ') end, x.nombre),
+         pg_catalog.concat(x.via, ' → ', coalesce(f.texto, case when x.rl is not null then (select pg_catalog.format('%I.%I (relkind=%s, dueño=%s)', (select n.nspname from pg_catalog.pg_namespace n where n.oid operator(pg_catalog.=) c.relnamespace), c.relname, c.relkind::text, pg_catalog.pg_get_userbyid(c.relowner)) from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) x.rl) else '-' end))
+    from xp_dep x left join xp_ficha f on f.oid operator(pg_catalog.=) x.fn
+),
+-- la diferencia, en las dos direcciones, fila a fila (seccion, objeto y detalle)
+xp_diferencias (seccion, objeto, difiere) as (
+  select f.seccion, f.objeto, pg_catalog.concat('no esta en la lista de la s14h del 13-nov: ', pg_catalog.left(f.detalle, 200))
+    from xp_filas f where not exists (select 1 from xp_acreditadas a where a.seccion operator(pg_catalog.=) f.seccion and a.objeto operator(pg_catalog.=) f.objeto and a.detalle operator(pg_catalog.=) f.detalle)
+  union all
+  select a.seccion, a.objeto, pg_catalog.concat('falta o es distinta; la s14h del 13-nov midio: ', pg_catalog.left(a.detalle, 200))
+    from xp_acreditadas a where not exists (select 1 from xp_filas f where a.seccion operator(pg_catalog.=) f.seccion and a.objeto operator(pg_catalog.=) f.objeto and a.detalle operator(pg_catalog.=) f.detalle)
+),
 -- lo que no es un disparador de la lista y tampoco se acredita: (tabla, objeto, difiere)
 otros as (
   select g.tabla, pg_catalog.concat('regla ', g.nombre) objeto, pg_catalog.concat('regla ', g.detalle, ': no se acredita ninguna') difiere from reglas g
@@ -596,7 +782,9 @@ select v.tabla, v.nombre, v.difiere from veredictos v
  union all
 select f.tabla, f.nombre, 'falta' from faltan f
  union all
-select o.tabla, o.objeto, o.difiere from otros o) v;
+select o.tabla, o.objeto, o.difiere from otros o
+ union all
+select 'expresion', x.seccion || ' ' || x.objeto, x.difiere from xp_diferencias x) v;
   if no_acreditados is not null then
     raise exception 'mercado-001: disparadores de storage NO ACREDITADOS: %. Su ficha, en s14; re-acreditar con el CTO; no se crea nada', no_acreditados;
   end if;
@@ -611,6 +799,11 @@ select o.tabla, o.objeto, o.difiere from otros o) v;
   if not coalesce((select pg_catalog.array_agg(v.enumlabel::pg_catalog.text order by v.enumsortorder) from pg_catalog.pg_enum v where v.enumtypid = pg_catalog.to_regtype('storage.buckettype')) operator(pg_catalog.=) array['STANDARD', 'ANALYTICS', 'VECTOR']::pg_catalog.text[], false) then
     raise exception 'mercado-001: el enum storage.buckettype no es el acreditado: %; la s14d (15-oct) midio {STANDARD,ANALYTICS,VECTOR}; no se crea nada',
       coalesce((select pg_catalog.array_agg(v.enumlabel::pg_catalog.text order by v.enumsortorder) from pg_catalog.pg_enum v where v.enumtypid = pg_catalog.to_regtype('storage.buckettype'))::pg_catalog.text, '(no es un enum o no existe)');
+  end if;
+  -- EXPRESIONES (CTO 13-nov, orden 1-251): lo que el INSERT ejecuta sin ser disparador ni regla (CHECK, DEFAULT, columnas
+  -- generadas, indices, tipos y dominios, y lo que llaman) tiene que ser EXACTAMENTE lo de la s14h del 13-nov. Antes del INSERT
+  if expresiones_no is not null then
+    raise exception 'mercado-001: expresiones de storage NO ACREDITADAS (lista exacta de la s14h del 13-nov): %. Su detalle, en s14; re-acreditar con el CTO; no se crea nada', expresiones_no;
   end if;
 
   select * into b from storage.buckets where id = 'mercado' or name = 'mercado' limit 1;

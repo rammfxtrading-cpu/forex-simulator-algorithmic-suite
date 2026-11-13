@@ -309,3 +309,38 @@ alter function storage.reconcile_lifecycle_state(text, boolean) owner to supabas
 revoke execute on function storage.protect_active_lifecycle_states() from public;
 revoke execute on function storage.reconcile_lifecycle_state(text, boolean) from public;
 grant execute on function storage.reconcile_lifecycle_state(text, boolean) to service_role;`
+
+// CTO 13-nov (orden 1-251): LA FORMA de storage.buckets y storage.objects como la midio la s14h de produccion
+// (sql/consultas/salidas/s14h-expresiones-storage-2026-11-13.csv): columnas con sus DEFAULT y la generada, los seis
+// CHECK y la PK de buckets, los indices (seis con expresion o predicado), y el dueño (supabase_storage_admin) de las dos
+// tablas y del enum. Va DESPUES del resto del montaje (los CHECK nombran type, versioning_status y el ciclo de vida).
+// El orden de las columnas no se reproduce (la comparacion es por nombre)
+export const FORMA_STORAGE = `alter table storage.buckets alter column name set not null,
+  add column owner uuid, add column created_at timestamp with time zone default now(), add column updated_at timestamp with time zone default now(),
+  add column avif_autodetection boolean default false, add column owner_id text;
+alter table storage.buckets
+  add constraint buckets_lifecycle_configuration_pair_check check (((lifecycle_configuration IS NULL) = (lifecycle_configuration_generation IS NULL))),
+  add constraint buckets_lifecycle_configuration_shape_check check (((lifecycle_configuration IS NULL) OR ((jsonb_typeof(lifecycle_configuration) = 'object'::text) AND (lifecycle_configuration ? 'rules'::text) AND
+CASE
+    WHEN (jsonb_typeof((lifecycle_configuration -> 'rules'::text)) = 'array'::text) THEN ((jsonb_array_length((lifecycle_configuration -> 'rules'::text)) >= 1) AND (jsonb_array_length((lifecycle_configuration -> 'rules'::text)) <= 1000))
+    ELSE false
+END))),
+  add constraint buckets_lifecycle_configuration_standard_only_check check (((type = 'STANDARD'::storage.buckettype) OR ((lifecycle_configuration IS NULL) AND (lifecycle_configuration_generation IS NULL)))),
+  add constraint buckets_versioning_standard_only_check check (((type = 'STANDARD'::storage.buckettype) OR (versioning_status = 'DISABLED'::text))),
+  add constraint buckets_versioning_status_check check ((versioning_status = ANY (ARRAY['DISABLED'::text, 'ENABLED'::text, 'SUSPENDED'::text])));
+create unique index bname on storage.buckets using btree (name);
+alter table storage.objects add column created_at timestamp with time zone default now(), add column last_accessed_at timestamp with time zone default now(),
+  add column path_tokens text[] generated always as (string_to_array(name, '/'::text)) stored, add column version text, add column user_metadata jsonb,
+  add column archived_at timestamp with time zone, add column is_delete_marker boolean not null default false, add column is_versioned boolean not null default false;
+create index idx_objects_bucket_id_name on storage.objects using btree (bucket_id, name collate "C");
+create index idx_objects_bucket_id_name_lower on storage.objects using btree (bucket_id, lower(name) collate "C");
+create unique index idx_objects_current_version on storage.objects using btree (bucket_id, name collate "C") where (archived_at is null);
+create index idx_objects_delete_markers on storage.objects using btree (bucket_id, name collate "C") where is_delete_marker;
+create unique index idx_objects_null_version on storage.objects using btree (bucket_id, name collate "C") where (not is_versioned);
+create index name_prefix_search on storage.objects using btree (name text_pattern_ops);
+create index objects_archived_due_idx on storage.objects using btree (bucket_id, archived_at, name collate "C") include (id, version, is_delete_marker) where (archived_at is not null);
+create unique index objects_archived_order_uq on storage.objects using btree (bucket_id, name collate "C", archived_at) where (archived_at is not null);
+create unique index objects_bucket_id_name_version_key on storage.objects using btree (bucket_id, name collate "C", version) nulls not distinct;
+alter table storage.buckets owner to supabase_storage_admin;
+alter table storage.objects owner to supabase_storage_admin;
+alter type storage.buckettype owner to supabase_storage_admin;`

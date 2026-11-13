@@ -63,7 +63,7 @@ import path from 'node:path'
 import { titulo, ver, oraculo, fin, REPO } from './lib.mjs'
 import { BIN, hayPostgres, cluster } from './pg-ensayo.mjs'
 import { PRODUCCION } from './estado-s04.mjs'
-import { PROTECT_DELETE, UPDATE_UPDATED_AT, DISPARADORES_OBJETOS, COMPRUEBA_MD5, MD5_ESPERADO, ENFORCE_BUCKET_NAME_LENGTH, PROTECT_BUCKET_CONTROL_COLUMNS, ENFORCE_BUCKET_LIFECYCLE_SERVICE_ROLE, COLUMNAS_CICLO, TIPO_Y_VERSIONADO, DISPARADORES_BUCKETS, COMPRUEBA_MD5_BUCKETS, MD5_BUCKETS_ESPERADO, DUENO_STORAGE, FICHAS_MONTAJE, TABLA_CICLO, FUNCIONES_CICLO, DISPARADORES_CICLO, DUENO_CICLO, MD5_BUCKETS, WAKE_LIFECYCLE_STATE } from './storage-supabase.mjs'
+import { PROTECT_DELETE, UPDATE_UPDATED_AT, DISPARADORES_OBJETOS, COMPRUEBA_MD5, MD5_ESPERADO, ENFORCE_BUCKET_NAME_LENGTH, PROTECT_BUCKET_CONTROL_COLUMNS, ENFORCE_BUCKET_LIFECYCLE_SERVICE_ROLE, COLUMNAS_CICLO, TIPO_Y_VERSIONADO, DISPARADORES_BUCKETS, COMPRUEBA_MD5_BUCKETS, MD5_BUCKETS_ESPERADO, DUENO_STORAGE, FICHAS_MONTAJE, TABLA_CICLO, FUNCIONES_CICLO, DISPARADORES_CICLO, DUENO_CICLO, MD5_BUCKETS, WAKE_LIFECYCLE_STATE, FORMA_STORAGE } from './storage-supabase.mjs'
 if (!hayPostgres()) { ver(`PostgreSQL 17 en ${BIN}: NO hay, la prueba no se ha ejecutado`, false); fin() }
 const lee = p => readFileSync(path.join(REPO, p), 'utf8')
 // CTO 12-nov: las salidas de la Fase 0 son el Export del editor (CSV con comillas y CRLF): filas [seccion, objeto, detalle]
@@ -88,7 +88,7 @@ ${TABLA_CICLO}`
 // CTO 14-oct (s14b, s14c): los disparadores de Supabase en storage.objects (2) y storage.buckets (5; CTO 12-nov: 9), con sus funciones
 // byte a byte. mercado-001 exige protect_objects_delete; sin el, ver la seccion 10. Las columnas NOT NULL type y
 // versioning_status de storage.buckets, con el enum y los valores por defecto de la s14d (15-oct)
-const STORAGE_SUPABASE = `${PROTECT_DELETE}\n${UPDATE_UPDATED_AT}\n${DISPARADORES_OBJETOS}\n${TIPO_Y_VERSIONADO}\n${COLUMNAS_CICLO}\n${ENFORCE_BUCKET_NAME_LENGTH}\n${PROTECT_BUCKET_CONTROL_COLUMNS}\n${ENFORCE_BUCKET_LIFECYCLE_SERVICE_ROLE}\n${FUNCIONES_CICLO}\n${DISPARADORES_BUCKETS}\n${DISPARADORES_CICLO}\n${DUENO_STORAGE}\n${DUENO_CICLO}`
+const STORAGE_SUPABASE = `${PROTECT_DELETE}\n${UPDATE_UPDATED_AT}\n${DISPARADORES_OBJETOS}\n${TIPO_Y_VERSIONADO}\n${COLUMNAS_CICLO}\n${ENFORCE_BUCKET_NAME_LENGTH}\n${PROTECT_BUCKET_CONTROL_COLUMNS}\n${ENFORCE_BUCKET_LIFECYCLE_SERVICE_ROLE}\n${FUNCIONES_CICLO}\n${DISPARADORES_BUCKETS}\n${DISPARADORES_CICLO}\n${DUENO_STORAGE}\n${DUENO_CICLO}\n${FORMA_STORAGE}`
 // los grants de Supabase sobre storage a anon y authenticated (condicion del escenario)
 const SUPA = `grant usage on schema storage to anon, authenticated; grant all on storage.objects, storage.buckets to anon, authenticated;`
 // el postgres de produccion segun s06: no superusuario, bypassrls, miembro de anon y authenticated; y (s14e del 12-nov)
@@ -97,6 +97,10 @@ const PGX = `do $r$ begin if not exists (select 1 from pg_roles where rolname = 
 grant anon, authenticated, service_role to pgx with admin option;
 grant usage on schema storage, auth to pgx; grant all on storage.objects, storage.buckets to pgx;
 grant select on storage.bucket_lifecycle_states to pgx;`
+// CTO 13-nov: el ultimo texto de mercado-001 (o de un mutante suyo) corrido en cada base, para el testigo (seccion 14)
+const ultimo = new Map()
+const pgPsql = pg.psql
+pg.psql = (texto, db, ...x) => { if (typeof texto === 'string' && texto.includes('do $m$')) ultimo.set(db, texto); return pgPsql(texto, db, ...x) }
 let n = 0
 const monta = (extra = '', { sinStorage = false } = {}) => {
   const db = `m${++n}`
@@ -671,9 +675,14 @@ create function public.length(text) returns integer language plpgsql as $x$ begi
       ['otro valor por defecto de versioning_status (ENABLED)', `alter table storage.buckets alter column versioning_status set default 'ENABLED';`, ['versioning_status'], /versioning_status=ENABLED/],
       ['el enum sin STANDARD (y type por defecto ANALYTICS)', `alter table storage.buckets drop column type; drop type storage.buckettype; create type storage.buckettype as enum ('ANALYTICS', 'VECTOR');
 alter table storage.buckets add column type storage.buckettype not null default 'ANALYTICS';`, ['type', 'storage.buckettype'], /type=ANALYTICS/, /mercado-001: el enum storage\.buckettype no es el acreditado: \{ANALYTICS,VECTOR\}/],
-      ['una columna de ciclo de vida con valor por defecto', `alter table storage.buckets alter column lifecycle_configuration set default '{}'::jsonb;`, [], /lifecycle_configuration=\{\}/],
+      // CTO 13-nov: ese INSERT ya lo para el CHECK medido (buckets_lifecycle_configuration_pair_check), antes de la postcondicion
+      ['una columna de ciclo de vida con valor por defecto', `alter table storage.buckets alter column lifecycle_configuration set default '{}'::jsonb;`, [], /violates check constraint "buckets_lifecycle_configuration_pair_check"/],
     ]
-    // E2R8-02 (ronda 9): con el enum cambiado, mercado-001 aborta antes del INSERT por el enum, no por la postcondicion
+    // E2R8-02 (ronda 9): con el enum cambiado, mercado-001 aborta antes del INSERT por el enum, no por la postcondicion.
+    // CTO 13-nov (orden 1-251): un DEFAULT cambiado ya lo para antes del INSERT la lista exacta de expresiones; la
+    // postcondicion se prueba con el mutante que quita ese aborto (y en la reejecucion, seccion 13)
+    const M1sinExpr = M1.replace(/    raise exception 'mercado-001: expresiones de storage NO ACREDITADAS[^\n]*\n/, '    null;\n')
+    ver('el mutante «sin el aborto de expresiones» cambia exactamente ese raise', M1sinExpr !== M1 && !M1sinExpr.includes('expresiones de storage NO ACREDITADAS'))
     for (const [nombre, extra, malos, dice, porEnum] of CASOS) {
       const d = monta(SUPA + extra)
       if (malos.length) {
@@ -682,7 +691,12 @@ alter table storage.buckets add column type storage.buckettype not null default 
       }
       const a = estado(d)
       const r = pg.psql(M1, d)
-      oraculo('TYPE', `mercado-001: ${nombre} → aborta por ${porEnum ? 'el enum (E2R8-02)' : 'la postcondicion'}, dice lo que encontro, y nada cambia`, !r.ok && (porEnum ? porEnum.test(r.err) : /mercado-001: el bucket mercado no es el esperado/.test(r.err) && dice.test(r.err)) && estado(d) === a, err1(r))
+      const col = (/alter column (\w+) set default/.exec(extra) || [])[1]
+      oraculo('TYPE', `mercado-001: ${nombre} → aborta por ${porEnum ? 'el enum (E2R8-02)' : `la lista de expresiones (columna storage.buckets.${col})`}, antes del INSERT, y nada cambia`, !r.ok && (porEnum ? porEnum.test(r.err) : r.err.includes(`expresiones de storage NO ACREDITADAS (lista exacta de la s14h del 13-nov): `) && r.err.includes(`columna storage.buckets.${col} (difiere: `)) && estado(d) === a, err1(r))
+      if (!porEnum) {
+        const rP = pg.psql(M1sinExpr, d)
+        oraculo('TYPE', `mutante sin el aborto de expresiones: ${nombre} → aborta despues del INSERT (${String(dice)}) y nada cambia`, !rP.ok && dice.test(rP.err) && (/pair_check/.test(String(dice)) || /mercado-001: el bucket mercado no es el esperado/.test(rP.err)) && estado(d) === a, err1(rP))
+      }
     }
   }
 
@@ -706,7 +720,8 @@ create function storage.ajena() returns trigger language plpgsql as $x$ begin pe
     for (const [nombre, cambio, dice] of [
       ['type cambiado a ANALYTICS', `update storage.buckets set type = 'ANALYTICS' where id = 'mercado';`, /type=ANALYTICS/],
       ['versioning_status ENABLED', `update storage.buckets set versioning_status = 'ENABLED' where id = 'mercado';`, /versioning_status=ENABLED/],
-      ['ciclo de vida puesto', `set session_replication_role = replica; update storage.buckets set lifecycle_configuration = '{"reglas":[]}'::jsonb, lifecycle_configuration_generation = gen_random_uuid() where id = 'mercado'; reset session_replication_role;`, /lifecycle_configuration=\{"reglas": \[\]\}/],
+      // CTO 13-nov: con la forma que exige el CHECK medido (buckets_lifecycle_configuration_shape_check)
+      ['ciclo de vida puesto', `set session_replication_role = replica; update storage.buckets set lifecycle_configuration = '{"rules":[{"status":"Enabled"}]}'::jsonb, lifecycle_configuration_generation = gen_random_uuid() where id = 'mercado'; reset session_replication_role;`, /lifecycle_configuration=\{"rules": \[\{"status": "Enabled"\}\]\}/],
     ]) {
       const d = monta(SUPA)
       const r1 = pg.psql(M1, d)
@@ -725,18 +740,18 @@ create function storage.ajena() returns trigger language plpgsql as $x$ begin pe
   {
     // ── presencia exacta: ni uno menos. Familia: cada uno de los siete borrado (generada de la lista), pares borrados
     // elegidos con semilla fija (SEMILLA_PRESENCIA) y uno renombrado (falta el suyo y sobra otro)
-    // R9-02 (revisor interno): «antes del INSERT» se mide, no se supone. Una columna testigo en storage.buckets con
-    // valor por defecto nextval(): cualquier INSERT del bucket la consume, y la secuencia no se deshace con el aborto
-    // (no es un disparador: no toca la lista acreditada). El ADD COLUMN ya la consume con las filas que hay (forex-data):
-    // se compara con el valor tras el montaje, que se lee antes de ejecutar mercado-001
-    const TESTIGO = `\ncreate sequence public.testigo_insert; alter table storage.buckets add column testigo bigint default nextval('public.testigo_insert');`
-    const testigo = d => pg.psql(`select last_value || ':' || is_called from public.testigo_insert`, d).out
-    const marcas = new Map()
-    const montaT = extra => { const d = monta(SUPA + TESTIGO + extra); marcas.set(d, testigo(d)); return d }
-    const sinInsert = d => /^\d+:(true|false)$/.test(marcas.get(d) || '') && testigo(d) === marcas.get(d)
+    // R9-02 (revisor interno): «antes del INSERT» se mide, no se supone. CTO 13-nov (orden 1-251): ya NO con una columna
+    // testigo con DEFAULT nextval() (produccion no la tiene, s14h del 13-nov, y con la lista exacta de expresiones seria una
+    // columna de mas). Ahora: el MISMO texto que se acaba de correr en esa base, otra vez, dentro de un SAVEPOINT que se deshace,
+    // y pg_stat_get_xact_tuples_inserted(storage.buckets) de la transaccion (cuenta tambien lo deshecho). Nada queda escrito
+    const insertos = d => pgPsql(`\\set ON_ERROR_STOP off\nbegin;\nsavepoint testigo;\n${ultimo.get(d)}\nrollback to savepoint testigo;\nselect 'insertos|' || pg_stat_get_xact_tuples_inserted('storage.buckets'::regclass);\nrollback;`, d)
+    const montaT = extra => monta(SUPA + extra)
+    const sinInsert = d => ultimo.has(d) && /^insertos\|0$/m.test(insertos(d).out)
     {
       const d = montaT('')
-      ver('control: el testigo se consume con el INSERT de mercado-001 (aplica en el montaje limpio)', pg.psql(M1, d).ok && !sinInsert(d))
+      // (el testigo repite el texto: se mide ANTES de aplicar de verdad; despues el bucket ya existe y no se inserta otra vez)
+      ultimo.set(d, M1)
+      ver('control: el testigo ve el INSERT de mercado-001 (aplica en el montaje limpio)', !sinInsert(d) && pg.psql(M1, d).ok)
     }
     // CTO 12-nov: los once (los siete del 14-oct y los cuatro nuevos de storage.buckets)
     const SIETE = [['objects', 'protect_objects_delete'], ['objects', 'update_objects_updated_at'], ['buckets', 'enforce_bucket_name_length_trigger'],
@@ -818,15 +833,18 @@ alter table storage.buckets add column type storage.buckettype not null default 
     {
       // R9-02: el mutante del revisor, la guarda del enum movida a DESPUES del INSERT, aborta con el mismo mensaje y deja
       // el mismo estado final; solo el testigo lo distingue
-      const ini = M1.indexOf('  -- E2R8-02 (Astra r8, CTO 15-oct): el enum storage.buckettype tiene que ser EXACTAMENTE')
-      const fin_ = M1.indexOf('  end if;\n', ini) + '  end if;\n'.length
-      const guarda = M1.slice(ini, fin_)
-      const sinGuarda = M1.slice(0, ini) + M1.slice(fin_)
+      // CTO 13-nov: el enum de prueba quita la columna type y con ella los CHECK medidos que la nombran; para que la guarda
+      // movida sea lo que aborta (y no la lista de expresiones, que va antes), la base del mutante no tiene ese aborto
+      const B = M1.replace(/    raise exception 'mercado-001: expresiones de storage NO ACREDITADAS[^\n]*\n/, '    null;\n')
+      const ini = B.indexOf('  -- E2R8-02 (Astra r8, CTO 15-oct): el enum storage.buckettype tiene que ser EXACTAMENTE')
+      const fin_ = B.indexOf('  end if;\n', ini) + '  end if;\n'.length
+      const guarda = B.slice(ini, fin_)
+      const sinGuarda = B.slice(0, ini) + B.slice(fin_)
       const ancla = "    insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('mercado', 'mercado', false, 5242880, null);\n"
       const M1enumTrasInsert = sinGuarda.replace(ancla, ancla + guarda)
       const d = montaT(enumCon(['STANDARD', 'ANALYTICS,VECTOR']))
       const rM = pg.psql(M1enumTrasInsert, d)
-      ver('control: el mutante «guarda del enum tras el INSERT» se construye (una guarda movida) y aborta igual, pero el testigo SI se consume: el oraculo lo caza', ini > 0 && M1enumTrasInsert !== M1 && M1enumTrasInsert.length === M1.length && !rM.ok && /no es el acreditado/.test(rM.err) && !sinInsert(d), err1(rM))
+      ver('control: el mutante «guarda del enum tras el INSERT» se construye (una guarda movida) y aborta igual, pero el testigo SI se consume: el oraculo lo caza', B !== M1 && ini > 0 && M1enumTrasInsert !== B && M1enumTrasInsert.length === B.length && !rM.ok && /no es el acreditado/.test(rM.err) && !sinInsert(d), err1(rM))
     }
     // R9-01 (revisor interno): la columna type tiene que ser DE storage.buckettype. Familia: text con el mismo valor por
     // defecto (H1), varchar, un dominio sobre el enum con CHECK (H1b) y sin el, otro enum en public (H1c) y otro en storage
@@ -1286,6 +1304,73 @@ create trigger llama before update on storage.objects for each row execute funct
         oraculo('VUELTA', 'con una fila ACTIVA de mercado (un lote en vuelo): protect_active_lifecycle_states para el DELETE (23503, bucket_lifecycle_states_bucket_id_fkey)', !b2.ok && /violates foreign key constraint "bucket_lifecycle_states_bucket_id_fkey"/.test(b2.err), b2.err || b2.out)
       }
       oraculo('CICLO-1', 'la condicion 1 esta en mercado-001 DESPUES del INSERT y de la postcondicion, y antes de la sonda', (() => { const i = M1.indexOf("insert into storage.buckets (id, name, public"), p = M1.indexOf('mercado-001: el bucket mercado no es el esperado'), c = M1.indexOf('if k operator(pg_catalog.<>) 0 then'), s = M1.indexOf('-- CAPA 2: sonda'); return i > 0 && i < p && p < c && c < s })())
+    }
+
+    titulo('19 · CTO 13-nov (orden 1-251): lo que ejecuta el INSERT sin ser disparador ni regla, por lista exacta (s14h)')
+    {
+      // control: el montaje reproduce la s14h de PRODUCCION del 13-nov fila a fila (el orden de las columnas no: se compara
+      // ordenado; los saltos de linea de un detalle, como ⏎ en los dos lados)
+      const S14H = lee('sql/consultas/s14h-expresiones-storage.sql')
+      const comoFilas = d => pg.psql(`begin read only;\nselect pg_catalog.concat_ws('|', seccion, objeto, pg_catalog.replace(detalle, E'\\n', '⏎')) from (${S14H.replace(/;\s*$/, '')}) z;\nrollback;`, d)
+      const prodH = leeCsv('sql/consultas/salidas/s14h-expresiones-storage-2026-11-13.csv').map(x => [x[0], x[1], x[2].replace(/\n/g, '⏎')].join('|')).sort()
+      const d0 = monta(SUPA)
+      const h0 = comoFilas(d0)
+      const monH = h0.out.split('\n').sort()
+      ver(`control: el montaje reproduce la s14h de produccion del 13-nov fila a fila (${prodH.length} filas)`, h0.ok && prodH.length === 56 && JSON.stringify(monH) === JSON.stringify(prodH),
+        monH.filter(x => !prodH.includes(x)).concat(prodH.filter(x => !monH.includes(x)).map(x => 'falta: ' + x)).join(' / ').slice(0, 900) || h0.err)
+      const q0 = s14(d0)
+      oraculo('EXPR', 's14 con la s14h de produccion: «expresion | (resumen) | 53 piezas … diferencias: 0: la lista exacta» y ninguna NO ACREDITADA', q0.ok
+        && q0.out.split('\n').includes('expresion|(resumen)|53 piezas medidas (tablas, columnas, restricciones, indices, tipos, dominios y lo que llaman) · en la lista: 53 · diferencias: 0: la lista exacta de la s14h (CTO 13-nov)')
+        && !/^expresion\|.*NO ACREDITADA/m.test(q0.out), q0.out.split('\n').filter(l => l.startsWith('expresion|')).join(' / ').slice(0, 600) || q0.err)
+      const bloq = t => t.slice(t.indexOf('-- >>> acreditados'), t.indexOf('-- <<< acreditados'))
+      oraculo('EXPR', 'la lista de expresiones y su comparacion estan dentro del bloque compartido (una vez en cada fichero)', ['xp_acreditadas (seccion, objeto, detalle) as (values', 'xp_diferencias (seccion, objeto, difiere) as ('].every(x => M1.split(x).length === 2 && S14.split(x).length === 2 && bloq(M1).includes(x) && bloq(S14).includes(x)))
+
+      // las familias: una pieza de mas, de menos o distinta en cada clase, y el ataque del revisor (CHECK y DEFAULT con efecto)
+      const EFECTO = `create table public.efecto (que text);
+create function storage.efecto(x text) returns boolean language plpgsql as $f$ begin insert into public.efecto values (x); return true; end $f$;
+create function storage.efecto_def() returns int language plpgsql as $f$ begin insert into public.efecto values ('default'); return 1; end $f$;`
+      const N = 'no esta en la lista de la s14h del 13-nov', F = 'falta o es distinta'
+      const CASOS = [
+        ['CHECK de mas en storage.buckets', `alter table storage.buckets add constraint extra_check check (pg_catalog.length(id) < 200);`, [`restriccion storage.buckets · extra_check (difiere: ${N}`]],
+        ['CHECK cambiado (buckets_versioning_status_check con otro valor)', `alter table storage.buckets drop constraint buckets_versioning_status_check, add constraint buckets_versioning_status_check check (versioning_status = any (array['DISABLED', 'ENABLED', 'SUSPENDED', 'OTRO']));`, [`restriccion storage.buckets · buckets_versioning_status_check (difiere: ${N}`, `restriccion storage.buckets · buckets_versioning_status_check (difiere: ${F}`]],
+        ['CHECK quitado (buckets_lifecycle_configuration_pair_check)', `alter table storage.buckets drop constraint buckets_lifecycle_configuration_pair_check;`, [`restriccion storage.buckets · buckets_lifecycle_configuration_pair_check (difiere: ${F}`]],
+        ['DEFAULT de mas (owner_id)', `alter table storage.buckets alter column owner_id set default 'x';`, [`columna storage.buckets.owner_id (difiere: ${N}`, `columna storage.buckets.owner_id (difiere: ${F}`]],
+        ['DEFAULT cambiado (public por defecto true)', `alter table storage.buckets alter column public set default true;`, [`columna storage.buckets.public (difiere: ${N}`]],
+        ['columna generada de mas', `alter table storage.buckets add column gen text generated always as (pg_catalog.upper(id)) stored;`, [`columna storage.buckets.gen (difiere: ${N}`, `tabla storage.buckets (difiere: ${N}`]],
+        ['indice de expresion de mas', `create index extra_idx on storage.buckets (pg_catalog.lower(id));`, [`indice storage.buckets · extra_idx (difiere: ${N}`]],
+        ['indice con predicado cambiado (idx_objects_delete_markers sin predicado)', `drop index storage.idx_objects_delete_markers; create index idx_objects_delete_markers on storage.objects using btree (bucket_id, name collate "C");`, [`indice storage.objects · idx_objects_delete_markers (difiere: ${N}`]],
+        ['dominio con CHECK en una columna nueva', `create domain storage.dom_x as text check (value <> ''); alter table storage.buckets add column dx storage.dom_x;`, [`tipo storage.dom_x (difiere: ${N}`, `restriccion de dominio storage.dom_x · dom_x_check (difiere: ${N}`, `columna storage.buckets.dx (difiere: ${N}`]],
+        ['funcion no del sistema en un DEFAULT', `create function public.f_def() returns text language sql as $f$ select 'x' $f$; alter table storage.buckets alter column owner_id set default public.f_def();`, [`llama default · storage.buckets · owner_id (difiere: ${N}: funcion → public.f_def() returns text · sql · SECURITY INVOKER`]],
+        ['el enum con otro dueño', `alter type storage.buckettype owner to postgres;`, [`tipo storage.buckettype (difiere: ${N}`]],
+        ['storage.objects con otro dueño', `alter table storage.objects owner to postgres;`, [`tabla storage.objects (difiere: ${N}`]],
+        ['ATAQUE del revisor: CHECK (storage.efecto(id))', `${EFECTO}\nalter table storage.buckets add constraint ataque_check check (storage.efecto(id));`, [`restriccion storage.buckets · ataque_check (difiere: ${N}`, `llama restriccion · storage.buckets · ataque_check (difiere: ${N}: funcion → storage.efecto(x text) returns boolean · plpgsql`]],
+        ['ATAQUE del revisor: DEFAULT storage.efecto_def()', `${EFECTO}\nalter table storage.buckets add column ataque int default storage.efecto_def();`, [`columna storage.buckets.ataque (difiere: ${N}`, `llama default · storage.buckets · ataque (difiere: ${N}: funcion → storage.efecto_def() returns integer · plpgsql`]],
+      ]
+      for (const [nombre, extra, dice] of CASOS) {
+        const d = montaT(extra)
+        const e0 = extra.includes('public.efecto') ? pg.psql(`select count(*) from public.efecto`, d).out : '-'
+        const a = estado(d), r = pg.psql(M1, d)
+        const e1 = extra.includes('public.efecto') ? pg.psql(`select count(*) from public.efecto`, d).out : '-'
+        oraculo('EXPR', `${nombre}: mercado-001 aborta antes del INSERT (testigo sin consumir) «expresiones de storage NO ACREDITADAS» nombrandolo${e0 === '-' ? '' : ', la funcion no escribe nada'} y nada cambia`,
+          !r.ok && r.err.includes('mercado-001: expresiones de storage NO ACREDITADAS (lista exacta de la s14h del 13-nov): ') && dice.every(x => r.err.includes(x)) && sinInsert(d) && estado(d) === a && e1 === e0, `${err1(r).slice(0, 700)} · efecto ${e0}→${e1}`)
+        const q = s14(d)
+        oraculo('EXPR', `s14: ${nombre} → sus filas «expresion … NO ACREDITADA» y el resumen PARAR`, q.ok && /^expresion\|\(resumen\)\|.* · diferencias: [1-9]\d*: NO ACREDITADAS \(lista exacta de la s14h del 13-nov\); PARAR$/m.test(q.out) && /^expresion\|.*\|NO ACREDITADA \(difiere: /m.test(q.out), q.out.split('\n').filter(l => l.startsWith('expresion|')).join(' / ').slice(0, 600) || q.err)
+      }
+      // y la lista: una entrada quitada en cada clase (mutante de mercado-001) → la pieza medida «no esta en la lista» y aborta
+      const quitaFila = (sec, obj) => {
+        const ini = `  ('${sec}', '${obj}', `
+        const i = M1.indexOf(ini), j = M1.indexOf('\n', i) + 1
+        const fila = M1.slice(i, j)
+        if (fila.trimEnd().endsWith(',')) return [i, M1.slice(0, i) + M1.slice(j)]
+        return [i, M1.slice(0, i).replace(/,\n$/, '\n') + M1.slice(j)]
+      }
+      for (const [sec, obj] of [['tabla', 'storage.objects'], ['columna', 'storage.buckets.type'], ['columna', 'storage.objects.path_tokens'], ['restriccion', 'storage.buckets · buckets_versioning_status_check'],
+        ['indice', 'storage.objects · idx_objects_bucket_id_name_lower'], ['tipo', 'storage.buckettype'], ['llama', 'restriccion · storage.objects · objects_bucketId_fkey']]) {
+        const [i, m] = quitaFila(sec, obj)
+        const d = montaT(''), a = estado(d), r = pg.psql(m, d)
+        oraculo('EXPR', `mutante: «${sec} ${obj}» quitada de la lista → mercado-001 aborta antes del INSERT nombrandola y nada cambia`, i > 0 && m.length < M1.length && !r.ok && r.err.includes(`${sec} ${obj} (difiere: ${N}`) && sinInsert(d) && estado(d) === a, err1(r).slice(0, 400))
+      }
+      ver('control: el testigo (sin columna de mas) ve el INSERT: con el montaje de produccion mercado-001 aplica y el testigo lo cuenta', (() => { const d = montaT(''); ultimo.set(d, M1); return !sinInsert(d) && pg.psql(M1, d).ok })())
     }
   }
 
