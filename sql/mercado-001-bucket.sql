@@ -171,6 +171,41 @@
 -- (pruebas/mercado-001-bucket.mjs), como superusuario y como un postgres no
 -- superusuario con bypassrls (s06), con cada guarda en rojo. Antes y despues:
 -- la consulta s14 (solo lectura), que enseña el texto de cada politica.
+-- BLOQUEO (CTO 13-nov, ronda 3 del revisor y orden 1-255): lo primero del DO,
+-- tras fijar lock_timeout (5 s), es LOCK TABLE storage.buckets,
+-- storage.objects IN SHARE UPDATE EXCLUSIVE MODE hasta el final de la
+-- transaccion. POR QUE ESE MODO (el mas bajo que choca con todo lo que cambia
+-- lo acreditado; tabla de conflictos de PostgreSQL 17):
+--   orden que cambia lo acreditado          bloqueo que pide   ¿choca con SUE?
+--   ALTER TABLE ADD CONSTRAINT (CHECK…),
+--     ADD/ALTER COLUMN, SET/DROP DEFAULT,
+--     OWNER, ENABLE/FORCE RLS               ACCESS EXCLUSIVE   si
+--   ATTACH PARTITION (la tabla enganchada)  ACCESS EXCLUSIVE   si
+--   CREATE POLICY / ALTER POLICY, CREATE RULE ACCESS EXCLUSIVE si
+--   ALTER TABLE ADD FOREIGN KEY             SHARE ROW EXCLUSIVE si
+--   CREATE TRIGGER, ENABLE/DISABLE TRIGGER  SHARE ROW EXCLUSIVE si
+--   CREATE INDEX                            SHARE              si
+--   CREATE INDEX CONCURRENTLY, INHERIT /
+--     CREATE TABLE … INHERITS (en el padre),
+--     ATTACH PARTITION (en el padre),
+--     VALIDATE CONSTRAINT                   SHARE UPDATE EXCLUSIVE si
+--   INSERT / UPDATE / DELETE (subidas)      ROW EXCLUSIVE      NO
+--   SELECT                                  ACCESS SHARE       NO
+-- SHARE UPDATE EXCLUSIVE choca consigo mismo y con SHARE, SHARE ROW
+-- EXCLUSIVE, EXCLUSIVE y ACCESS EXCLUSIVE; uno mas bajo (ROW EXCLUSIVE o
+-- ROW SHARE) dejaria pasar CREATE INDEX CONCURRENTLY o el INHERIT.
+-- QUE ESPERA MIENTRAS TANTO (mercado-001 dura en local menos de un segundo
+-- desde el LOCK hasta el COMMIT; ver pruebas/mercado-001-bucket.mjs, 21):
+-- solo los cambios de esquema de esas dos tablas, CREATE INDEX y VACUUM o
+-- ANALYZE manuales (el autovacuum se cancela solo y vuelve luego). Las
+-- SUBIDAS y BORRADOS de Storage (imagenes del Hub o del Macro, el mercado,
+-- forex-data) NO esperan: un INSERT, UPDATE o DELETE no choca con ese modo.
+-- Lo que el bloqueo NO cubre (no toca la tabla): un CREATE OR REPLACE de una
+-- funcion acreditada o un cambio de un tipo; los ve el md5 y la ficha, en el
+-- momento en que se comprueban. Si en 5 s no consigue el bloqueo, aborta sin
+-- crear nada: «Storage ocupado: repite en un minuto». NO comprobado en local:
+-- que postgres de Supabase tenga en las dos tablas el privilegio que LOCK pide
+-- para ese modo (UPDATE, DELETE, TRUNCATE o MAINTAIN); si no, aborta igual.
 -- NO comprobado en local: si el editor de Supabase deja a postgres insertar en
 -- storage.buckets y storage.objects y hacer SET LOCAL ROLE anon/authenticated
 -- (en otras migraciones lo hizo: sql/ del simulador, k.4). Los disparadores de
@@ -209,6 +244,18 @@ begin
   -- E2R2-01: contexto de resolucion fijo antes de inspeccionar nada; E2R2-02: esperas acotadas
   perform pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true);
   perform pg_catalog.set_config('lock_timeout', '5s', true);
+  -- BLOQUEO (CTO 13-nov, ronda 3 del revisor interno; orden 1-255): antes de TODAS las guardas, storage.buckets y
+  -- storage.objects en SHARE UPDATE EXCLUSIVE (el modo mas bajo que choca con todo cambio de lo acreditado: ver la
+  -- cabecera) hasta el final de la transaccion. Las escrituras (subidas) de otras apps no esperan. Con el lock_timeout
+  -- de arriba (5 s): si no lo consigue, aborta sin crear nada
+  if pg_catalog.to_regclass('storage.buckets') is null or pg_catalog.to_regclass('storage.objects') is null then
+    raise exception 'mercado-001: no existen storage.buckets o storage.objects';
+  end if;
+  begin
+    lock table storage.buckets, storage.objects in share update exclusive mode;
+  exception when lock_not_available then
+    raise exception 'mercado-001: Storage ocupado: otra sesion cambia storage.buckets o storage.objects (no se pudo bloquear en 5 s: %); repite en un minuto; no se crea nada', sqlerrm;
+  end;
   sub := gen_random_uuid();
   centinela := 'v1/_sonda-mercado-001-' || md5(clock_timestamp()::text || random()::text);
   if to_regclass('storage.buckets') is null or to_regclass('storage.objects') is null then

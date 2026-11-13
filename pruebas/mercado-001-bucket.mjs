@@ -57,6 +57,8 @@
  *     Orden 1-249: la funcion FIJADA storage.reconcile_lifecycle_state (ficha de la s14e, ACL incluida) y sus mutantes
  *  19 CTO 13-nov (orden 1-251): lo que ejecuta el INSERT sin ser disparador, por lista exacta de la s14h
  *  20 CTO 13-nov (ronda 2 del revisor): particiones y herencia, y BYPASSRLS antes del INSERT (RLS de storage.buckets)
+ *  21 CTO 13-nov (ronda 3 del revisor, orden 1-255): el LOCK (SHARE UPDATE EXCLUSIVE) cierra la ventana entre comprobar y
+ *     usar (dos sesiones), las subidas no esperan, «Storage ocupado» a los 5 s, y la duracion medida del LOCK al COMMIT
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -1440,6 +1442,90 @@ grant usage on schema public to pgy; grant usage on sequence public.efecto_sec t
         ver(`control (mutante sin la exigencia de BYPASSRLS): el INSERT de pgy evalua la politica y g SI corre (${f0} → ${f1})`, B.length < M1.length && f1 !== f0, err1(r2))
       }
       oraculo('ESTRUCT', 'la estructura y BYPASSRLS se comprueban en mercado-001 antes del INSERT y antes de la sonda', (() => { const e = M1.indexOf('mercado-001: storage.buckets y storage.objects tienen que ser tablas normales'), b = M1.indexOf('no es superusuario ni BYPASSRLS: con el INSERT'), i = M1.indexOf("insert into storage.buckets (id, name, public"), s = M1.indexOf('-- CAPA 2: sonda'); return e > 0 && b > e && i > b && s > i })())
+    }
+
+    titulo('21 · CTO 13-nov (ronda 3 del revisor, orden 1-255): el bloqueo cierra la ventana entre comprobar y usar (dos sesiones)')
+    {
+      // Sesion A: mercado-001 con una pausa de prueba (pg_sleep, mutante) DESPUES de TODAS las guardas, justo antes del INSERT
+      // (la ventana mas peligrosa: lo que B cambie ahi ya no lo ve ninguna guarda). Sesion B, a la
+      // vez, a los 0,5 s y con lock_timeout 2 s: ADD CONSTRAINT … NOT VALID con una funcion con efecto (nextval: no se
+      // deshace). NOT VALID: B no la ejecuta sobre las filas que hay; solo la ejecutaria el INSERT de A. Sin el bloqueo, B
+      // entra en la ventana y la funcion corre con el INSERT de A; con el, B espera y falla
+      const ANCLA = "  select * into b from storage.buckets where id = 'mercado' or name = 'mercado' limit 1;"
+      const PAUSA = '  perform pg_catalog.pg_sleep(3);\n'
+      const M1pausa = M1.replace(ANCLA, PAUSA + ANCLA)
+      ver('control: el mutante de prueba añade solo la pausa, despues de todas las guardas (la de expresiones incluida) y antes del INSERT', M1.split(ANCLA).length === 2 && M1pausa.length === M1.length + PAUSA.length && M1pausa.indexOf('pg_sleep(3)') > M1pausa.indexOf("raise exception 'mercado-001: expresiones de storage NO ACREDITADAS") && M1pausa.indexOf('pg_sleep(3)') < M1pausa.indexOf("insert into storage.buckets (id, name, public"))
+      const PREP = `create sequence public.efb_sec;
+create function public.efb(x text) returns boolean language plpgsql as $f$ begin perform pg_catalog.nextval('public.efb_sec'); return true; end $f$;`
+      const efecto = d => pg.psql(`select last_value || ':' || is_called from public.efb_sec`, d).out
+      const sesionB = (db, texto) => new Promise(ok => {
+        const f = path.join(pg.dir, `b-${db}-${Math.random().toString(36).slice(2)}.sql`); writeFileSync(f, texto)
+        const t0 = Date.now()
+        const p = spawn(path.join(BIN, 'psql'), ['-h', pg.dir, '-p', pg.puerto, '-U', 'postgres', '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-d', db, '-f', f], { env: { PATH: process.env.PATH, LC_ALL: 'en_US.UTF-8', LANG: 'en_US.UTF-8' } })
+        let err = '', out = ''; p.stderr.on('data', x => { err += x }); p.stdout.on('data', x => { out += x }); p.on('close', c => ok({ ok: c === 0, err, out, ms: Date.now() - t0 }))
+      })
+      // los cambios de esquema que chocan con SHARE UPDATE EXCLUSIVE (uno por clase de bloqueo de la tabla de la cabecera)
+      const FAMILIA = [
+        ['ADD CONSTRAINT CHECK … NOT VALID (ACCESS EXCLUSIVE)', `alter table storage.buckets add constraint b_ventana check (public.efb(id)) not valid;`, true],
+        ['ALTER COLUMN SET DEFAULT (ACCESS EXCLUSIVE)', `alter table storage.buckets alter column owner_id set default public.efb('x')::text;`, true],
+        ['CREATE TRIGGER (SHARE ROW EXCLUSIVE)', `create function public.efb_t() returns trigger language plpgsql as $f$ begin perform public.efb('t'); return new; end $f$;
+create trigger b_ventana_t before insert on storage.buckets for each row execute function public.efb_t();`, true],
+        ['CREATE INDEX (SHARE) con predicado', `create function public.efb_i(x text) returns boolean language plpgsql immutable as $f$ begin return x is not null; end $f$;
+create index b_ventana_i on storage.buckets (id) where public.efb_i(name);`, false],
+        ['CREATE TABLE … INHERITS (SHARE UPDATE EXCLUSIVE en el padre)', `create table public.b_hija () inherits (storage.buckets);`, false],
+      ]
+      for (const [nombre, cambio, conEfecto] of FAMILIA) {
+        const d = monta(SUPA + PREP)
+        const e0 = efecto(d)
+        const pB = sesionB(d, `select pg_sleep(0.5);\nset lock_timeout = '2s';\n${cambio}`)
+        await new Promise(r => setTimeout(r, 100))
+        const rA = pg.psql(M1pausa, d)
+        const rB = await pB
+        const e1 = efecto(d)
+        oraculo('VENTANA', `${nombre} en la sesion B durante mercado-001: B espera y falla por su lock_timeout, mercado-001 acaba bien${conEfecto ? ` y la funcion de B no corre con su INSERT (${e0} → ${e1})` : ''}`,
+          rA.ok && /FIN\|mercado-001 aplicada$/m.test(rA.out) && !rB.ok && /canceling statement due to lock timeout/.test(rB.err) && e1 === e0, `A: ${err1(rA).slice(0, 120) || 'aplica'} · B: ${(rB.err.split('\n').find(l => /ERROR/.test(l)) || 'pasa').slice(0, 120)} · efecto ${e0} → ${e1}`)
+      }
+      {
+        // las subidas de otras apps NO esperan: un INSERT y un DELETE en storage.objects de otra sesion durante la pausa de
+        // mercado-001 acaban enseguida (lock_timeout 1 s)
+        const d = monta(SUPA)
+        // (la duracion la mide la propia sesion B en SQL: Node no atiende el cierre de B hasta que acaba la sesion A)
+        const pB = sesionB(d, `select pg_sleep(0.5);\nset lock_timeout = '1s';\ncreate temp table t0 as select clock_timestamp() c;\nbegin;\ninsert into storage.objects (bucket_id, name) values ('forex-data', 'x/subida');\nset local storage.allow_delete_query = 'true';\ndelete from storage.objects where name = 'x/subida';\ncommit;\nselect 'subida-ok|' || round(extract(epoch from clock_timestamp() - (select c from t0)) * 1000);`)
+        await new Promise(r => setTimeout(r, 100))
+        const rA = pg.psql(M1pausa, d)
+        const rB = await pB
+        const msB = Number((/subida-ok\|(\d+)/.exec(rB.out) || [])[1])
+        oraculo('VENTANA', `una subida y un borrado de Storage de otra sesion durante la pausa de mercado-001 NO esperan (${msB} ms, con lock_timeout 1 s)`, rA.ok && rB.ok && msB < 500, `${(rB.err.split('\n').find(l => /ERROR/.test(l)) || '').slice(0, 160)} · ${rB.out}`)
+      }
+      {
+        // y si otra sesion tiene un bloqueo que choca (p. ej. SHARE, el de CREATE INDEX) sin soltar: mercado-001 espera su
+        // lock_timeout (5 s) y aborta «Storage ocupado: repite en un minuto» sin crear nada
+        const d = monta(SUPA), a = estado(d)
+        const pC = sesionB(d, `begin;\nlock table storage.objects in share mode;\nselect pg_sleep(8);\nrollback;`)
+        await new Promise(r => setTimeout(r, 500))
+        const t0 = Date.now(), rC = pg.psql(M1, d), ms = Date.now() - t0
+        await pC
+        oraculo('VENTANA', `con otra sesion con un bloqueo que choca sin soltar: mercado-001 aborta a los ~5 s (${ms} ms) «Storage ocupado … repite en un minuto» y nada cambia`, !rC.ok && /mercado-001: Storage ocupado: otra sesion cambia storage\.buckets o storage\.objects \(no se pudo bloquear en 5 s: .*\); repite en un minuto; no se crea nada/.test(rC.err) && ms >= 4500 && ms < 8000 && estado(d) === a, err1(rC))
+      }
+      oraculo('VENTANA', 'el LOCK TABLE de las dos tablas (SHARE UPDATE EXCLUSIVE, calificado) va tras fijar lock_timeout y antes de todas las guardas (solo la de que existan, delante)', (() => {
+        const l = M1.indexOf("perform pg_catalog.set_config('lock_timeout', '5s', true);"), k = M1.indexOf('lock table storage.buckets, storage.objects in share update exclusive mode;')
+        const g = M1.indexOf("raise exception 'mercado-001: la RLS de storage.objects esta apagada"), e = M1.indexOf("raise exception 'mercado-001: storage.buckets y storage.objects tienen que ser tablas normales")
+        const entre = M1.slice(l, k).split('\n').filter(x => x.trim() && !x.trim().startsWith('--'))
+        return l > 0 && k > l && g > k && e > k && entre.every(x => /set_config\('lock_timeout'|to_regclass\('storage\.(buckets|objects)'\)|raise exception 'mercado-001: no existen|end if;|^\s*begin$/.test(x))
+      })())
+      // la duracion con el bloqueo puesto: del LOCK al COMMIT, varias veces (un mutante de medida: un NOTICE con la hora
+      // justo despues del LOCK; la hora del COMMIT, en la misma sesion)
+      const MARCA = "    lock table storage.buckets, storage.objects in share update exclusive mode;\n"
+      const M1hora = M1.replace(MARCA, MARCA + "    raise notice 'hora-lock %', pg_catalog.to_char(pg_catalog.clock_timestamp(), 'YYYY-MM-DD HH24:MI:SS.US');\n")
+      const dur = []
+      for (let k = 0; k < 7; k++) {
+        const d = monta(SUPA)
+        const r = pg.psql(`begin;\n${M1hora}\ncommit;\nselect 'hora-commit|' || pg_catalog.to_char(pg_catalog.clock_timestamp(), 'YYYY-MM-DD HH24:MI:SS.US');`, d)
+        const a = /hora-lock (\S+ \S+)/.exec(r.err)?.[1], b = /hora-commit\|(\S+ \S+)/.exec(r.out)?.[1]
+        if (r.ok && a && b) dur.push(Math.round(Date.parse(b.replace(' ', 'T')) - Date.parse(a.replace(' ', 'T'))))
+      }
+      const ord = [...dur].sort((x, y) => x - y)
+      ver(`medida (orden 1-255): del LOCK al COMMIT, 7 veces en local: ${dur.join(', ')} ms · mediana ${ord[3]} ms · maximo ${ord.at(-1)} ms`, dur.length === 7 && ord.at(-1) < 5000, dur.join(','))
     }
   }
 
