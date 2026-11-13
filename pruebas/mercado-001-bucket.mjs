@@ -55,6 +55,8 @@
  *     la condicion 1 (0 filas de mercado tras el INSERT) con sus rojos; los mutantes de cada pieza nueva o cambiada
  *     (quitada de la lista o con otro md5/otra funcion → aborta antes del INSERT); y lo que veria un DELETE del bucket.
  *     Orden 1-249: la funcion FIJADA storage.reconcile_lifecycle_state (ficha de la s14e, ACL incluida) y sus mutantes
+ *  19 CTO 13-nov (orden 1-251): lo que ejecuta el INSERT sin ser disparador, por lista exacta de la s14h
+ *  20 CTO 13-nov (ronda 2 del revisor): particiones y herencia, y BYPASSRLS antes del INSERT (RLS de storage.buckets)
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -1172,7 +1174,8 @@ alter table storage.objects drop constraint "objects_bucketId_fkey", add constra
         const dR = monta(SUPA + PGX + `alter role pgx nobypassrls;`)
         const aR = estado(dR), rR = comoPgx(M1, dR)
         pg.psql(`alter role pgx bypassrls;`, dR)
-        oraculo('CICLO-1', 'quien ejecuta sin BYPASSRLS (la RLS de la tabla le daria 0 filas siempre): aborta «su recuento no seria fiable» y nada cambia', !rR.ok && /mercado-001: storage\.bucket_lifecycle_states tiene RLS y pgx no es superusuario ni BYPASSRLS/.test(rR.err) && estado(dR) === aR, err1(rR))
+        // CTO 13-nov (ronda 2 del revisor): la exigencia va ANTES del INSERT (con ella, las politicas de storage.buckets no se evaluan)
+        oraculo('CICLO-1', 'quien ejecuta sin BYPASSRLS: aborta ANTES del INSERT «no es superusuario ni BYPASSRLS» y nada cambia', !rR.ok && /mercado-001: pgx no es superusuario ni BYPASSRLS: con el INSERT se evaluarian las politicas RLS de storage\.buckets/.test(rR.err) && estado(dR) === aR, err1(rR))
         const dP = monta(SUPA + PGX)
         ver('control: pgx (BYPASSRLS y SELECT, como el postgres de produccion) aplica', comoPgx(M1, dP).ok)
         const dN = montaT(`drop table storage.bucket_lifecycle_states;`)
@@ -1326,9 +1329,12 @@ create trigger llama before update on storage.objects for each row execute funct
       oraculo('EXPR', 'la lista de expresiones y su comparacion estan dentro del bloque compartido (una vez en cada fichero)', ['xp_acreditadas (seccion, objeto, detalle) as (values', 'xp_diferencias (seccion, objeto, difiere) as ('].every(x => M1.split(x).length === 2 && S14.split(x).length === 2 && bloq(M1).includes(x) && bloq(S14).includes(x)))
 
       // las familias: una pieza de mas, de menos o distinta en cada clase, y el ataque del revisor (CHECK y DEFAULT con efecto)
-      const EFECTO = `create table public.efecto (que text);
-create function storage.efecto(x text) returns boolean language plpgsql as $f$ begin insert into public.efecto values (x); return true; end $f$;
-create function storage.efecto_def() returns int language plpgsql as $f$ begin insert into public.efecto values ('default'); return 1; end $f$;`
+      // CTO 13-nov (ronda 2 del revisor): el efecto es nextval de una secuencia, que el ROLLBACK no deshace: cuenta EJECUCIONES
+      // (una fila en una tabla se desharia con el aborto y el oraculo no distinguiria «no corrio» de «corrio y se deshizo»)
+      const EFECTO = `create sequence public.efecto_sec;
+create function storage.efecto(x text) returns boolean language plpgsql as $f$ begin perform pg_catalog.nextval('public.efecto_sec'); return true; end $f$;
+create function storage.efecto_def() returns int language plpgsql as $f$ begin perform pg_catalog.nextval('public.efecto_sec'); return 1; end $f$;`
+      const efectoDe = d => pg.psql(`select last_value || ':' || is_called from public.efecto_sec`, d).out
       const N = 'no esta en la lista de la s14h del 13-nov', F = 'falta o es distinta'
       const CASOS = [
         ['CHECK de mas en storage.buckets', `alter table storage.buckets add constraint extra_check check (pg_catalog.length(id) < 200);`, [`restriccion storage.buckets · extra_check (difiere: ${N}`]],
@@ -1348,10 +1354,10 @@ create function storage.efecto_def() returns int language plpgsql as $f$ begin i
       ]
       for (const [nombre, extra, dice] of CASOS) {
         const d = montaT(extra)
-        const e0 = extra.includes('public.efecto') ? pg.psql(`select count(*) from public.efecto`, d).out : '-'
+        const e0 = extra.includes('public.efecto_sec') ? efectoDe(d) : '-'
         const a = estado(d), r = pg.psql(M1, d)
-        const e1 = extra.includes('public.efecto') ? pg.psql(`select count(*) from public.efecto`, d).out : '-'
-        oraculo('EXPR', `${nombre}: mercado-001 aborta antes del INSERT (testigo sin consumir) «expresiones de storage NO ACREDITADAS» nombrandolo${e0 === '-' ? '' : ', la funcion no escribe nada'} y nada cambia`,
+        const e1 = extra.includes('public.efecto_sec') ? efectoDe(d) : '-'
+        oraculo('EXPR', `${nombre}: mercado-001 aborta antes del INSERT (testigo sin consumir) «expresiones de storage NO ACREDITADAS» nombrandolo${e0 === '-' ? '' : ', la funcion no corre (su secuencia no avanza)'} y nada cambia`,
           !r.ok && r.err.includes('mercado-001: expresiones de storage NO ACREDITADAS (lista exacta de la s14h del 13-nov): ') && dice.every(x => r.err.includes(x)) && sinInsert(d) && estado(d) === a && e1 === e0, `${err1(r).slice(0, 700)} · efecto ${e0}→${e1}`)
         const q = s14(d)
         oraculo('EXPR', `s14: ${nombre} → sus filas «expresion … NO ACREDITADA» y el resumen PARAR`, q.ok && /^expresion\|\(resumen\)\|.* · diferencias: [1-9]\d*: NO ACREDITADAS \(lista exacta de la s14h del 13-nov\); PARAR$/m.test(q.out) && /^expresion\|.*\|NO ACREDITADA \(difiere: /m.test(q.out), q.out.split('\n').filter(l => l.startsWith('expresion|')).join(' / ').slice(0, 600) || q.err)
@@ -1370,7 +1376,70 @@ create function storage.efecto_def() returns int language plpgsql as $f$ begin i
         const d = montaT(''), a = estado(d), r = pg.psql(m, d)
         oraculo('EXPR', `mutante: «${sec} ${obj}» quitada de la lista → mercado-001 aborta antes del INSERT nombrandola y nada cambia`, i > 0 && m.length < M1.length && !r.ok && r.err.includes(`${sec} ${obj} (difiere: ${N}`) && sinInsert(d) && estado(d) === a, err1(r).slice(0, 400))
       }
+      {
+        // control del oraculo del efecto: con el aborto de expresiones movido DESPUES del INSERT (mutante), el efecto SI sube
+        const ini = M1.indexOf('  -- EXPRESIONES (CTO 13-nov, orden 1-251)'), fin_ = M1.indexOf('  end if;\n', ini) + '  end if;\n'.length
+        const guarda = M1.slice(ini, fin_), sinG = M1.slice(0, ini) + M1.slice(fin_)
+        const ancla = "    insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('mercado', 'mercado', false, 5242880, null);\n"
+        const tras = sinG.replace(ancla, ancla + guarda)
+        for (const [que, extra] of [['CHECK', `${EFECTO}\nalter table storage.buckets add constraint ataque_check check (storage.efecto(id));`], ['DEFAULT', `${EFECTO}\nalter table storage.buckets add column ataque int default storage.efecto_def();`]]) {
+          const d = montaT(extra), e0 = efectoDe(d), r = pg.psql(tras, d), e1 = efectoDe(d)
+          ver(`control: con el aborto de expresiones tras el INSERT (mutante), el ataque ${que} aborta igual pero su funcion SI corre (el oraculo lo distingue: ${e0} → ${e1})`, ini > 0 && tras.length === M1.length && !r.ok && /expresiones de storage NO ACREDITADAS/.test(r.err) && e1 !== e0, err1(r))
+        }
+      }
       ver('control: el testigo (sin columna de mas) ve el INSERT: con el montaje de produccion mercado-001 aplica y el testigo lo cuenta', (() => { const d = montaT(''); ultimo.set(d, M1); return !sinInsert(d) && pg.psql(M1, d).ok })())
+    }
+    titulo('20 · CTO 13-nov (ronda 2 del revisor): particiones, herencia y la RLS de storage.buckets, antes del INSERT')
+    {
+      const SEQ = `create sequence public.efecto_sec;
+create function public.f(t text) returns text language plpgsql immutable as $f$ begin perform pg_catalog.nextval('public.efecto_sec'); return t; end $f$;`
+      const efectoDe = d => pg.psql(`select last_value || ':' || is_called from public.efecto_sec`, d).out
+      const q0 = s14(monta(SUPA))
+      oraculo('ESTRUCT', 's14 limpia: las dos tablas «tabla normal … acreditada», la RLS de storage.buckets y quien corre', q0.ok
+        && q0.out.split('\n').includes('estructura|storage.buckets|tabla normal: relkind r, no particion, metodo heap, sin pg_inherits · acreditada (CTO 13-nov)')
+        && q0.out.split('\n').includes('estructura|storage.objects|tabla normal: relkind r, no particion, metodo heap, sin pg_inherits · acreditada (CTO 13-nov)')
+        && /^rls\|storage\.buckets\|rls=false · forzada=false · politicas=0$/m.test(q0.out) && /^quien\|postgres\|superusuario o BYPASSRLS/m.test(q0.out), q0.out.split('\n').filter(l => /^(estructura|rls|quien|politica-buckets)\|/.test(l)).join(' / ') || q0.err)
+      const CASOS = [
+        ['A1 del revisor: storage.objects, particion DEFAULT de un padre particionado por una expresion con funcion', `${SEQ}
+create table storage.padre (like storage.objects including generated) partition by list (public.f(bucket_id));
+create table storage.hermana partition of storage.padre for values in ('zzz-nunca');
+alter table storage.padre attach partition storage.objects default;`, ['storage.objects: es una particion de otra tabla, hereda de storage.padre (pg_inherits)']],
+        ['A1b del revisor: storage.buckets, particion DEFAULT de un padre particionado por una expresion con funcion', `${SEQ}
+create table storage.padreb (like storage.buckets including generated including defaults) partition by list (public.f(id));
+create table storage.hermanab partition of storage.padreb for values in ('zzz-nunca');
+alter table storage.padreb attach partition storage.buckets default;`, ['storage.buckets: es una particion de otra tabla, hereda de storage.padreb (pg_inherits)']],
+        ['una tabla hija que hereda de storage.buckets (INHERITS)', `${SEQ}
+create table public.hija () inherits (storage.buckets);`, ['storage.buckets: heredan de ella: public.hija (pg_inherits)']],
+      ]
+      for (const [nombre, extra, dice] of CASOS) {
+        const d = montaT(extra), e0 = efectoDe(d), a = estado(d), r = pg.psql(M1, d), e1 = efectoDe(d)
+        oraculo('ESTRUCT', `${nombre}: mercado-001 aborta antes de nada (testigo sin consumir), la funcion no corre (${e0} → ${e1}) y nada cambia`, !r.ok && r.err.includes('mercado-001: storage.buckets y storage.objects tienen que ser tablas normales, sin particiones ni herencia: ') && dice.every(x => r.err.includes(x)) && e1 === e0 && sinInsert(d) && estado(d) === a, err1(r).slice(0, 400))
+        const q = s14(d)
+        oraculo('ESTRUCT', `s14: ${nombre} → «estructura … NO ACREDITADA … PARAR»`, q.ok && /^estructura\|storage\.(buckets|objects)\|NO ACREDITADA: .*: mercado-001 abortaria; PARAR$/m.test(q.out), q.out.split('\n').filter(l => l.startsWith('estructura|')).join(' / ') || q.err)
+      }
+      {
+        // A2 del revisor: RLS en storage.buckets con una politica WITH CHECK (public.g()) con efecto, y mercado-001 corrido por un
+        // rol sin BYPASSRLS: aborta ANTES del INSERT y g no corre
+        const A2 = `${SEQ}
+create function public.g() returns boolean language plpgsql as $f$ begin perform pg_catalog.nextval('public.efecto_sec'); return true; end $f$;
+alter table storage.buckets enable row level security;
+create policy ver_todo on storage.buckets for select to public using (true);
+create policy ataque on storage.buckets for insert to public with check (public.g());
+do $r$ begin if not exists (select 1 from pg_roles where rolname = 'pgy') then create role pgy login nosuperuser nobypassrls createrole inherit; end if; end $r$;
+grant anon, authenticated, service_role to pgy with admin option;
+grant usage on schema storage, auth to pgy; grant all on storage.objects, storage.buckets to pgy; grant select on storage.bucket_lifecycle_states to pgy;
+grant usage on schema public to pgy; grant usage on sequence public.efecto_sec to pgy; grant execute on function public.g() to pgy;`
+        const d = montaT(A2), e0 = efectoDe(d), a = estado(d)
+        const r = pg.psql(`set role pgy;\n${M1}`, d)
+        const e1 = efectoDe(d)
+        oraculo('RLS-B', `A2 del revisor: un rol sin BYPASSRLS con una politica WITH CHECK (public.g()) en storage.buckets → aborta ANTES del INSERT y g no corre (${e0} → ${e1}); nada cambia`, !r.ok && /mercado-001: pgy no es superusuario ni BYPASSRLS: con el INSERT se evaluarian las politicas RLS de storage\.buckets/.test(r.err) && e1 === e0 && estado(d) === a, err1(r))
+        const q = s14(d)
+        oraculo('RLS-B', 's14 enseña la RLS de storage.buckets y sus politicas con su expresion', q.ok && /^rls\|storage\.buckets\|rls=true · forzada=false · politicas=2$/m.test(q.out) && q.out.split('\n').includes('politica-buckets|ataque|INSERT · PERMISSIVE · roles={public} · USING - · WITH CHECK g()'), q.out.split('\n').filter(l => /^(rls|politica-buckets)\|/.test(l)).join(' / ') || q.err)
+        const B = M1.replace(/  if not coalesce\(\(select r\.rolsuper or r\.rolbypassrls from pg_catalog\.pg_roles r where r\.rolname operator\(pg_catalog\.=\) current_user\), false\) then\n    raise exception 'mercado-001: % no es superusuario ni BYPASSRLS[^\n]*\n  end if;\n/, '')
+        const d2 = montaT(A2), f0 = efectoDe(d2), r2 = pg.psql(`set role pgy;\n${B}`, d2), f1 = efectoDe(d2)
+        ver(`control (mutante sin la exigencia de BYPASSRLS): el INSERT de pgy evalua la politica y g SI corre (${f0} → ${f1})`, B.length < M1.length && f1 !== f0, err1(r2))
+      }
+      oraculo('ESTRUCT', 'la estructura y BYPASSRLS se comprueban en mercado-001 antes del INSERT y antes de la sonda', (() => { const e = M1.indexOf('mercado-001: storage.buckets y storage.objects tienen que ser tablas normales'), b = M1.indexOf('no es superusuario ni BYPASSRLS: con el INSERT'), i = M1.indexOf("insert into storage.buckets (id, name, public"), s = M1.indexOf('-- CAPA 2: sonda'); return e > 0 && b > e && i > b && s > i })())
     }
   }
 

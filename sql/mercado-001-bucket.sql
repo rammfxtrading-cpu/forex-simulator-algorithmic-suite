@@ -14,6 +14,11 @@
 --
 -- GUARDAS (aborta sin tocar nada, con «mercado-001:» en el error):
 --   · storage.buckets o storage.objects no existen;
+--   · ESTRUCTURA y BYPASSRLS (CTO 13-nov, ronda 2 del revisor): antes de nada,
+--     storage.buckets y storage.objects tienen que ser tablas normales
+--     (relkind r, no particion, metodo heap, sin pg_inherits en ningun
+--     sentido), y quien ejecuta, superusuario o BYPASSRLS (si no, el INSERT
+--     evaluaria las politicas RLS de storage.buckets);
 --   · la RLS de storage.objects esta apagada (sin ella, un bucket privado se
 --     lee por la API con cualquier JWT);
 --   · CONTEXTO (Astra E2R2-01, CTO 14-oct): lo primero, el search_path de la
@@ -133,9 +138,9 @@
 --     INSERT (y tambien si el bucket ya existia), storage.bucket_lifecycle_states
 --     tiene que tener 0 filas del bucket mercado; si no, aborta: «el INSERT
 --     del bucket ha dejado N filas de mercado …». Para que ese 0 valga, antes
---     de contar: la tabla existe, quien ejecuta puede leerla (SELECT) y no
---     le filtra la RLS (superusuario o BYPASSRLS, como el postgres de s06);
---     si no, aborta: no se puede comprobar. La VUELTA ATRAS (condicion 2) no
+--     de contar: la tabla existe y quien ejecuta puede leerla (SELECT); que
+--     no le filtre la RLS (superusuario o BYPASSRLS, como el postgres de s06)
+--     se exige al principio. Si no, aborta: no se puede comprobar. La VUELTA ATRAS (condicion 2) no
 --     esta aqui: mercado-001 no tiene vuelta atras en SQL (se deja inerte).
 --   · EXPRESIONES (CTO 13-nov, orden 1-251; hallazgo del revisor interno del
 --     r4p): CHECK, DEFAULT, columnas generadas, indices de expresion o de
@@ -197,6 +202,7 @@ declare
   ajuste_inicio text;
   ajuste_previo text;
   no_acreditados text;
+  estructura_mal text;
   expresiones_no text;
   creada jsonb;
 begin
@@ -210,6 +216,29 @@ begin
   end if;
   if not (select c.relrowsecurity from pg_class c where c.oid = 'storage.objects'::regclass) then
     raise exception 'mercado-001: la RLS de storage.objects esta apagada: un bucket privado no lo seria';
+  end if;
+  -- ESTRUCTURA (CTO 13-nov, orden 1-251, ronda 2 del revisor interno): una particion, una tabla particionada o con herencia
+  -- evalua con el INSERT expresiones (la restriccion de particion de su padre, p. ej.) que ni la s14h ni la lista de
+  -- expresiones ven. Las dos tablas: tabla normal (relkind r), no particion, metodo heap y sin pg_inherits en ningun
+  -- sentido. Antes de nada (del INSERT del bucket y del centinela de la sonda). La misma expresion que s14
+  select pg_catalog.string_agg(pg_catalog.concat('storage.', e.tabla, ': ', e.problema), '; ' order by e.tabla) into estructura_mal
+    from (select c.relname::text tabla,
+           pg_catalog.concat_ws(', ',
+             case when c.relkind operator(pg_catalog.<>) 'r' then pg_catalog.concat('relkind=', c.relkind::text) end,
+             case when c.relispartition then 'es una particion de otra tabla' end,
+             case when c.relam is distinct from (select a.oid from pg_catalog.pg_am a where a.amname operator(pg_catalog.=) 'heap') then pg_catalog.concat('metodo de acceso=', coalesce((select a.amname::text from pg_catalog.pg_am a where a.oid operator(pg_catalog.=) c.relam), '-')) end,
+             case when exists (select 1 from pg_catalog.pg_inherits i where i.inhrelid operator(pg_catalog.=) c.oid) then pg_catalog.concat('hereda de ', (select pg_catalog.string_agg(i.inhparent::pg_catalog.regclass::text, ', ') from pg_catalog.pg_inherits i where i.inhrelid operator(pg_catalog.=) c.oid), ' (pg_inherits)') end,
+             case when exists (select 1 from pg_catalog.pg_inherits i where i.inhparent operator(pg_catalog.=) c.oid) then pg_catalog.concat('heredan de ella: ', (select pg_catalog.string_agg(i.inhrelid::pg_catalog.regclass::text, ', ') from pg_catalog.pg_inherits i where i.inhparent operator(pg_catalog.=) c.oid), ' (pg_inherits)') end) problema
+      from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('storage.objects')]::pg_catalog.oid[])) e
+   where e.problema operator(pg_catalog.<>) '';
+  if estructura_mal is not null or (select pg_catalog.count(*) from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('storage.objects')]::pg_catalog.oid[])) operator(pg_catalog.<>) 2 then
+    raise exception 'mercado-001: storage.buckets y storage.objects tienen que ser tablas normales, sin particiones ni herencia: %; no se crea nada; decide el CTO', coalesce(estructura_mal, 'falta una');
+  end if;
+  -- BYPASSRLS (CTO 13-nov, ronda 2 del revisor): quien ejecuta tiene que ser superusuario o BYPASSRLS ANTES del INSERT: si
+  -- no, con el INSERT del bucket se evaluarian las politicas RLS de storage.buckets (y sus funciones), y el recuento de
+  -- storage.bucket_lifecycle_states (condicion 1) no seria fiable. La s14 enseña esas politicas
+  if not coalesce((select r.rolsuper or r.rolbypassrls from pg_catalog.pg_roles r where r.rolname operator(pg_catalog.=) current_user), false) then
+    raise exception 'mercado-001: % no es superusuario ni BYPASSRLS: con el INSERT se evaluarian las politicas RLS de storage.buckets y el recuento de storage.bucket_lifecycle_states no seria fiable; no se crea nada', current_user;
   end if;
 
   -- CONTEXTO, CAPA 1 y PRECONDICION: el mismo bloque que s14
@@ -830,17 +859,13 @@ select 'expresion', x.seccion || ' ' || x.objeto, x.difiere from xp_diferencias 
       coalesce(creada ->> 'type', 'NULL'), coalesce(creada ->> 'versioning_status', 'NULL'), coalesce(creada ->> 'lifecycle_configuration', 'NULL'), coalesce(creada ->> 'lifecycle_configuration_generation', 'NULL');
   end if;
   -- CICLO DE VIDA (CTO 12-nov, orden 1-248, condicion 1): DESPUES del INSERT (y si ya existia), 0 filas de mercado en
-  -- storage.bucket_lifecycle_states. Antes de contar, que el 0 valga: la tabla existe, quien ejecuta tiene SELECT y la RLS
-  -- de esa tabla no le filtra (superusuario o BYPASSRLS). Por EXECUTE: el texto no depende de que la tabla exista al compilar
+  -- storage.bucket_lifecycle_states. Antes de contar, que el 0 valga: la tabla existe y quien ejecuta tiene SELECT (que la
+  -- RLS no le filtre, superusuario o BYPASSRLS, se exige al principio). Por EXECUTE: el texto no depende de que la tabla exista
   if pg_catalog.to_regclass('storage.bucket_lifecycle_states') is null then
     raise exception 'mercado-001: no existe storage.bucket_lifecycle_states (la s14e del 12-nov la midio): no se puede comprobar el ciclo de vida del bucket; no se crea nada';
   end if;
   if not pg_catalog.has_table_privilege(pg_catalog.to_regclass('storage.bucket_lifecycle_states'), 'SELECT') then
     raise exception 'mercado-001: % no puede leer storage.bucket_lifecycle_states (SELECT): no se puede comprobar el ciclo de vida del bucket; no se crea nada', current_user;
-  end if;
-  if (select c.relrowsecurity from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states'))
-     and not coalesce((select r.rolsuper or r.rolbypassrls from pg_catalog.pg_roles r where r.rolname operator(pg_catalog.=) current_user), false) then
-    raise exception 'mercado-001: storage.bucket_lifecycle_states tiene RLS y % no es superusuario ni BYPASSRLS: su recuento no seria fiable; no se crea nada', current_user;
   end if;
   execute 'select pg_catalog.count(*) from storage.bucket_lifecycle_states where bucket_id operator(pg_catalog.=) $1' into k using 'mercado';
   if k operator(pg_catalog.<>) 0 then

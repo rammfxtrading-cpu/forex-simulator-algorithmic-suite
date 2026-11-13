@@ -17,7 +17,13 @@
 --
 -- Que trae, por este orden:
 --   1 bucket      cada bucket: publico, limite, tipos MIME, objetos y bytes
---   2 rls         storage.objects · rls=true|false
+--   2 rls         storage.objects · rls=true|false; y (CTO 13-nov, ronda 2)
+--                 storage.buckets: rls, forzada y cuantas politicas, y cada
+--                 una («politica-buckets»: orden, roles, USING y WITH CHECK)
+--   2 estructura  (CTO 13-nov) cada tabla: normal (relkind r, no particion,
+--                 heap, sin herencia) o «NO ACREDITADA … PARAR»
+--   2 quien       si quien corre es superusuario o BYPASSRLS (mercado-001 lo
+--                 exige antes del INSERT)
 --   2 contexto    si la lista blanca se puede acreditar (E2R2-01): search_path
 --                 que empieza por pg_catalog, ningun operador «=» ajeno que
 --                 acepte texto, texteq, bucket_id text con la colacion por
@@ -791,6 +797,37 @@ select seccion, objeto, detalle from (
                  else '' end
   union all
   select 2, 1, 'rls', 'storage.objects', 'rls=' || c.relrowsecurity from pg_catalog.pg_class c where c.oid = pg_catalog.to_regclass('storage.objects')
+  union all
+  -- CTO 13-nov (orden 1-251, ronda 2 del revisor): la ESTRUCTURA de las dos tablas (la misma expresion que mercado-001):
+  -- tabla normal, no particion, metodo heap y sin herencia; si no, PARAR
+  select 2, 1, 'estructura', 'storage.' || e.tabla,
+         case when e.problema operator(pg_catalog.=) '' then 'tabla normal: relkind r, no particion, metodo heap, sin pg_inherits · acreditada (CTO 13-nov)'
+              else 'NO ACREDITADA: ' || e.problema || ': mercado-001 abortaria; PARAR' end
+    from (select c.relname::text tabla,
+           pg_catalog.concat_ws(', ',
+             case when c.relkind operator(pg_catalog.<>) 'r' then pg_catalog.concat('relkind=', c.relkind::text) end,
+             case when c.relispartition then 'es una particion de otra tabla' end,
+             case when c.relam is distinct from (select a.oid from pg_catalog.pg_am a where a.amname operator(pg_catalog.=) 'heap') then pg_catalog.concat('metodo de acceso=', coalesce((select a.amname::text from pg_catalog.pg_am a where a.oid operator(pg_catalog.=) c.relam), '-')) end,
+             case when exists (select 1 from pg_catalog.pg_inherits i where i.inhrelid operator(pg_catalog.=) c.oid) then pg_catalog.concat('hereda de ', (select pg_catalog.string_agg(i.inhparent::pg_catalog.regclass::text, ', ') from pg_catalog.pg_inherits i where i.inhrelid operator(pg_catalog.=) c.oid), ' (pg_inherits)') end,
+             case when exists (select 1 from pg_catalog.pg_inherits i where i.inhparent operator(pg_catalog.=) c.oid) then pg_catalog.concat('heredan de ella: ', (select pg_catalog.string_agg(i.inhrelid::pg_catalog.regclass::text, ', ') from pg_catalog.pg_inherits i where i.inhparent operator(pg_catalog.=) c.oid), ' (pg_inherits)') end) problema
+      from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('storage.objects')]::pg_catalog.oid[])) e
+  union all
+  -- y la RLS de storage.buckets con sus politicas (informacion: mercado-001 exige superusuario o BYPASSRLS antes del INSERT,
+  -- asi que no se evaluan; quien corre esta consulta, tambien)
+  select 2, 1, 'rls', 'storage.buckets', 'rls=' || c.relrowsecurity || ' · forzada=' || c.relforcerowsecurity
+         || ' · politicas=' || (select pg_catalog.count(*) from pg_catalog.pg_policy p where p.polrelid operator(pg_catalog.=) c.oid)
+    from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) pg_catalog.to_regclass('storage.buckets')
+  union all
+  select 2, 1, 'politica-buckets', p.polname::text,
+         pg_catalog.concat(case p.polcmd when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' when 'd' then 'DELETE' else 'ALL' end,
+           ' · ', case when p.polpermissive then 'PERMISSIVE' else 'RESTRICTIVE' end,
+           ' · roles=', case when p.polroles operator(pg_catalog.=) '{0}'::pg_catalog.oid[] then '{public}' else (select pg_catalog.concat('{', pg_catalog.string_agg(r.rolname::text, ',' order by r.rolname), '}') from pg_catalog.pg_roles r where r.oid operator(pg_catalog.=) any (p.polroles)) end,
+           ' · USING ', coalesce(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '-'), ' · WITH CHECK ', coalesce(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '-'))
+    from pg_catalog.pg_policy p where p.polrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.buckets')
+  union all
+  select 2, 1, 'quien', current_user::text,
+         case when coalesce((select r.rolsuper or r.rolbypassrls from pg_catalog.pg_roles r where r.rolname operator(pg_catalog.=) current_user), false) then 'superusuario o BYPASSRLS: mercado-001 lo exige (y no evalua las politicas de storage.buckets)'
+              else 'ni superusuario ni BYPASSRLS: mercado-001 abortaria (lo exige antes del INSERT)' end
   union all
   select 2, 1, 'contexto', 'lista blanca', case when c.problemas = '' then 'acreditada: search_path empieza por pg_catalog; ningun operador = ajeno que acepte texto; texteq; bucket_id text con la colacion por defecto'
                                                   else 'NO ACREDITADO: ' || c.problemas || ': mercado-001 abortaria' end from ctx c
