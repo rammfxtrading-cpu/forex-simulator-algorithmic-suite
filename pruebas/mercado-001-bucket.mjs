@@ -1441,6 +1441,23 @@ grant usage on schema public to pgy; grant usage on sequence public.efecto_sec t
         const d2 = montaT(A2), f0 = efectoDe(d2), r2 = pg.psql(`set role pgy;\n${B}`, d2), f1 = efectoDe(d2)
         ver(`control (mutante sin la exigencia de BYPASSRLS): el INSERT de pgy evalua la politica y g SI corre (${f0} → ${f1})`, B.length < M1.length && f1 !== f0, err1(r2))
       }
+      {
+        // ronda 4 del revisor: s14 dice si quien la corre tiene el privilegio que pide el LOCK de mercado-001 (UPDATE,
+        // DELETE, TRUNCATE o MAINTAIN) en cada tabla. Positivo: postgres. Control: un rol solo con SELECT → PARAR en las dos;
+        // y uno con UPDATE solo en storage.buckets → buckets se puede, objects PARAR
+        const d = monta(SUPA + `do $r$ begin if not exists (select 1 from pg_roles where rolname = 'pgz') then create role pgz nologin; end if; end $r$;
+grant usage on schema storage to pgz; grant select on storage.buckets, storage.objects to pgz;
+do $r$ begin if not exists (select 1 from pg_roles where rolname = 'pgz2') then create role pgz2 nologin; end if; end $r$;
+grant usage on schema storage to pgz2; grant select on storage.buckets, storage.objects to pgz2; grant update on storage.buckets to pgz2;`)
+        const priv = (q, t) => q.out.split('\n').find(l => l.startsWith(`privilegio|storage.${t}|`)) || ''
+        const q0 = s14(d)
+        oraculo('LOCK-PRIV', 's14 como postgres: en las dos tablas «UPDATE=true · DELETE=true · TRUNCATE=true · MAINTAIN=true · el LOCK de mercado-001 se puede tomar»', q0.ok && ['buckets', 'objects'].every(t => priv(q0, t) === `privilegio|storage.${t}|UPDATE=true · DELETE=true · TRUNCATE=true · MAINTAIN=true · el LOCK de mercado-001 se puede tomar`), [priv(q0, 'buckets'), priv(q0, 'objects')].join(' / ') || q0.err)
+        const como = rol => pg.psql(`begin read only;\nset local role ${rol};\n${S14}\nrollback;`, d)
+        const q1 = como('pgz')
+        oraculo('LOCK-PRIV', 'control: un rol solo con SELECT → en las dos «NINGUNO: el LOCK de mercado-001 no se podra tomar: PARAR»', q1.ok && ['buckets', 'objects'].every(t => priv(q1, t) === `privilegio|storage.${t}|UPDATE=false · DELETE=false · TRUNCATE=false · MAINTAIN=false · NINGUNO: el LOCK de mercado-001 no se podra tomar: PARAR`), [priv(q1, 'buckets'), priv(q1, 'objects')].join(' / ') || q1.err.slice(0, 300))
+        const q2 = como('pgz2')
+        oraculo('LOCK-PRIV', 'un rol con UPDATE solo en storage.buckets → buckets «se puede tomar», objects «PARAR»', q2.ok && /se puede tomar$/.test(priv(q2, 'buckets')) && /: PARAR$/.test(priv(q2, 'objects')), [priv(q2, 'buckets'), priv(q2, 'objects')].join(' / ') || q2.err.slice(0, 300))
+      }
       oraculo('ESTRUCT', 'la estructura y BYPASSRLS se comprueban en mercado-001 antes del INSERT y antes de la sonda', (() => { const e = M1.indexOf('mercado-001: storage.buckets y storage.objects tienen que ser tablas normales'), b = M1.indexOf('no es superusuario ni BYPASSRLS: con el INSERT'), i = M1.indexOf("insert into storage.buckets (id, name, public"), s = M1.indexOf('-- CAPA 2: sonda'); return e > 0 && b > e && i > b && s > i })())
     }
 

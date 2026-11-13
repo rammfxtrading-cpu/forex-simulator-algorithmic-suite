@@ -22,6 +22,9 @@
 --                 una («politica-buckets»: orden, roles, USING y WITH CHECK)
 --   2 estructura  (CTO 13-nov) cada tabla: normal (relkind r, no particion,
 --                 heap, sin herencia) o «NO ACREDITADA … PARAR»
+--   2 privilegio  (CTO 13-nov, ronda 4) si quien corre tiene en cada tabla
+--                 UPDATE, DELETE, TRUNCATE o MAINTAIN (lo que pide el LOCK
+--                 de mercado-001); sin ninguno, «… no se podra tomar: PARAR»
 --   2 quien       si quien corre es superusuario o BYPASSRLS (mercado-001 lo
 --                 exige antes del INSERT)
 --   2 contexto    si la lista blanca se puede acreditar (E2R2-01): search_path
@@ -824,6 +827,18 @@ select seccion, objeto, detalle from (
            ' · roles=', case when p.polroles operator(pg_catalog.=) '{0}'::pg_catalog.oid[] then '{public}' else (select pg_catalog.concat('{', pg_catalog.string_agg(r.rolname::text, ',' order by r.rolname), '}') from pg_catalog.pg_roles r where r.oid operator(pg_catalog.=) any (p.polroles)) end,
            ' · USING ', coalesce(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '-'), ' · WITH CHECK ', coalesce(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '-'))
     from pg_catalog.pg_policy p where p.polrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.buckets')
+  union all
+  -- CTO 13-nov (ronda 4 del revisor): el privilegio que pide el LOCK … IN SHARE UPDATE EXCLUSIVE MODE de mercado-001 en
+  -- cada tabla (UPDATE, DELETE, TRUNCATE o MAINTAIN; MAINTAIN solo existe desde PostgreSQL 17). Sin ninguno: PARAR
+  select 2, 1, 'privilegio', pg_catalog.concat('storage.', x.t),
+         pg_catalog.concat('UPDATE=', x.u::text, ' · DELETE=', x.d::text, ' · TRUNCATE=', x.tr::text, ' · MAINTAIN=', coalesce(x.m::text, '(no existe en esta version)'),
+           case when x.u or x.d or x.tr or coalesce(x.m, false) then ' · el LOCK de mercado-001 se puede tomar'
+                else ' · NINGUNO: el LOCK de mercado-001 no se podra tomar: PARAR' end)
+    from (select y.t, pg_catalog.has_table_privilege(current_user, y.r, 'UPDATE') u, pg_catalog.has_table_privilege(current_user, y.r, 'DELETE') d,
+                 pg_catalog.has_table_privilege(current_user, y.r, 'TRUNCATE') tr,
+                 case when pg_catalog.current_setting('server_version_num')::int operator(pg_catalog.>=) 170000 then pg_catalog.has_table_privilege(current_user, y.r, 'MAINTAIN') end m
+            from (values ('buckets', pg_catalog.to_regclass('storage.buckets')), ('objects', pg_catalog.to_regclass('storage.objects'))) y(t, r)
+           where y.r is not null) x
   union all
   select 2, 1, 'quien', current_user::text,
          case when coalesce((select r.rolsuper or r.rolbypassrls from pg_catalog.pg_roles r where r.rolname operator(pg_catalog.=) current_user), false) then 'superusuario o BYPASSRLS: mercado-001 lo exige (y no evalua las politicas de storage.buckets)'
