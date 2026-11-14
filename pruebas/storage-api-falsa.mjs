@@ -1,169 +1,136 @@
-// UN DOBLE DE LA STORAGE API DE SUPABASE (contrato r5 del corte-storage, revisiones-suite/2026-11-14-corte-storage-r5-contrato.md,
-// § 1, § 3 y § 5), para pruebas/mercado-v1-crea-bucket.mjs. Datos y claves INVENTADOS; no describe produccion: los codigos y
-// cuerpos de las denegaciones son los supuestos del contrato (400/403/404) hasta medirlos en el ensayo.
-//
-// Dos capas, y no se mezclan:
-//   · creaStorageFalso(escenario) → { atiende(peticion), estado, peticiones }: la LOGICA, una funcion pura sobre una peticion
-//     { method, url, headers, body }. Las pruebas la llaman directamente para sus controles (el proceso de la prueba lleva
-//     sin-red.mjs y no puede abrir sockets TCP).
-//   · sirve(doble) → { url, cierra }: la envuelve en un servidor HTTP en 127.0.0.1 con puerto efimero, para el script real,
-//     que corre en un proceso hijo (con pruebas/solo-local.mjs: solo puede hablar con 127.0.0.1).
-//     ⚠️ La tanda (pruebas/aislar.sh, sin-red.sb) corta TODO el TCP, tambien 127.0.0.1 (cx01 lo dice). Para entrar en la
-//     tanda hara falta un socket Unix (como cx01); hoy la orden es 127.0.0.1 y la prueba no esta en la tanda.
-//
-// Rutas que entiende (todo lo demas: 404 y queda apuntado como «otro», que las pruebas cuentan como fallo):
-//   GET    /storage/v1/bucket/<id>              bucket.get
-//   POST   /storage/v1/bucket                   bucket.post
-//   POST   /storage/v1/object/<b>/<nombre>      obj.sube.<rol>
-//   GET    /storage/v1/object/<b>/<nombre>      obj.lee.<rol>
-//   GET    /storage/v1/object/public/<b>/<n>    obj.publico.<rol>
-//   POST   /storage/v1/object/list/<b>          obj.lista.<rol>
-//   DELETE /storage/v1/object/<b>               obj.borra.<rol>   (cuerpo { prefixes: [...] })
-// El ROL sale de las cabeceras apikey y Authorization, comparadas con las claves del escenario:
-//   servidor (la clave de servidor en apikey o en el Bearer), authenticated (publicable + Bearer del JWT de prueba),
-//   anon (publicable, sin Bearer o con el Bearer de la publicable); cualquier otra combinacion, «desconocido» (401).
+// UN DOBLE DE LA STORAGE API Y DE AUTH DE SUPABASE para pruebas/mercado-v1-crea-bucket.mjs (contrato r5 del corte-storage,
+// ronda 4, § 2 y § 3). Escucha en un SOCKET UNIX (la tanda corta todo el TCP; los sockets Unix siguen abiertos: sin-red.sb).
+// Datos y claves INVENTADOS. Las respuestas de denegacion son SUPUESTAS (las reales se miden en P0): la prueba usa una
+// referencia de ensayo con estas mismas formas.
 //
 // escenario: {
-//   claves: { servidor, publicable, jwt },
-//   bucket: null | { ...la fila tal cual la devolveria GET },      // el estado inicial
-//   formaTrasPost(cuerpo) → fila                                   // lo que guarda un POST (por defecto, FORMA_API(cuerpo))
-//   objetos: { nombre: texto }                                     // objetos que ya estaban
-//   permite: { anon: [...], authenticated: [...] }                 // de 'lee', 'publico', 'lista', 'sube': lo que la RLS deja
-//   respuestas: { '<paso>' | '<paso>#<n>': { status, body, tipo } | 'red' }   // fuerza la respuesta (la n-esima, desde 1)
-//   borraNoBorra: 'vacio' | 'miente'                               // DELETE no borra: devuelve [] o dice que si
+//   claves: { servidor, publicable, jwt }, cuenta: { id },          el /auth/v1/user del JWT
+//   jwtCaducado: bool,                                              /auth/v1/user → 401
+//   bucket: null | fila, objetos: { ruta: Buffer|texto },           el estado inicial
+//   permite: { anon: [op…], authenticated: [op…] },                 lo que la «RLS» concede (por defecto, nada)
+//   forzar: { '<rol>.<op>' | '<rol>.<op>#n': { status, body } | 'red' | 'aplica-y-corta' },
+//   retener: [ '<rol>.<op>' | '<rol>.<op>#n' ],                      la peticion no responde; su efecto, al soltar
+//   borraNoBorra: bool,                                             el DELETE del servidor devuelve [] y no borra
+//   formaExtra: { campo: valor }, formaQuita: [campo]               la forma del bucket que devuelve el GET
+//   aparece: { k: '<rol>.<op>#n', ruta }                            tras esa peticion, aparece un objeto en otra ruta
 // }
-export const BUCKET = 'mercado'
-export const LIMITE = 5242880
-export const FORMA_POST = { id: 'mercado', name: 'mercado', public: false, file_size_limit: LIMITE, allowed_mime_types: null }
-// lo que devuelve GET de un bucket creado con ese cuerpo (los campos por defecto: SUPUESTOS hasta medirlos)
-export const FORMA_API = c => ({ id: c.id, name: c.name, owner: null, public: c.public, type: 'STANDARD', file_size_limit: c.file_size_limit,
-  allowed_mime_types: c.allowed_mime_types, created_at: '2026-11-14T09:00:00.000Z', updated_at: '2026-11-14T09:00:00.000Z' })
-export const NO_ENCONTRADO = { status: 400, body: { statusCode: '404', error: 'not_found', message: 'Object not found' } }
-export const SUBIDA_DENEGADA = { status: 400, body: { statusCode: '403', error: 'Unauthorized', message: 'new row violates row-level security policy' } }
+// ops: settings, user, buckets, bucket.get, bucket.post, lee, lee-autenticado, publico, firma, lista, sube, put, upsert,
+//      mover, copiar, borra. Rol: servidor (apikey de servidor), anon (publicable), authenticated (publicable + Bearer JWT).
+import http from 'node:http'
 
-export function creaStorageFalso(esc) {
-  const e = { objetos: {}, permite: {}, respuestas: {}, ...esc }
-  const estado = { bucket: e.bucket ? structuredClone(e.bucket) : null, objetos: new Map(Object.entries(e.objetos).map(([k, v]) => [k, Buffer.from(v)])) }
-  const peticiones = []
-  const vistas = {}
-  const json = (status, body) => ({ status, tipo: 'application/json', body: JSON.stringify(body) })
+export const DENEGADO = {
+  lee: { status: 400, body: { statusCode: '404', error: 'not_found', message: 'Object not found' } },
+  firma: { status: 400, body: { statusCode: '404', error: 'not_found', message: 'Object not found' } },
+  escritura: { status: 400, body: { statusCode: '403', error: 'Unauthorized', message: 'new row violates row-level security policy' } },
+  mover: { status: 400, body: { statusCode: '404', error: 'not_found', message: 'Object not found' } },
+}
+export const FORMA = { id: 'mercado', name: 'mercado', owner: null, public: false, type: 'STANDARD', file_size_limit: 5242880, allowed_mime_types: null, created_at: '2026-11-14T09:00:00.000Z', updated_at: '2026-11-14T09:00:00.000Z' }
+
+export function creaDoble(esc) {
+  const e = { permite: {}, forzar: {}, retener: [], objetos: {}, ...esc }
+  const estado = { bucket: e.bucket ? { ...e.bucket } : null, objetos: new Map(Object.entries(e.objetos).map(([k, v]) => [k, Buffer.from(v)])) }
+  const peticiones = [], vistas = {}, retenidas = []
+  const forma = () => { const f = { ...FORMA, ...(e.formaExtra ?? {}) }; for (const k of e.formaQuita ?? []) delete f[k]; return f }
   const rolDe = h => {
-    const api = h.apikey ?? null
-    const auth = h.authorization ?? null
-    const bearer = typeof auth === 'string' && auth.startsWith('Bearer ') ? auth.slice(7) : null
-    const { servidor, publicable, jwt } = e.claves
-    const todos = [api, bearer].filter(x => x != null)
-    if (todos.includes(servidor)) return todos.every(x => x === servidor) ? 'servidor' : 'mezcla'
-    if (api === publicable && bearer === jwt) return 'authenticated'
-    if (api === publicable && (bearer === null || bearer === publicable)) return 'anon'
+    const api = h.apikey, au = h.authorization, bearer = typeof au === 'string' && au.startsWith('Bearer ') ? au.slice(7) : null
+    if (api === e.claves.servidor && !bearer) return 'servidor'
+    if (api === e.claves.publicable && !bearer) return 'anon'
+    if (api === e.claves.publicable && bearer === e.claves.jwt) return 'authenticated'
     return 'desconocido'
   }
-  const permitido = (rol, que) => (e.permite[rol] ?? []).includes(que)
-  const listado = prefijo => {
-    const p = prefijo.replace(/^\/+/, '')
-    const vistos = new Map()
-    for (const nombre of [...estado.objetos.keys()].sort()) {
-      if (!nombre.startsWith(p)) continue
-      const resto = nombre.slice(p.length)
-      const barra = resto.indexOf('/')
-      if (barra >= 0) { const carpeta = resto.slice(0, barra); if (!vistos.has(carpeta)) vistos.set(carpeta, { name: carpeta, id: null, updated_at: null, created_at: null, last_accessed_at: null, metadata: null }) }
-      else vistos.set(resto, { name: resto, id: 'ffffffff-0000-4000-8000-' + String(vistos.size).padStart(12, '0'), updated_at: '2026-11-14T09:00:00.000Z', created_at: '2026-11-14T09:00:00.000Z', last_accessed_at: null, metadata: { size: estado.objetos.get(nombre).length, mimetype: 'text/plain' } })
+  const puede = (rol, op) => rol === 'servidor' ? ['lee', 'lee-autenticado', 'lista', 'sube', 'borra', 'bucket.get', 'bucket.post', 'buckets'].includes(op) : (e.permite[rol] ?? []).includes(op)
+  const json = (status, body) => ({ status, body: Buffer.from(JSON.stringify(body)) })
+  const listado = (prefijo, buscar = '') => {
+    const p = prefijo, vistos = new Map()
+    for (const n of [...estado.objetos.keys()].sort()) {
+      if (!n.startsWith(p)) continue
+      const resto = n.slice(p.length), barra = resto.indexOf('/')
+      const nombre = barra >= 0 ? resto.slice(0, barra) : resto
+      if (buscar && !nombre.includes(buscar)) continue
+      if (!vistos.has(nombre)) vistos.set(nombre, { name: nombre, id: barra >= 0 ? null : 'id-' + nombre })
     }
     return [...vistos.values()]
   }
 
-  function atiende({ method, url, headers = {}, body = '' }) {
-    const h = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]))
-    const u = new URL(url, 'http://storage.falso')
-    const ruta = decodeURIComponent(u.pathname)
+  // → { op, rol, efecto: () => respuesta }. El efecto se aplica al responder (o al soltar una retenida)
+  function clasifica(metodo, ruta, h, cuerpo) {
     const rol = rolDe(h)
-    let paso = 'otro', m
-    if (method === 'GET' && (m = ruta.match(/^\/storage\/v1\/bucket\/([^/]+)$/))) paso = 'bucket.get'
-    else if (method === 'POST' && ruta === '/storage/v1/bucket') paso = 'bucket.post'
-    else if (method === 'GET' && (m = ruta.match(/^\/storage\/v1\/object\/public\/([^/]+)\/(.+)$/))) paso = `obj.publico.${rol}`
-    else if (method === 'POST' && (m = ruta.match(/^\/storage\/v1\/object\/list\/([^/]+)$/))) paso = `obj.lista.${rol}`
-    else if (method === 'GET' && (m = ruta.match(/^\/storage\/v1\/object\/(?!public\/|list\/)([^/]+)\/(.+)$/))) paso = `obj.lee.${rol}`
-    else if (method === 'POST' && (m = ruta.match(/^\/storage\/v1\/object\/(?!public\/|list\/)([^/]+)\/(.+)$/))) paso = `obj.sube.${rol}`
-    else if (method === 'DELETE' && (m = ruta.match(/^\/storage\/v1\/object\/([^/]+)$/))) paso = `obj.borra.${rol}`
-    vistas[paso] = (vistas[paso] ?? 0) + 1
-    const p = { n: peticiones.length + 1, method, ruta, paso, rol, apikey: h.apikey ?? null, authorization: h.authorization ?? null, body: String(body) }
-    peticiones.push(p)
-    const forzada = e.respuestas[`${paso}#${vistas[paso]}`] ?? e.respuestas[paso]
-    if (forzada === 'red') return { red: true }
-    if (forzada) return { status: forzada.status, tipo: forzada.tipo ?? 'application/json', body: typeof forzada.body === 'string' ? forzada.body : JSON.stringify(forzada.body ?? {}) }
-    if (rol === 'desconocido' || rol === 'mezcla') return json(401, { statusCode: '401', error: 'Unauthorized', message: 'Invalid key' })
-    const bucketDe = () => m?.[1]
-    switch (paso.split('.').slice(0, 2).join('.')) {
-      case 'bucket.get': {
-        if (rol !== 'servidor') return json(400, { statusCode: '404', error: 'Bucket not found', message: 'Bucket not found' })
-        if (!estado.bucket || estado.bucket.id !== bucketDe()) return json(404, { statusCode: '404', error: 'Bucket not found', message: 'Bucket not found' })
-        return json(200, estado.bucket)
-      }
-      case 'bucket.post': {
-        if (rol !== 'servidor') return json(403, { statusCode: '403', error: 'Unauthorized', message: 'new row violates row-level security policy' })
-        let c; try { c = JSON.parse(String(body)) } catch { return json(400, { statusCode: '400', error: 'Bad Request', message: 'body' }) }
-        if (estado.bucket) return json(409, { statusCode: '409', error: 'Duplicate', message: 'The resource already exists' })
-        estado.bucket = (e.formaTrasPost ?? FORMA_API)(c)
-        return json(200, { name: c.name })
-      }
-      case 'obj.sube': {
-        const nombre = m[2]
-        if (m[1] !== BUCKET || !estado.bucket) return json(400, { statusCode: '404', error: 'Bucket not found', message: 'Bucket not found' })
-        if (rol !== 'servidor' && !permitido(rol, 'sube')) return json(SUBIDA_DENEGADA.status, SUBIDA_DENEGADA.body)
-        if (estado.objetos.has(nombre)) return json(400, { statusCode: '409', error: 'Duplicate', message: 'The resource already exists' })
-        estado.objetos.set(nombre, Buffer.from(String(body)))
-        return json(200, { Key: `${BUCKET}/${nombre}`, Id: 'eeeeeeee-0000-4000-8000-000000000001' })
-      }
-      case 'obj.lee':
-      case 'obj.publico': {
-        const nombre = m[2]
-        const abierto = rol === 'servidor' ? paso.startsWith('obj.lee') : permitido(rol, paso.startsWith('obj.lee') ? 'lee' : 'publico')
-        if (m[1] !== BUCKET || !abierto || !estado.objetos.has(nombre)) return json(NO_ENCONTRADO.status, NO_ENCONTRADO.body)
-        return { status: 200, tipo: 'text/plain', body: estado.objetos.get(nombre).toString() }
-      }
-      case 'obj.lista': {
-        let c = {}; try { c = JSON.parse(String(body) || '{}') } catch { return json(400, { statusCode: '400', error: 'Bad Request', message: 'body' }) }
-        if (m[1] !== BUCKET || !estado.bucket) return json(400, { statusCode: '404', error: 'Bucket not found', message: 'Bucket not found' })
-        if (rol !== 'servidor' && !permitido(rol, 'lista')) return json(200, [])
-        return json(200, listado(String(c.prefix ?? '')))
-      }
-      case 'obj.borra': {
-        let c = {}; try { c = JSON.parse(String(body) || '{}') } catch { return json(400, { statusCode: '400', error: 'Bad Request', message: 'body' }) }
-        if (rol !== 'servidor') return json(200, [])
-        const borrados = []
-        for (const n of Array.isArray(c.prefixes) ? c.prefixes : []) {
-          if (!estado.objetos.has(n)) continue
-          if (e.borraNoBorra === 'vacio') continue
-          borrados.push({ name: n, bucket_id: BUCKET })
-          if (e.borraNoBorra !== 'miente') estado.objetos.delete(n)
-        }
-        return json(200, borrados)
-      }
+    let j = null; try { j = cuerpo.length ? JSON.parse(cuerpo.toString('utf8')) : null } catch { j = null }
+    let m
+    const R = (op, efecto) => ({ op, rol, efecto })
+    if (metodo === 'GET' && ruta === '/auth/v1/settings') return R('settings', () => rol === 'anon' ? json(200, { external: {} }) : json(401, { message: 'Invalid API key' }))
+    if (metodo === 'GET' && ruta === '/auth/v1/user') return R('user', () => rol === 'authenticated' && !e.jwtCaducado ? json(200, { id: e.cuenta.id, role: 'authenticated', email: 'prueba@ejemplo.test' }) : json(401, { code: 401, msg: 'invalid JWT' }))
+    // una credencial que Storage no acepta: 401 en todo /storage (no se confunde con una denegacion de la RLS)
+    if (ruta.startsWith('/storage/') && rol === 'desconocido') return R('credencial', () => json(401, { statusCode: '401', error: 'Unauthorized', message: 'invalid signature' }))
+    if (metodo === 'GET' && ruta === '/storage/v1/bucket') return R('buckets', () => rol === 'servidor' ? json(200, [{ id: 'forex-data', name: 'forex-data' }, ...(estado.bucket ? [{ id: 'mercado', name: 'mercado' }] : [])]) : json(200, []))
+    if (metodo === 'GET' && (m = ruta.match(/^\/storage\/v1\/bucket\/([^/]+)$/))) return R('bucket.get', () => rol === 'servidor' && estado.bucket && m[1] === 'mercado' ? json(200, estado.bucket) : json(400, { statusCode: '404', error: 'Bucket not found', message: 'Bucket not found' }))
+    if (metodo === 'POST' && ruta === '/storage/v1/bucket') return R('bucket.post', () => {
+      if (rol !== 'servidor') return json(400, { statusCode: '403', error: 'Unauthorized' })
+      if (estado.bucket) return json(400, { statusCode: '409', error: 'Duplicate' })
+      estado.bucket = forma(); return json(200, { name: j?.name })
+    })
+    if (metodo === 'GET' && (m = ruta.match(/^\/storage\/v1\/object\/(authenticated\/|public\/)?mercado\/(.+)$/))) {
+      const op = m[1] === 'public/' ? 'publico' : m[1] ? 'lee-autenticado' : 'lee'
+      return R(op, () => puede(rol, op) && estado.objetos.has(m[2]) ? { status: 200, body: estado.objetos.get(m[2]), tipo: 'application/octet-stream' } : json(DENEGADO.lee.status, DENEGADO.lee.body))
     }
-    return json(404, { statusCode: '404', error: 'not_found', message: 'ruta desconocida del doble' })
+    if (metodo === 'POST' && (m = ruta.match(/^\/storage\/v1\/object\/sign\/mercado\/(.+)$/))) return R('firma', () => puede(rol, 'firma') && estado.objetos.has(m[1]) ? json(200, { signedURL: '/object/sign/mercado/x?token=t' }) : json(DENEGADO.firma.status, DENEGADO.firma.body))
+    if (metodo === 'POST' && ruta === '/storage/v1/object/list/mercado') return R('lista', () => puede(rol, 'lista') ? json(200, listado(String(j?.prefix ?? ''), String(j?.search ?? '')).slice(Number(j?.offset ?? 0), Number(j?.offset ?? 0) + Number(j?.limit ?? 100))) : json(200, []))
+    if (metodo === 'POST' && (ruta === '/storage/v1/object/move' || ruta === '/storage/v1/object/copy')) {
+      const op = ruta.endsWith('move') ? 'mover' : 'copiar'
+      return R(op, () => {
+        if (!puede(rol, op) || !estado.objetos.has(j?.sourceKey)) return json(DENEGADO.mover.status, DENEGADO.mover.body)
+        estado.objetos.set(j.destinationKey, estado.objetos.get(j.sourceKey)); if (op === 'mover') estado.objetos.delete(j.sourceKey)
+        return json(200, { message: 'Successfully' })
+      })
+    }
+    if ((metodo === 'POST' || metodo === 'PUT') && (m = ruta.match(/^\/storage\/v1\/object\/mercado\/(.+)$/))) {
+      const op = metodo === 'PUT' ? 'put' : h['x-upsert'] === 'true' ? 'upsert' : 'sube'
+      return R(op, (forzado = false) => {
+        if (!forzado && !puede(rol, op)) return json(DENEGADO.escritura.status, DENEGADO.escritura.body)
+        if (!estado.bucket) return json(400, { statusCode: '404', error: 'Bucket not found' })
+        // forzado (una escritura que llega TARDE o que corta tras aplicarse): se aplica tal cual, como en el modelo de Astra
+        if (!forzado && op === 'sube' && estado.objetos.has(m[1])) return json(400, { statusCode: '409', error: 'Duplicate' })
+        if (!forzado && op === 'put' && !estado.objetos.has(m[1])) return json(400, { statusCode: '404', error: 'not_found' })
+        estado.objetos.set(m[1], Buffer.from(cuerpo)); return json(200, { Key: 'mercado/' + m[1] })
+      })
+    }
+    if (metodo === 'DELETE' && ruta === '/storage/v1/object/mercado') return R('borra', () => {
+      if (!puede(rol, 'borra')) return json(200, [])
+      const hechos = []
+      for (const n of Array.isArray(j?.prefixes) ? j.prefixes : []) if (estado.objetos.has(n)) { hechos.push({ name: n }); if (!(rol === 'servidor' && e.borraNoBorra)) estado.objetos.delete(n) }
+      return json(200, rol === 'servidor' && e.borraNoBorra ? [] : hechos)
+    })
+    return R('otro', () => json(404, { statusCode: '404', error: 'ruta desconocida del doble' }))
   }
-  return { atiende, estado, peticiones }
-}
 
-// el servidor HTTP del doble: 127.0.0.1, puerto efimero. 'red' corta el socket sin responder
-export async function sirve(doble) {
-  const http = await import('node:http')
-  const srv = http.createServer((q, r) => {
+  function atiende(q, r) {
     const trozos = []
     q.on('data', x => trozos.push(x))
     q.on('end', () => {
-      const out = doble.atiende({ method: q.method, url: q.url, headers: q.headers, body: Buffer.concat(trozos).toString() })
-      if (out.red) { q.socket.destroy(); return }
-      r.writeHead(out.status, { 'Content-Type': out.tipo ?? 'application/json', Connection: 'close' })
-      r.end(out.body)
+      const cuerpo = Buffer.concat(trozos)
+      const u = new URL(q.url, 'http://doble')
+      const { op, rol, efecto } = clasifica(q.method, decodeURIComponent(u.pathname), q.headers, cuerpo)
+      const clave = `${rol}.${op}`
+      vistas[clave] = (vistas[clave] ?? 0) + 1
+      const k = `${clave}#${vistas[clave]}`
+      peticiones.push({ clave, k, metodo: q.method, ruta: u.pathname, cabeceras: { ...q.headers }, cuerpo: cuerpo.toString('utf8') })
+      const responde = x => { if (r.writableEnded || r.destroyed) return; r.writeHead(x.status, { 'content-type': x.tipo ?? 'application/json', connection: 'close' }); r.end(x.body) }
+      if (e.retener.includes(k) || e.retener.includes(clave)) { retenidas.push({ k, suelta: () => { efecto(true); responde({ status: 200, body: Buffer.from('{}') }) } }); return }
+      const f = e.forzar[k] ?? e.forzar[clave]
+      if (f === 'red') { q.socket.destroy(); return }
+      if (f === 'aplica-y-corta') { efecto(true); q.socket.destroy(); return }
+      if (f) { responde({ status: f.status, body: Buffer.from(typeof f.body === 'string' ? f.body : JSON.stringify(f.body ?? {})) }); return }
+      responde(efecto())
+      // un objeto que aparece fuera de las rutas del run (lo que solo caza el listado del bucket entero)
+      if (e.aparece && e.aparece.k === k) estado.objetos.set(e.aparece.ruta, Buffer.from('x'))
     })
-  })
-  // net.Server.listen pasa por dns.lookup aunque el host sea una IP literal, y sin-red.mjs (cargado en la prueba) lo corta:
-  // mientras dura el listen, un lookup que SOLO resuelve '127.0.0.1' a si mismo; cualquier otro nombre sigue cortado
-  const dns = (await import('node:dns')).default
-  const cortado = dns.lookup
-  dns.lookup = (h, o, cb) => { const f = typeof o === 'function' ? o : cb; if (h !== '127.0.0.1') return cortado(h, o, cb); return (typeof o === 'object' && o?.all) ? f(null, [{ address: h, family: 4 }]) : f(null, h, 4) }
-  try { await new Promise((ok, mal) => { srv.once('error', mal); srv.listen(0, '127.0.0.1', ok) }) } finally { dns.lookup = cortado }
-  const { port } = srv.address()
-  return { url: `http://127.0.0.1:${port}`, puerto: port, cierra: () => new Promise(ok => { srv.closeAllConnections?.(); srv.close(() => ok()) }) }
+  }
+  return { atiende, estado, peticiones, retenidas, cuenta: clave => peticiones.filter(p => p.clave === clave).length, suelta: () => { for (const x of retenidas.splice(0)) x.suelta() } }
+}
+
+// el servidor en un socket Unix (ruta corta: macOS admite ~104 bytes)
+export async function sirve(doble, socket) {
+  const srv = http.createServer((q, r) => doble.atiende(q, r))
+  await new Promise((ok, mal) => { srv.once('error', mal); srv.listen(socket, ok) })
+  return { cierra: () => new Promise(ok => { srv.closeAllConnections?.(); srv.close(() => ok()) }) }
 }

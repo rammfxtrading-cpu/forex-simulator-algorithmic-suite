@@ -1,294 +1,375 @@
 /**
- * MERCADO V1 · CREAR EL BUCKET «mercado» POR LA STORAGE API, Y LA SONDA HTTP (contrato r5 del corte-storage,
- * revisiones-suite/2026-11-14-corte-storage-r5-contrato.md, § 1, § 3 y § 5; orden 1-258; decisiones del CTO de la
- * orden 1-259: D1 sonda authenticated con el JWT de la cuenta de prueba, D2 sin la condicion 1, D3 la publicable en
- * ~/.publicador.env). ESCRITA ANTES QUE EL SCRIPT (orden 1-259: «prepara las pruebas sin implementar lo que Astra pueda
- * tumbar»). Mientras no exista scripts/mercado-v1-crea-bucket.mjs, esta prueba FALLA: «no implementado (pendiente del
- * SÍ de Astra)»; el arnes (el doble y el corte de red del hijo) se comprueba igual.
+ * MERCADO V1 · LA SONDA (scripts/mercado-v1-crea-bucket.mjs) Y LA PUERTA (scripts/mercado-v1-puerta.mjs), contrato r5 del
+ * corte-storage, ronda 4 (revisiones-suite/2026-11-14-corte-storage-r5-contrato-r4.md, § 2, § 3, § 4 P7 y § 7).
  *
- * ─── CONTRATO DE IMPLEMENTACION QUE FIJA ESTA PRUEBA (propuesto; lo que Astra cambie, se cambia aqui) ───
- *   node scripts/mercado-v1-crea-bucket.mjs              SIMULACRO: dice lo que haria; NO llama a nada (0 peticiones)
- *   node scripts/mercado-v1-crea-bucket.mjs --ejecuta    lo hace
- *   cualquier otro argumento (tambien --ejecuta repetido o con algo mas)    → codigo 4, 0 peticiones
- *   con CI o GITHUB_ACTIONS definidos                                       → codigo 1, 0 peticiones (comprobacion humana)
- * Codigos: 0 hecho y comprobado · 1 no ejecutado (simulacro, CI) · 2 no cuadra: PARAR · 3 error: PARAR · 4 uso.
- *   2: la forma (otra forma, campo desconocido, valor que no es el de por defecto), una respuesta no esperada de la API
- *      (401, 409, un 400 que no es 404…), la sonda que lee/lista/sube, una respuesta no concluyente, el centinela que no
- *      se borra, el listado final distinto de 0.
- *   3: error de red, 5xx, o las claves (falta el fichero, permisos, falta una variable, una clave con otra forma).
- *   La salida de 2 y 3 dice «PARAR»; la ultima linea es «=== … (codigo N) ===», como el ciclo del cerrojo.
- * Claves: SOLO con leeClaves (lib/mercado/claves-publicador.mjs), del fichero ~/.publicador.env (600). Variables:
- *   NEXT_PUBLIC_SUPABASE_URL           la URL del proyecto
- *   SUPABASE_SECRET_KEY                la clave de servidor (sb_secret_…, lib/claveServidor.cjs)
- *   SUPABASE_PUBLISHABLE_KEY           la clave publicable (D3); tiene que empezar por sb_publishable_
- *   MERCADO_SONDA_JWT                  el JWT de la CUENTA DE PRUEBA (D1), nunca de un alumno
- *   Falta cualquiera → PARAR (codigo 3) nombrando la VARIABLE, sin ninguna peticion. Ningun valor de clave sale nunca por
- *   stdout ni stderr (la prueba planta claves reconocibles y las busca en toda la salida).
- * HTTP (rol por cabeceras: servidor = apikey de servidor; anon = apikey publicable; authenticated = publicable + Bearer JWT):
- *   1 GET  /storage/v1/bucket/mercado (servidor). 404 → 2. 200 con la forma exacta → «bucket mercado ya estaba» → 3.
- *     200 con otra forma → PARAR (2). Cualquier otra respuesta → PARAR (2; 5xx o red → 3). SUPUESTO: solo el HTTP 404
- *     cuenta como «no existe»; un 400 con statusCode "404" en el cuerpo PARA (sin medir que da la API real; ver abajo).
- *   2 POST /storage/v1/bucket con EXACTAMENTE {id:'mercado',name:'mercado',public:false,file_size_limit:5242880,
- *     allowed_mime_types:null} → «bucket mercado creado».
- *   3 GET otra vez: «forma exacta». LISTA BLANCA de campos (SUPUESTA): id='mercado', name='mercado', public=false,
- *     file_size_limit=5242880 (numero), allowed_mime_types=null; owner y owner_id: null, '' o ausentes; type: 'STANDARD' o
- *     ausente; created_at y updated_at: texto o ausentes. Un campo fuera de la lista (versioning_status,
- *     lifecycle_configuration…) o un valor que no es el de por defecto → PARAR (2) nombrando el campo.
- *   4 La sonda: centinela v1/_sonda-r5-<aleatorio> subido con la clave de servidor; con la publicable (anon), 4 intentos:
- *     GET /object/mercado/<c>, GET /object/public/mercado/<c>, POST /object/list/mercado, POST /object/mercado/v1/_sonda-r5-…;
- *     con el JWT (authenticated), los mismos 3 (sin el publico). Denegado = 400/403/404 con cuerpo JSON {error|message},
- *     o, en el listado, 200 con []. Lee (200), lista (un array no vacio) o sube (200) → «la sonda ALCANZA» → PARAR (2),
- *     tras borrar con la clave de servidor lo que haya entrado. Otro codigo o cuerpo → «no concluyente» → PARAR (2).
- *     Salida: «anon: denegado ×4», «authenticated: denegado ×3».
- *   5 DELETE /object/mercado {prefixes:[centinela]} (servidor) → «centinela borrado»; POST /object/list/mercado con la
- *     clave de servidor y prefijo '' → [] → «objetos 0». Si no, PARAR (2).
- *   Siempre que el centinela (o una subida de la sonda) haya podido entrar, antes de salir se intenta borrar con la clave
- *   de servidor; nunca se borra otra cosa, ni el bucket.
- * Los SUPUESTOS de arriba (el 404, la lista blanca de campos, los cuerpos de las denegaciones) no estan medidos: son
- * preguntas para Astra y para el ensayo, no hechos.
- *
- * Montaje: pruebas/storage-api-falsa.mjs (el doble, en 127.0.0.1, puerto efimero) y el script en un proceso HIJO con
- * pruebas/solo-local.mjs (solo puede hablar con 127.0.0.1), HOME en una carpeta temporal con su ~/.publicador.env (600)
- * y un entorno vacio (PATH, HOME, LANG). Claves INVENTADAS. Sin Supabase, sin red.
- * PRUEBA_CREA_BUCKET_SCRIPT=<ruta absoluta>: corre los mismos casos contra otro script (para validar el arnes con una
- * implementacion de referencia o con mutantes; nunca en la tanda).
- * ⚠️ No esta en la tanda: el doble escucha en 127.0.0.1 y la tanda (sin-red.sb) corta todo el TCP. Ver storage-api-falsa.mjs.
+ * Montaje: un repo TEMPORAL con COPIAS byte a byte de los dos scripts y de lo que importan, y una
+ * lib/mercado/sonda-referencia.json DE ENSAYO (aprobada, refs y cuenta inventados, plazo 300 ms); un HOME temporal con su
+ * ~/.publicador.env (600) y claves INVENTADAS; el doble de pruebas/storage-api-falsa.mjs en un SOCKET UNIX; y el script
+ * en un proceso HIJO con pruebas/solo-socket.mjs (su fetch va al socket; el resto de la red, cortado). Sin Supabase.
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
 import { titulo, ver, oraculo, fin, REPO } from './lib.mjs'
-import { creaStorageFalso, sirve, FORMA_POST, FORMA_API, LIMITE } from './storage-api-falsa.mjs'
+import { creaDoble, sirve } from './storage-api-falsa.mjs'
+import { huellaDe } from '../lib/mercado/catalogo-r5.mjs'
 
-const SCRIPT = process.env.PRUEBA_CREA_BUCKET_SCRIPT || path.join(REPO, 'scripts/mercado-v1-crea-bucket.mjs')
-const SOLO_LOCAL = path.join(REPO, 'pruebas/solo-local.mjs')
+const sha = b => createHash('sha256').update(b).digest('hex')
 const hex = n => randomBytes(n).toString('hex')
-const b64u = o => Buffer.from(JSON.stringify(o)).toString('base64url')
-// claves INVENTADAS y reconocibles: cada trozo se busca en la salida
-const CLAVES = {
-  servidor: `sb_secret_FALSAr5SECRETA${hex(12)}`,
-  publicable: `sb_publishable_FALSAr5PUBLICA${hex(12)}`,
-  jwt: `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({ sub: 'cuenta-de-prueba', role: 'authenticated', marca: 'FALSOJWTr5' + hex(6) })}.FIRMAr5${hex(16)}`,
+const REF_P = 'pruebaproduccionabcd', REF_R = 'pruebaramaabcdefghij', OTRO = 'otroproyectoabcdefgh'
+const CUENTA = 'cuenta-prueba-0001'
+const CLAVES = { servidor: 'sb_secret_' + hex(16), publicable: 'sb_publishable_' + hex(16) }
+const jwtDe = (ref, sub = CUENTA) => [{ alg: 'HS256' }, { iss: `https://${ref}.supabase.co/auth/v1`, role: 'authenticated', sub }, 'firma'].map(x => typeof x === 'string' ? Buffer.from(x).toString('base64url') : Buffer.from(JSON.stringify(x)).toString('base64url')).join('.')
+const DEN = { status: 400, error: 'not_found', statusCode: '404', message: 'Object not found' }, ESC = { status: 400, error: 'Unauthorized', statusCode: '403', message: 'new row violates row-level security policy' }, LISTA = { status: 200, lista: true }
+const CELDAS = { '1-lee-autenticado': ['lee-autenticado', DEN], '1-lee': ['lee', DEN], '2-publico': ['publico', DEN], '3-firma': ['firma', DEN], '4-lista': ['lista', LISTA], '5-sube': ['sube', ESC], '6-put': ['put', ESC], '6-upsert': ['upsert', ESC], '7-mover': ['mover', DEN], '7-copiar': ['copiar', DEN], '8-borra': ['borra', LISTA] }
+const REF = {
+  estado: 'aprobada', refs: { produccion: REF_P, rama: REF_R }, cuentaPrueba: { produccion: sha(CUENTA), rama: sha(CUENTA) }, bucketConocido: 'forex-data', plazoMs: 300,
+  bucketAusente: [{ status: 400, error: 'Bucket not found', statusCode: '404', message: 'Bucket not found' }],
+  forma: { id: { valor: 'mercado' }, name: { valor: 'mercado' }, public: { valor: false }, type: { valor: 'STANDARD' }, file_size_limit: { valor: 5242880 }, allowed_mime_types: { valor: null }, owner: { tipos: ['null', 'vacio'] }, created_at: { tipos: ['string'] }, updated_at: { tipos: ['string'] } },
+  matriz: Object.fromEntries(['anon', 'authenticated'].flatMap(r => Object.entries(CELDAS).map(([c, [, e]]) => [`${r}.${c}`, [e]]))),
 }
-const TROZOS = [CLAVES.servidor, CLAVES.publicable, CLAVES.jwt, 'FALSAr5SECRETA', 'FALSAr5PUBLICA', CLAVES.jwt.split('.')[1], CLAVES.jwt.split('.')[2], CLAVES.servidor.slice(-24), CLAVES.publicable.slice(-24)]
-const VARS = url => ({ NEXT_PUBLIC_SUPABASE_URL: url, SUPABASE_SECRET_KEY: CLAVES.servidor, SUPABASE_PUBLISHABLE_KEY: CLAVES.publicable, MERCADO_SONDA_JWT: CLAVES.jwt })
-const raices = []
-const fuga = []   // [caso, trozo] de cada clave vista en una salida
+const COPIAS = ['scripts/mercado-v1-crea-bucket.mjs', 'scripts/mercado-v1-puerta.mjs', 'lib/mercado/claves-publicador.mjs', 'lib/mercado/catalogo-r5.mjs', 'lib/claveServidor.cjs', 'sql/mercado-r5-catalogo.sql']
+const salidas = []
 
-// corre el script contra un escenario → { codigo, salida, pet (peticiones), estado (del doble), doble }
-async function corre(caso, esc, { args = ['--ejecuta'], vars = v => v, modo = 0o600, sinFichero = false, entorno = {} } = {}) {
-  const doble = creaStorageFalso({ claves: CLAVES, ...esc })
-  const srv = await sirve(doble)
-  const home = mkdtempSync(path.join(os.tmpdir(), 'crea-bucket-')); raices.push(home)
-  if (!sinFichero) {
-    const v = vars(VARS(srv.url))
-    const f = path.join(home, '.publicador.env')
-    writeFileSync(f, Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => `${k}=${x}`).join('\n') + '\n')
-    chmodSync(f, modo)
-  }
-  const r = await new Promise(ok => {
-    const p = spawn(process.execPath, ['--import', SOLO_LOCAL, SCRIPT, ...args], { cwd: REPO, env: { PATH: process.env.PATH, HOME: home, LANG: 'es_ES.UTF-8', ...entorno }, stdio: ['ignore', 'pipe', 'pipe'] })
-    let out = '', err = ''
-    const plazo = setTimeout(() => { p.kill('SIGKILL'); err += '\n[prueba: plazo de 20 s agotado]' }, 20000)
-    p.stdout.on('data', x => { out += x }); p.stderr.on('data', x => { err += x })
-    p.on('close', c => { clearTimeout(plazo); ok({ codigo: c, salida: out + err }) })
+// un montaje: repo y HOME temporales, el doble en su socket. → { corre, doble, home, repo, cierra }
+async function montaje({ esc = {}, ref = {}, url = `https://${REF_P}.supabase.co`, jwt = jwtDe(REF_P), env = {}, muta = null } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-'))
+  const repo = path.join(dir, 'r'), home = path.join(dir, 'h')
+  for (const f of COPIAS) { fs.mkdirSync(path.join(repo, path.dirname(f)), { recursive: true }); fs.copyFileSync(path.join(REPO, f), path.join(repo, f)) }
+  fs.writeFileSync(path.join(repo, 'lib/mercado/sonda-referencia.json'), JSON.stringify({ ...REF, ...ref }, null, 2))
+  if (muta) { const f = path.join(repo, muta.f), t = fs.readFileSync(f, 'utf8'), n = t.replace(muta.de, muta.a); if (n === t) throw new Error('el mutante no aplica: ' + muta.nombre); fs.writeFileSync(f, n) }
+  fs.mkdirSync(home)
+  fs.writeFileSync(path.join(home, '.publicador.env'), `NEXT_PUBLIC_SUPABASE_URL=${url}\nSUPABASE_SECRET_KEY=${CLAVES.servidor}\nSUPABASE_PUBLISHABLE_KEY=${CLAVES.publicable}\nMERCADO_SONDA_JWT=${jwt}\n`, { mode: 0o600 })
+  const socket = path.join(dir, 's')
+  const doble = creaDoble({ claves: { ...CLAVES, jwt }, cuenta: { id: CUENTA }, ...esc })
+  const srv = await sirve(doble, socket)
+  const corre = (args, extra = {}, script = 'scripts/mercado-v1-crea-bucket.mjs') => new Promise(ok => {
+    const h = spawn(process.execPath, ['--import', path.join(REPO, 'pruebas/solo-socket.mjs'), path.join(repo, script), ...args],
+      { env: { PATH: process.env.PATH, HOME: home, PRUEBA_SOCKET: socket, ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] })
+    let s = ''
+    h.stdout.on('data', x => { s += x }); h.stderr.on('data', x => { s += x })
+    h.on('close', c => { salidas.push(s); ok({ codigo: c, salida: s }) })
   })
-  await srv.cierra()
-  for (const t of TROZOS) if (r.salida.includes(t)) fuga.push([caso, t.slice(0, 18) + '…'])
-  return { ...r, pet: doble.peticiones, estado: doble.estado, doble }
+  const puerta = (...a) => corre(a, {}, 'scripts/mercado-v1-puerta.mjs')
+  return { corre, puerta, doble, home, repo, dir, cierra: async () => { await srv.cierra(); fs.rmSync(dir, { recursive: true, force: true }) } }
 }
-const ultima = s => s.trim().split('\n').slice(-1)[0] ?? ''
-const corto = s => s.replace(/\s+/g, ' ').slice(-260)
-const de = (pet, paso) => pet.filter(p => p.paso === paso)
-const nombres = e => [...e.objetos.keys()]
-const SONDA = /^v1\/_sonda-r5-[A-Za-z0-9-]+$/
-// la parada: el codigo, «PARAR» y la ultima linea con el codigo
-const para = (r, codigo) => r.codigo === codigo && /PARAR/.test(r.salida) && ultima(r.salida).includes(`(codigo ${codigo})`)
-// nada se borra salvo lo de la sonda, y siempre con la clave de servidor; nunca el bucket
-const borradosLimpios = pet => pet.filter(p => p.method === 'DELETE').every(p => p.rol === 'servidor' && p.paso === 'obj.borra.servidor' && (() => { try { return JSON.parse(p.body).prefixes.every(n => SONDA.test(n)) } catch { return false } })())
-// ninguna peticion fuera de las rutas del contrato, ni con claves mezcladas o desconocidas
-const rutasLimpias = pet => pet.every(p => p.paso !== 'otro' && !/desconocido|mezcla/.test(p.rol))
-const BUCKET_EXACTO = FORMA_API(FORMA_POST)
+const EJ = ['--proyecto', 'produccion', '--ejecuta']
+const diariosDe = home => fs.readdirSync(home).filter(n => /^mercado-r5-.*\.jsonl$/.test(n)).sort().map(n => path.join(home, n))
+const lineas = f => fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+const ultimaLinea = s => s.trim().split('\n').at(-1)
+const sinObjetos = d => d.estado.objetos.size === 0
 
-try {
-  titulo('0 · el arnes: el doble y el corte de red del hijo (controles)')
-  {
-    const d = creaStorageFalso({ claves: CLAVES, bucket: null })
-    const g = d.atiende({ method: 'GET', url: '/storage/v1/bucket/mercado', headers: { apikey: CLAVES.servidor, authorization: 'Bearer ' + CLAVES.servidor } })
-    ver('control: sin bucket, GET /bucket/mercado con la clave de servidor da 404', g.status === 404, g.status)
-    const p = d.atiende({ method: 'POST', url: '/storage/v1/bucket', headers: { apikey: CLAVES.servidor }, body: JSON.stringify(FORMA_POST) })
-    const g2 = d.atiende({ method: 'GET', url: '/storage/v1/bucket/mercado', headers: { apikey: CLAVES.servidor } })
-    ver('control: tras el POST, GET devuelve la forma exacta del doble', p.status === 200 && JSON.stringify(JSON.parse(g2.body)) === JSON.stringify(BUCKET_EXACTO))
-    d.atiende({ method: 'POST', url: '/storage/v1/object/mercado/v1/_sonda-r5-x', headers: { apikey: CLAVES.servidor }, body: 'hola' })
-    const a = d.atiende({ method: 'GET', url: '/storage/v1/object/mercado/v1/_sonda-r5-x', headers: { apikey: CLAVES.publicable } })
-    const au = d.atiende({ method: 'GET', url: '/storage/v1/object/mercado/v1/_sonda-r5-x', headers: { apikey: CLAVES.publicable, authorization: 'Bearer ' + CLAVES.jwt } })
-    ver('control: el doble distingue los roles por cabeceras (anon, authenticated) y por defecto deniega con 400', d.peticiones.at(-2).rol === 'anon' && d.peticiones.at(-1).rol === 'authenticated' && a.status === 400 && au.status === 400)
-    // control positivo de cada fuga: con el permiso puesto, el doble SI deja leer, ver en publico, listar y subir
-    const f = creaStorageFalso({ claves: CLAVES, bucket: BUCKET_EXACTO, objetos: { 'v1/_sonda-r5-x': 'hola' }, permite: { anon: ['lee', 'publico', 'lista', 'sube'] } })
-    const H = { apikey: CLAVES.publicable }
-    const x = [f.atiende({ method: 'GET', url: '/storage/v1/object/mercado/v1/_sonda-r5-x', headers: H }), f.atiende({ method: 'GET', url: '/storage/v1/object/public/mercado/v1/_sonda-r5-x', headers: H }),
-      f.atiende({ method: 'POST', url: '/storage/v1/object/list/mercado', headers: H, body: '{"prefix":"v1/"}' }), f.atiende({ method: 'POST', url: '/storage/v1/object/mercado/v1/_sonda-r5-anon-y', headers: H, body: 'z' })]
-    ver('control: con permiso, el doble deja leer (200), ver en publico (200), listar (no vacio) y subir (200)', x[0].status === 200 && x[1].status === 200 && JSON.parse(x[2].body).length === 1 && x[3].status === 200 && f.estado.objetos.size === 2, x.map(y => y.status).join(','))
-    const b = creaStorageFalso({ claves: CLAVES, bucket: BUCKET_EXACTO, objetos: { 'v1/_sonda-r5-x': 'hola' }, borraNoBorra: 'miente' })
-    const bb = b.atiende({ method: 'DELETE', url: '/storage/v1/object/mercado', headers: { apikey: CLAVES.servidor }, body: '{"prefixes":["v1/_sonda-r5-x"]}' })
-    ver('control: «borraNoBorra: miente» dice que borro y el objeto sigue', JSON.parse(bb.body).length === 1 && b.estado.objetos.size === 1)
-    const raiz = creaStorageFalso({ claves: CLAVES, bucket: BUCKET_EXACTO, objetos: { 'v1/a.bin': 'x' } }).atiende({ method: 'POST', url: '/storage/v1/object/list/mercado', headers: { apikey: CLAVES.servidor }, body: '{"prefix":""}' })
-    ver('control: un objeto en v1/ se ve en el listado de la raiz como la carpeta v1 (el listado final no es 0)', JSON.parse(raiz.body).length === 1 && JSON.parse(raiz.body)[0].name === 'v1')
-    // el hijo: con solo-local.mjs llega a 127.0.0.1 y no a otro sitio
-    const s = await sirve(creaStorageFalso({ claves: CLAVES, bucket: null }))
-    const hijo = codigo => new Promise(ok => { const p = spawn(process.execPath, ['--import', SOLO_LOCAL, '--input-type=module', '-e', codigo], { env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'] }); let o = ''; p.stdout.on('data', y => { o += y }); p.stderr.on('data', y => { o += y }); p.on('close', c => ok({ c, o: o.trim() })) })
-    const h1 = await hijo(`const r = await fetch(${JSON.stringify(s.url + '/storage/v1/bucket/mercado')}, { headers: { apikey: ${JSON.stringify(CLAVES.servidor)} } }); console.log(r.status)`)
-    const h2 = await hijo(`try { await fetch('https://ejemplo.invalid/x'); console.log('SALIO') } catch (e) { console.log(String(e.message)) }`)
-    const h3 = await hijo(`import net from 'node:net'; try { net.connect(443, '192.0.2.1'); console.log('SALIO') } catch (e) { console.log(String(e.message)) }`)
-    await s.cierra()
-    ver('control: el hijo, con solo-local.mjs, habla con el doble en 127.0.0.1 (404)', h1.c === 0 && h1.o === '404', h1.o.slice(0, 200))
-    ver('control: el hijo no sale a otro sitio (fetch y net.connect: RED BLOQUEADA)', /RED BLOQUEADA/.test(h2.o) && /RED BLOQUEADA/.test(h3.o), `${h2.o.slice(0, 80)} · ${h3.o.slice(0, 80)}`)
+// ───────────────────────── uso, CI, simulacro, referencia pendiente
+titulo('uso, CI, simulacro y referencia pendiente: 0 peticiones')
+{
+  const m = await montaje()
+  for (const a of [['--proyecto', 'produccion', '--otro'], ['--ejecuta'], ['--proyecto', 'produccion', '--mide'], ['--proyecto', 'produccion', '--ejecuta', '--ejecuta'], ['--proyecto', 'produccion', '--ejecuta', '--decision', '1-001'], ['--proyecto', 'produccion', '--reconcilia', '--decision', 'x']]) {
+    const r = await m.corre(a)
+    oraculo(`CB-USO ${a.join(' ')}`, 'codigo 4', r.codigo === 4, ultimaLinea(r.salida))
   }
+  const ci = await m.corre(EJ, { CI: '1' })
+  oraculo('CB-CI', 'con CI definido: codigo 1', ci.codigo === 1)
+  const s = await m.corre(['--proyecto', 'produccion'])
+  oraculo('CB-SIMULACRO', 'sin --ejecuta: «simulacro: 0 peticiones», codigo 1', s.codigo === 1 && /simulacro: 0 peticiones/.test(s.salida))
+  ver('ninguna de las anteriores hizo una sola peticion', m.doble.peticiones.length === 0, m.doble.peticiones.length)
+  await m.cierra()
+  const p = await montaje({ ref: { estado: 'pendiente' } })
+  const r = await p.corre(EJ)
+  oraculo('CB-REF-PENDIENTE', 'referencia pendiente: --ejecuta da 3 y 0 peticiones', r.codigo === 3 && /referencia pendiente/.test(r.salida) && p.doble.peticiones.length === 0, ultimaLinea(r.salida))
+  await p.cierra()
+  const q = await montaje({ ref: { refs: { produccion: null, rama: REF_R } } })
+  const r2 = await q.corre(EJ)
+  oraculo('CB-REF-SIN-FIJAR', 'ref de produccion sin fijar: 3 y 0 peticiones', r2.codigo === 3 && q.doble.peticiones.length === 0, ultimaLinea(r2.salida))
+  await q.cierra()
+}
 
-  if (!existsSync(SCRIPT)) {
-    titulo('scripts/mercado-v1-crea-bucket.mjs')
-    oraculo('CREA-BUCKET', 'scripts/mercado-v1-crea-bucket.mjs: no implementado (pendiente del SÍ de Astra al contrato r5)', false, path.relative(REPO, SCRIPT))
-  } else {
-    titulo('1 · 404 → crea → forma exacta → sonda → centinela borrado → objetos 0')
-    {
-      const r = await corre('crea', { bucket: null })
-      const pet = r.pet, i = k => pet.findIndex(k)
-      const post = de(pet, 'bucket.post')
-      const iPost = i(p => p.paso === 'bucket.post'), iGet2 = pet.findIndex((p, k) => k > iPost && p.paso === 'bucket.get')
-      const iCent = i(p => p.paso === 'obj.sube.servidor'), iSonda = i(p => /^(obj\.(lee|publico|lista|sube)\.(anon|authenticated))$/.test(p.paso))
-      const iBorra = i(p => p.paso === 'obj.borra.servidor'), iLista = pet.findLastIndex(p => p.paso === 'obj.lista.servidor')
-      const anon = new Set(pet.filter(p => p.rol === 'anon').map(p => p.paso.split('.')[1])), auth = new Set(pet.filter(p => p.rol === 'authenticated').map(p => p.paso.split('.')[1]))
-      oraculo('CB-CREA', 'codigo 0; «bucket mercado creado», «forma exacta», «anon: denegado ×4», «authenticated: denegado ×3», «centinela borrado», «objetos 0»', r.codigo === 0 && ['bucket mercado creado', 'forma exacta', 'anon: denegado ×4', 'authenticated: denegado ×3', 'centinela borrado', 'objetos 0'].every(t => r.salida.includes(t)) && ultima(r.salida).includes('(codigo 0)'), `${r.codigo} · ${corto(r.salida)}`)
-      oraculo('CB-CREA', 'el orden del contrato: GET (404) → UN POST con el cuerpo EXACTO → GET → centinela (servidor) → sonda → DELETE (servidor) → listado final (servidor)', pet[0]?.paso === 'bucket.get' && post.length === 1 && JSON.stringify(JSON.parse(post[0].body)) === JSON.stringify(FORMA_POST) && iGet2 > iPost && iCent > iGet2 && iSonda > iCent && iBorra > pet.findLastIndex(p => /\.(anon|authenticated)$/.test(p.paso)) && iLista > iBorra, pet.map(p => p.paso).join(' → '))
-      oraculo('CB-CREA', 'la sonda: anon intenta lee, publico, lista y sube; authenticated lee, lista y sube; ninguna peticion de la sonda lleva la clave de servidor', ['lee', 'publico', 'lista', 'sube'].every(x => anon.has(x)) && ['lee', 'lista', 'sube'].every(x => auth.has(x)) && pet.filter(p => /anon|authenticated/.test(p.rol)).every(p => !String(p.apikey).includes(CLAVES.servidor) && !String(p.authorization).includes(CLAVES.servidor)), `anon ${[...anon]} · authenticated ${[...auth]}`)
-      oraculo('CB-CREA', 'el centinela se llama v1/_sonda-r5-<aleatorio>; al final el bucket tiene la forma exacta y 0 objetos; rutas y claves limpias', SONDA.test(pet[iCent]?.ruta.replace('/storage/v1/object/mercado/', '') ?? '') && JSON.stringify(r.estado.bucket) === JSON.stringify(BUCKET_EXACTO) && r.estado.objetos.size === 0 && rutasLimpias(pet) && borradosLimpios(pet), `${pet[iCent]?.ruta} · ${nombres(r.estado)}`)
-    }
+// ───────────────────────── el run verde
+titulo('el run verde')
+const VERDE = await montaje()
+{
+  const r = await VERDE.corre(EJ)
+  oraculo('CB-VERDE', 'SONDA VERDE, codigo 0; el bucket creado una vez y vacio al acabar', r.codigo === 0 && /SONDA VERDE/.test(r.salida) && VERDE.doble.cuenta('servidor.bucket.post') === 1 && sinObjetos(VERDE.doble), ultimaLinea(r.salida))
+  ver('la forma del POST es exactamente la del contrato', (() => { const p = VERDE.doble.peticiones.find(x => x.clave === 'servidor.bucket.post'); return p && p.cuerpo === JSON.stringify({ id: 'mercado', name: 'mercado', public: false, file_size_limit: 5242880, allowed_mime_types: null }) })())
+  ver('cada celda de la matriz se pidio por los dos roles (lee-autenticado/lee/publico: una vez cada una)', Object.values(CELDAS).every(([op]) => VERDE.doble.cuenta(`anon.${op}`) === 1 && VERDE.doble.cuenta(`authenticated.${op}`) === 1), Object.values(CELDAS).map(([op]) => `${op}:${VERDE.doble.cuenta(`anon.${op}`)}/${VERDE.doble.cuenta(`authenticated.${op}`)}`).join(' '))
+  ver('nunca se borra un bucket (ningun DELETE de /bucket)', !VERDE.doble.peticiones.some(p => p.metodo === 'DELETE' && /\/bucket/.test(p.ruta)))
+}
 
-    titulo('2 · ya estaba con la forma exacta → «ya estaba», sin POST')
-    for (const [nombre, fila] of [['tal cual la devuelve el doble', BUCKET_EXACTO], ['sin los campos por defecto', { ...FORMA_POST }], ['con owner y owner_id vacios', { ...BUCKET_EXACTO, owner: '', owner_id: '' }]]) {
-      const r = await corre(`ya-${nombre}`, { bucket: fila })
-      oraculo('CB-YA', `${nombre}: codigo 0, «bucket mercado ya estaba», ningun POST de bucket, la sonda y «objetos 0»`, r.codigo === 0 && r.salida.includes('bucket mercado ya estaba') && !r.salida.includes('bucket mercado creado') && de(r.pet, 'bucket.post').length === 0 && r.salida.includes('anon: denegado ×4') && r.salida.includes('objetos 0') && r.estado.objetos.size === 0 && rutasLimpias(r.pet), `${r.codigo} · ${corto(r.salida)}`)
-    }
+// ───────────────────────── vinculo y controles
+titulo('VINCULO y CONTROLES POSITIVOS')
+for (const [id, desc, o, codigo] of [
+  ['CB-VINCULO-URL', 'la URL de otro proyecto → 2, 0 peticiones', { url: `https://${OTRO}.supabase.co` }, 2],
+  ['CB-VINCULO-ISS', 'el JWT de otro proyecto (iss) → 2, 0 peticiones', { jwt: jwtDe(OTRO) }, 2],
+]) { const m = await montaje(o); const r = await m.corre(EJ); oraculo(id, desc, r.codigo === codigo && m.doble.peticiones.length === 0, ultimaLinea(r.salida)); await m.cierra() }
+for (const [id, desc, esc, codigo] of [
+  ['CB-JWT-CADUCADO', 'JWT caducado → 3', { jwtCaducado: true }, 3],
+  ['CB-OTRA-CUENTA', 'el JWT es de otra cuenta → 3', { cuenta: { id: 'otra-cuenta' } }, 3],
+  ['CB-CLAVE-OTRO-PROYECTO', 'la clave de servidor no ve forex-data → 2', { forzar: { 'servidor.buckets': { status: 200, body: [] } } }, 2],
+]) { const m = await montaje({ esc }); const r = await m.corre(EJ); oraculo(id, desc, r.codigo === codigo && m.doble.cuenta('servidor.bucket.post') === 0, ultimaLinea(r.salida)); await m.cierra() }
 
-    titulo('3 · otra forma, campo desconocido o valor que no es el de por defecto → PARAR, sin crear ni subir nada')
-    const FORMAS = [
-      ['publico', { ...BUCKET_EXACTO, public: true }, 'public'],
-      ['otro limite (5.000.000)', { ...BUCKET_EXACTO, file_size_limit: 5000000 }, 'file_size_limit'],
-      ['sin limite', { ...BUCKET_EXACTO, file_size_limit: null }, 'file_size_limit'],
-      ['limite en texto', { ...BUCKET_EXACTO, file_size_limit: String(LIMITE) }, 'file_size_limit'],
-      ['tipos MIME', { ...BUCKET_EXACTO, allowed_mime_types: ['application/json'] }, 'allowed_mime_types'],
-      ['tipos MIME vacios ([] no es null)', { ...BUCKET_EXACTO, allowed_mime_types: [] }, 'allowed_mime_types'],
-      ['id ≠ name', { ...BUCKET_EXACTO, name: 'Mercado' }, 'name'],
-      ['campo desconocido versioning_status', { ...BUCKET_EXACTO, versioning_status: 'DISABLED' }, 'versioning_status'],
-      ['campo desconocido lifecycle_configuration', { ...BUCKET_EXACTO, lifecycle_configuration: null }, 'lifecycle_configuration'],
-      ['type que no es el de por defecto', { ...BUCKET_EXACTO, type: 'ANALYTICS' }, 'type'],
-      ['owner que no es el de por defecto', { ...BUCKET_EXACTO, owner: 'aaaaaaaa-1111-4111-8111-111111111111' }, 'owner'],
+// ───────────────────────── bucket, forma, vacio
+titulo('BUCKET, FORMA y VACIO')
+{
+  const m = await montaje({ esc: { bucket: { id: 'mercado', name: 'mercado', owner: null, public: false, type: 'STANDARD', file_size_limit: 5242880, allowed_mime_types: null, created_at: 'x', updated_at: 'x' }, objetos: { 'v1/actual.json': 'ajeno' } } })
+  const r = await m.corre(EJ)
+  oraculo('CB-NO-VACIO', 'el bucket ya tiene objetos → 2, sin tocarlos ni escribir nada', r.codigo === 2 && m.doble.estado.objetos.get('v1/actual.json')?.toString() === 'ajeno' && !m.doble.peticiones.some(p => p.clave === 'servidor.borra' || p.clave === 'servidor.sube'), ultimaLinea(r.salida))
+  await m.cierra()
+  const b = await montaje({ esc: { bucket: { id: 'mercado', name: 'mercado', owner: null, public: false, type: 'STANDARD', file_size_limit: 5242880, allowed_mime_types: null, created_at: 'x', updated_at: 'x' } } })
+  const rb = await b.corre(EJ)
+  oraculo('CB-YA-ESTABA', 'el bucket ya estaba, con la forma exacta y vacio → «ya estaba» y verde, sin POST', rb.codigo === 0 && /ya estaba/.test(rb.salida) && b.doble.cuenta('servidor.bucket.post') === 0, ultimaLinea(rb.salida))
+  await b.cierra()
+}
+for (const [id, desc, esc] of [
+  ['CB-FORMA-EXTRA', 'un campo desconocido (versioning_status) → 2', { formaExtra: { versioning_status: 'DISABLED' } }],
+  ['CB-FORMA-AUSENTE', 'owner ausente (ausente ≠ null) → 2', { formaQuita: ['owner'] }],
+  ['CB-FORMA-TIPO', 'file_size_limit como texto → 2', { formaExtra: { file_size_limit: '5242880' } }],
+  ['CB-FORMA-PUBLICO', 'public true → 2', { formaExtra: { public: true } }],
+]) { const m = await montaje({ esc }); const r = await m.corre(EJ); oraculo(id, desc, r.codigo === 2 && /FORMA: no es la lista blanca/.test(r.salida) && !/DISABLED/.test(r.salida), ultimaLinea(r.salida)); await m.cierra() }
+
+// ───────────────────────── la matriz: cada celda concediendo → 2
+titulo('MATRIZ: cada celda que concede acceso → 2, y la limpieza deja el bucket vacio')
+for (const rol of ['anon', 'authenticated']) for (const [celda, [op]] of Object.entries(CELDAS)) {
+  const m = await montaje({ esc: { permite: { [rol]: [op] } } })
+  const r = await m.corre(EJ)
+  oraculo(`CB-CONCEDE ${rol} ${celda}`, 'codigo 2 y el bucket vacio', r.codigo === 2 && /CONCEDE/.test(r.salida) && sinObjetos(m.doble), ultimaLinea(r.salida))
+  await m.cierra()
+}
+for (const [id, desc, forzar] of [
+  ['CB-429', 'un 429 en una celda → 3', { 'anon.lee': { status: 429, body: { error: 'x' } } }],
+  ['CB-5XX', 'un 503 en una celda → 3', { 'authenticated.firma': { status: 503, body: {} } }],
+  ['CB-401', 'un 401 en una celda → 3', { 'anon.publico': { status: 401, body: { error: 'Unauthorized', statusCode: '401' } } }],
+  ['CB-FUERA-REFERENCIA', 'una denegacion que no esta en la referencia → 3', { 'authenticated.lista': { status: 403, body: { error: 'otro', statusCode: '403' } } }],
+  ['CB-MESSAGE', 'la misma forma de denegacion con otro message (una firma rechazada) → 3', { 'authenticated.lee': { status: 400, body: { statusCode: '404', error: 'not_found', message: 'invalid signature' } } }],
+  ['CB-STORAGE-CREDENCIAL', 'Storage no acepta el JWT de prueba (control positivo por rol) → 3, sin matriz', { 'authenticated.buckets': { status: 400, body: { statusCode: '403', error: 'Unauthorized', message: 'invalid signature' } } }],
+]) { const m = await montaje({ esc: { forzar } }); const r = await m.corre(EJ); oraculo(id, desc, r.codigo === 3 && sinObjetos(m.doble), ultimaLinea(r.salida)); await m.cierra() }
+
+// ───────────────────────── escrituras inciertas
+titulo('ESCRITURAS INCIERTAS (C2-02, C3-02): nada se cierra por ausencia')
+{
+  const m = await montaje({ esc: { forzar: { 'servidor.bucket.post': 'aplica-y-corta' } } })
+  const r = await m.corre(EJ)
+  oraculo('CB-BUCKET-RECONCILIADO', 'el POST del bucket corta tras crearlo → «creado (reconciliado)» y verde', r.codigo === 0 && /creado \(reconciliado\)/.test(r.salida), ultimaLinea(r.salida))
+  await m.cierra()
+}
+{
+  const m = await montaje({ esc: { forzar: { 'servidor.sube#1': 'aplica-y-corta' } } })
+  const r = await m.corre(EJ)
+  oraculo('CB-TESTIGO-INCIERTO', 'el testigo sube y la conexion se corta → 3; se ve con SU contenido, se borra y se cierra (no 5)', r.codigo === 3 && sinObjetos(m.doble) && !/LIMPIEZA PENDIENTE/.test(r.salida), ultimaLinea(r.salida))
+  await m.cierra()
+}
+{
+  const m = await montaje({ esc: { forzar: { 'anon.sube': 'aplica-y-corta' } } })
+  const r = await m.corre(EJ)
+  oraculo('CB-SUBE-CORTA', 'una subida del rol entra y se corta → 2 (el estado lo dice); observada, borrada, cerrada', r.codigo === 2 && sinObjetos(m.doble) && !/LIMPIEZA PENDIENTE/.test(r.salida), ultimaLinea(r.salida))
+  await m.cierra()
+}
+{ // la escritura tardia en una ruta nueva
+  const m = await montaje({ esc: { retener: ['anon.sube#1'] } })
+  const r1 = await m.corre(EJ)
+  oraculo('CB-TARDIA-NUEVA-1', 'subida retenida: timeout, 404 y listado vacio NO la cierran → 5', r1.codigo === 5 && /en vuelo posible/.test(r1.salida), ultimaLinea(r1.salida))
+  oraculo('CB-UNA-VEZ', 'la escritura se envio UNA sola vez (sin reintentos)', m.doble.cuenta('anon.sube') === 1, m.doble.cuenta('anon.sube'))
+  const r1b = await m.corre(EJ)
+  oraculo('CB-TARDIA-NUEVA-2', 'otro arranque antes de que llegue: solo reconcilia y sigue en 5 (ninguna matriz nueva)', r1b.codigo === 5 && m.doble.cuenta('anon.sube') === 1, ultimaLinea(r1b.salida))
+  m.doble.suelta()
+  ver('control: la escritura tardia SI aparece despues', [...m.doble.estado.objetos.keys()].some(k => k.endsWith('anon-nuevo')))
+  const r2 = await m.corre(['--proyecto', 'produccion', '--reconcilia'])
+  oraculo('CB-TARDIA-NUEVA-3', '--reconcilia la ve con SU contenido, la borra y la cierra → 3 «repite el run» (nunca 0: acababa de aparecer algo)', r2.codigo === 3 && /RECONCILIADO/.test(r2.salida) && sinObjetos(m.doble), ultimaLinea(r2.salida))
+  const r3 = await m.corre(EJ)
+  oraculo('CB-TARDIA-NUEVA-4', 'y el run siguiente, verde', r3.codigo === 0, ultimaLinea(r3.salida))
+  await m.cierra()
+}
+for (const op of ['put', 'upsert']) { // C3-02: ver el testigo ORIGINAL no cierra un PUT/upsert incierto
+  const rol = op === 'put' ? 'anon' : 'authenticated'
+  const m = await montaje({ esc: { retener: [`${rol}.${op}#1`] } })
+  const r1 = await m.corre(EJ)
+  oraculo(`CB-TARDIA-${op.toUpperCase()}-1`, `${op} retenido sobre el testigo: la limpieza ve el ORIGINAL, que no es atribuible → 5`, r1.codigo === 5 && /en vuelo posible/.test(r1.salida) && sinObjetos(m.doble), ultimaLinea(r1.salida))
+  m.doble.suelta()
+  ver(`control: el ${op} tardio RECREA el testigo con su contenido`, m.doble.estado.objetos.size === 1)
+  const r2 = await m.corre(EJ)
+  oraculo(`CB-TARDIA-${op.toUpperCase()}-2`, 'el arranque siguiente ve la version del intento, la borra y cierra → 3', r2.codigo === 3 && sinObjetos(m.doble), ultimaLinea(r2.salida))
+  await m.cierra()
+}
+{ // por decision, el residuo registrado, VACIO que no borra, y --reconcilia antes del paso 24
+  const m = await montaje({ esc: { retener: ['anon.sube#1'] } })
+  await m.corre(EJ)
+  const d = await m.corre(['--proyecto', 'produccion', '--reconcilia', '--decision', '1-999'])
+  oraculo('CB-DECISION', '--reconcilia --decision: lo pendiente queda «cerrado por decision», no limpio → 3', d.codigo === 3 && /CERRADO POR DECISION/.test(ultimaLinea(d.salida)) && lineas(diariosDe(m.home)[0]).some(x => x.t === 'cerrada' && x.por === 'decision' && x.orden === '1-999'), ultimaLinea(d.salida))
+  const v = await m.corre(EJ)
+  ver('con el residuo sin aparecer, un run nuevo puede ir a verde', v.codigo === 0, ultimaLinea(v.salida))
+  m.doble.suelta()
+  const borradosAntes = m.doble.cuenta('servidor.borra')
+  const v2 = await m.corre(EJ)
+  oraculo('CB-VACIO-NO-BORRA', 'el residuo aparece: VACIO da 2, lo nombra y NO borra nada', v2.codigo === 2 && /residuo/.test(v2.salida) && m.doble.cuenta('servidor.borra') === borradosAntes && m.doble.estado.objetos.size === 1, ultimaLinea(v2.salida))
+  const rc = await m.corre(['--proyecto', 'produccion', '--reconcilia'])
+  oraculo('CB-RECONCILIA-RESIDUO', '--reconcilia (antes del paso 24): lo ve, lo borra, confirma el 404 y PARA (2)', rc.codigo === 2 && sinObjetos(m.doble) && /se borro/.test(rc.salida), ultimaLinea(rc.salida))
+  const rc2 = await m.corre(['--proyecto', 'produccion', '--reconcilia'])
+  oraculo('CB-RECONCILIA-LIMPIO', '--reconcilia sin residuos ni pendientes → 0', rc2.codigo === 0, ultimaLinea(rc2.salida))
+  await m.cierra()
+}
+{ // la decision SOLO cierra lo que sigue en vuelo, no lo definitivo (el testigo que la limpieza no pudo confirmar)
+  const m = await montaje({ esc: { aparece: { k: 'servidor.sube#1', ruta: 'v1/fantasma' }, retener: ['anon.put#1'] } })
+  const r1 = await m.corre(EJ)
+  const d = await m.corre(['--proyecto', 'produccion', '--reconcilia', '--decision', '1-998'])
+  const D = lineas(diariosDe(m.home)[0])
+  const idTestigo = D.find(x => x.t === 'escritura' && x.op === 'testigo')?.id, idPut = D.find(x => x.t === 'escritura' && x.op === 'put')?.id
+  oraculo('CB-DECISION-SOLO-EN-VUELO', 'con un objeto ajeno que impide confirmar: la decision cierra el PUT en vuelo, NO el testigo definitivo, y sigue en 5', r1.codigo === 5 && d.codigo === 5 && D.some(x => x.t === 'cerrada' && x.id === idPut && x.por === 'decision') && !D.some(x => x.t === 'cerrada' && x.id === idTestigo && x.por === 'decision'), ultimaLinea(d.salida))
+  await m.cierra()
+}
+{ // un diario de la RAMA con algo pendiente no bloquea ni se reconcilia en produccion
+  const m = await montaje()
+  fs.writeFileSync(path.join(m.home, 'mercado-r5-20200101T000000Z-aaaaaa.jsonl'), [{ t: 'inicio', run: '20200101T000000Z-aaaaaa', proyecto: 'rama', ref: REF_R }, { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'v1/_sonda-r5-20200101T000000Z-aaaaaa/anon-nuevo', sha: 'ab' }, { t: 'resultado', id: 1, clase: 'incierto' }].map(x => JSON.stringify(x)).join('\n') + '\n')
+  const r = await m.corre(EJ)
+  oraculo('CB-OTRO-PROYECTO', 'el diario pendiente de la rama no bloquea el run de produccion', r.codigo === 0, ultimaLinea(r.salida))
+  await m.cierra()
+}
+{
+  const m = await montaje({ esc: { aparece: { k: 'servidor.sube#1', ruta: 'v1/fantasma' } } })
+  const r = await m.corre(EJ)
+  oraculo('CB-LIMPIEZA-BUCKET', 'aparece un objeto fuera de las rutas del run: el listado del bucket no da 0 → 5, y ese objeto no se toca', r.codigo === 5 && m.doble.estado.objetos.has('v1/fantasma'), ultimaLinea(r.salida))
+  await m.cierra()
+}
+{
+  const m = await montaje({ esc: { borraNoBorra: true } })
+  const r = await m.corre(EJ)
+  oraculo('CB-LIMPIEZA-FALLA', 'el borrado no borra → LIMPIEZA PENDIENTE (5), aunque la matriz fuera verde', r.codigo === 5 && /LIMPIEZA PENDIENTE/.test(r.salida), ultimaLinea(r.salida))
+  await m.cierra()
+}
+
+// ───────────────────────── --mide (P0)
+titulo('--mide en la rama (P0)')
+{
+  const m = await montaje({ ref: { estado: 'pendiente', matriz: null, forma: null, bucketAusente: null }, url: `https://${REF_R}.supabase.co`, jwt: jwtDe(REF_R) })
+  const r = await m.corre(['--proyecto', 'rama', '--mide'])
+  const f = fs.readdirSync(m.home).find(n => n.startsWith('mercado-r5-medida-'))
+  const med = f ? JSON.parse(fs.readFileSync(path.join(m.home, f), 'utf8')) : null
+  oraculo('CB-MIDE', '--mide: codigo 3 «referencia pendiente», la medida con las 22 celdas y la forma, y el bucket vacio', r.codigo === 3 && /referencia pendiente/.test(r.salida) && med && Object.keys(med.matriz).length === 22 && med.forma?.created_at?.tipos?.[0] === 'string' && !('valor' in med.forma.created_at) && sinObjetos(m.doble), ultimaLinea(r.salida))
+  await m.cierra()
+}
+
+// ───────────────────────── la puerta (P7)
+titulo('LA PUERTA (P7)')
+{
+  const fD = diariosDe(VERDE.home)[0]
+  const D = lineas(fD)
+  const t0 = new Date(D[0].hora), t1 = new Date(D.at(-1).hora)
+  const utc = t => t.toISOString().replace('T', ' ').replace('Z', '')
+  const ROLES = [['anon', 10], ['authenticated', 11], ['authenticator', 12], ['supabase_storage_admin', 13], ['service_role', 14], ['postgres', 15]]
+  const csv = ({ hora, politicas = [], resumen = null, cabecera = 'seccion,objeto,detalle', aristas = [], roles = [], extra = [] } = {}) => {
+    const crudas = [
+      { seccion: 'tabla', objeto: 'storage.objects', detalle: 'oid=100;force=false;dueno=13' }, { seccion: 'tabla', objeto: 'storage.buckets', detalle: 'oid=101;force=false;dueno=13' },
+      { seccion: 'rls', objeto: 'storage.objects', detalle: 'true' }, { seccion: 'rls', objeto: 'storage.buckets', detalle: 'true' },
+      ...[...ROLES, ...roles].map(([n, o]) => ({ seccion: 'rol', objeto: n, detalle: `oid=${o};super=${n === 'postgres'};bypass=${n === 'service_role' || n === 'postgres'}` })),
+      ...[[10, 12], [11, 12], [14, 12], ...aristas].map(([r, m]) => ({ seccion: 'arista', objeto: `${r}>${m}`, detalle: `roleid=${r};member=${m}` })),
+      { seccion: 'politica', objeto: 'storage.objects/servidor', detalle: 'cmd=*;permisiva=true;roles={14};using=abc;check=-' },
+      ...politicas.map((p, k) => ({ seccion: 'politica', objeto: `storage.objects/p${k}`, detalle: `cmd=r;permisiva=true;roles=${p};using=abc;check=-` })),
+      { seccion: 'disparador', objeto: 'storage.objects/tr', detalle: 'habilitado=O;tipo=5;funcion=200;nargs=0;args=d41d8cd98f00b204e9800998ecf8427e;prosrc=abc' },
+      ...extra,
     ]
-    for (const [nombre, fila, campo] of FORMAS) {
-      const r = await corre(`forma-${nombre}`, { bucket: fila })
-      oraculo('CB-FORMA', `ya estaba con ${nombre}: PARAR (codigo 2) nombrando «${campo}»; ni POST ni subidas; el bucket como estaba`, para(r, 2) && r.salida.includes(campo) && de(r.pet, 'bucket.post').length === 0 && !r.pet.some(p => p.method === 'POST' && p.paso.startsWith('obj.sube')) && r.estado.objetos.size === 0 && JSON.stringify(r.estado.bucket) === JSON.stringify(fila), `${r.codigo} · ${corto(r.salida)}`)
-    }
-    {
-      const r = await corre('forma-tras-post', { bucket: null, formaTrasPost: c => ({ ...FORMA_API(c), public: true }) })
-      oraculo('CB-FORMA', 'la API crea el bucket con otra forma (public=true en el GET de despues): PARAR (codigo 2) nombrando «public», sin sonda ni subidas', para(r, 2) && r.salida.includes('public') && de(r.pet, 'bucket.post').length === 1 && !r.pet.some(p => p.paso.startsWith('obj.')), `${r.codigo} · ${corto(r.salida)}`)
-    }
-
-    titulo('4 · respuestas no esperadas de la API del bucket → PARAR')
-    for (const [nombre, esc] of [
-      ['GET inicial 401', { bucket: null, respuestas: { 'bucket.get#1': { status: 401, body: { statusCode: '401', error: 'Unauthorized', message: 'Invalid key' } } } }],
-      ['GET inicial 400 con statusCode "404" en el cuerpo (SUPUESTO: solo el HTTP 404 es «no existe»)', { bucket: null, respuestas: { 'bucket.get#1': { status: 400, body: { statusCode: '404', error: 'Bucket not found', message: 'Bucket not found' } } } }],
-      ['POST 409 (otro lo creo entre medias)', { bucket: null, respuestas: { 'bucket.post': { status: 409, body: { statusCode: '409', error: 'Duplicate', message: 'The resource already exists' } } } }],
-    ]) {
-      const r = await corre(`api-${nombre}`, esc)
-      oraculo('CB-API', `${nombre}: PARAR (codigo 2); ni sonda ni subidas`, para(r, 2) && !r.pet.some(p => p.paso.startsWith('obj.')) && (nombre.startsWith('POST') || de(r.pet, 'bucket.post').length === 0), `${r.codigo} · ${corto(r.salida)}`)
-    }
-
-    titulo('5 · error de red o 5xx → PARAR (codigo 3); lo subido, borrado')
-    for (const [nombre, paso, resp, tras] of [
-      ['red en el primer GET', 'bucket.get#1', 'red', 'nada'],
-      ['503 en el primer GET', 'bucket.get#1', { status: 503, body: { message: 'Service Unavailable' } }, 'nada'],
-      ['500 en el POST', 'bucket.post', { status: 500, body: { message: 'Internal' } }, 'nada'],
-      ['red en el GET de despues', 'bucket.get#2', 'red', 'nada'],
-      ['red al subir el centinela', 'obj.sube.servidor', 'red', 'limpio'],
-      ['red en la lectura de anon', 'obj.lee.anon', 'red', 'limpio'],
-      ['502 en el listado de authenticated', 'obj.lista.authenticated', { status: 502, body: { message: 'Bad Gateway' } }, 'limpio'],
-      ['500 en el listado final', 'obj.lista.servidor', { status: 500, body: { message: 'Internal' } }, 'limpio'],
-    ]) {
-      const r = await corre(`red-${nombre}`, { bucket: null, respuestas: { [paso]: resp } })
-      const sinSonda = !r.pet.some(p => p.paso.startsWith('obj.'))
-      oraculo('CB-RED', `${nombre}: PARAR (codigo 3)${tras === 'nada' ? ', sin sonda ni subidas' : ', y al final no queda ningun objeto (el centinela, borrado con la clave de servidor)'}`, para(r, 3) && (tras === 'nada' ? sinSonda : r.estado.objetos.size === 0 && borradosLimpios(r.pet)), `${r.codigo} · ${corto(r.salida)} · objetos ${nombres(r.estado)}`)
-    }
-
-    titulo('6 · la sonda: cada intento que lee, lista o sube → PARAR; centinela y lo subido, borrados con la clave de servidor')
-    for (const [rol, que] of [['anon', 'lee'], ['anon', 'publico'], ['anon', 'lista'], ['anon', 'sube'], ['authenticated', 'lee'], ['authenticated', 'lista'], ['authenticated', 'sube']]) {
-      const r = await corre(`sonda-${rol}-${que}`, { bucket: null, permite: { [rol]: [que] } })
-      oraculo('CB-SONDA', `${rol} ${que}: «la sonda ALCANZA» nombrando a ${rol}; PARAR (codigo 2); no queda ningun objeto; solo se borra lo de la sonda, con la clave de servidor`, para(r, 2) && /la sonda ALCANZA/.test(r.salida) && r.salida.includes(rol) && r.estado.objetos.size === 0 && borradosLimpios(r.pet) && r.pet.some(p => p.paso === 'obj.borra.servidor') && rutasLimpias(r.pet), `${r.codigo} · ${corto(r.salida)} · objetos ${nombres(r.estado)}`)
-    }
-    {
-      const resp = { status: 403, body: { statusCode: '403', error: 'Unauthorized', message: 'denegado' } }, r404 = { status: 404, body: { statusCode: '404', error: 'not_found', message: 'Object not found' } }
-      const r = await corre('sonda-403-404', { bucket: null, respuestas: { 'obj.lee.anon': resp, 'obj.publico.anon': r404, 'obj.lista.anon': resp, 'obj.sube.anon': resp, 'obj.lee.authenticated': r404, 'obj.lista.authenticated': r404, 'obj.sube.authenticated': resp } })
-      oraculo('CB-SONDA', 'denegaciones con 403 y 404 (cuerpo JSON) tambien son «denegado»: codigo 0', r.codigo === 0 && r.salida.includes('anon: denegado ×4') && r.salida.includes('authenticated: denegado ×3'), `${r.codigo} · ${corto(r.salida)}`)
-    }
-
-    titulo('7 · respuestas no concluyentes → PARAR, y el centinela borrado')
-    for (const [nombre, paso, resp] of [
-      ['401 en la lectura de anon', 'obj.lee.anon', { status: 401, body: { statusCode: '401', error: 'Unauthorized', message: 'x' } }],
-      ['403 con cuerpo HTML en la subida de anon', 'obj.sube.anon', { status: 403, tipo: 'text/html', body: '<html><body>Forbidden</body></html>' }],
-      ['418 en la lectura publica', 'obj.publico.anon', { status: 418, body: { message: 'tetera' } }],
-      ['200 con {} (no es una lista) en el listado de authenticated', 'obj.lista.authenticated', { status: 200, body: {} }],
-      ['400 sin cuerpo en la lectura de authenticated', 'obj.lee.authenticated', { status: 400, tipo: 'text/plain', body: '' }],
-    ]) {
-      const r = await corre(`dudosa-${nombre}`, { bucket: null, respuestas: { [paso]: resp } })
-      oraculo('CB-DUDOSA', `${nombre}: «no concluyente», PARAR (codigo 2); no queda ningun objeto`, para(r, 2) && /no concluyente/.test(r.salida) && r.estado.objetos.size === 0 && borradosLimpios(r.pet), `${r.codigo} · ${corto(r.salida)} · objetos ${nombres(r.estado)}`)
-    }
-
-    titulo('8 · el centinela no se borra, o el listado final no es 0 → PARAR')
-    {
-      const r = await corre('centinela-vacio', { bucket: null, borraNoBorra: 'vacio' })
-      oraculo('CB-FINAL', 'DELETE no borra (devuelve []): PARAR (codigo 2), sin «centinela borrado» ni «objetos 0»', para(r, 2) && !r.salida.includes('centinela borrado') && !r.salida.includes('objetos 0'), `${r.codigo} · ${corto(r.salida)}`)
-      const r2 = await corre('centinela-miente', { bucket: null, borraNoBorra: 'miente' })
-      oraculo('CB-FINAL', 'DELETE dice que borro y el objeto sigue: el listado final lo ve; PARAR (codigo 2), sin «objetos 0»', para(r2, 2) && !r2.salida.includes('objetos 0') && r2.pet.some(p => p.paso === 'obj.lista.servidor'), `${r2.codigo} · ${corto(r2.salida)}`)
-      for (const [nombre, obj] of [['un objeto ajeno en v1/', 'v1/ajeno.bin'], ['un objeto ajeno en la raiz', 'suelto.txt']]) {
-        const r3 = await corre(`final-${nombre}`, { bucket: BUCKET_EXACTO, objetos: { [obj]: 'ajeno' } })
-        oraculo('CB-FINAL', `ya estaba con ${nombre}: el listado final no es 0 → PARAR (codigo 2); el objeto ajeno NO se toca`, para(r3, 2) && !r3.salida.includes('objetos 0') && r3.estado.objetos.has(obj) && r3.estado.objetos.size === 1 && borradosLimpios(r3.pet), `${r3.codigo} · ${corto(r3.salida)} · objetos ${nombres(r3.estado)}`)
-      }
-    }
-
-    titulo('9 · simulacro, uso y CI: 0 peticiones')
-    {
-      const r = await corre('simulacro', { bucket: null }, { args: [] })
-      oraculo('CB-USO', 'sin --ejecuta: SIMULACRO, codigo 1, 0 peticiones', r.codigo === 1 && /SIMULACRO/.test(r.salida) && ultima(r.salida).includes('(codigo 1)') && r.pet.length === 0, `${r.codigo} · ${r.pet.length} peticiones · ${corto(r.salida)}`)
-      for (const args of [['--ejecutar'], ['--EJECUTA'], ['--ejecuta', '--ejecuta'], ['--ejecuta', 'otro'], ['mercado2'], ['--bucket=otro', '--ejecuta'], ['--public']]) {
-        const x = await corre(`uso-${args.join(' ')}`, { bucket: null }, { args })
-        oraculo('CB-USO', `argumentos ${JSON.stringify(args)}: codigo 4, 0 peticiones`, x.codigo === 4 && ultima(x.salida).includes('(codigo 4)') && x.pet.length === 0, `${x.codigo} · ${x.pet.length} peticiones`)
-      }
-      for (const v of ['CI', 'GITHUB_ACTIONS']) {
-        const x = await corre(`ci-${v}`, { bucket: null }, { entorno: { [v]: 'true' } })
-        oraculo('CB-USO', `con ${v} definido y --ejecuta: codigo 1, 0 peticiones`, x.codigo === 1 && x.pet.length === 0, `${x.codigo} · ${x.pet.length} peticiones`)
-      }
-    }
-
-    titulo('10 · las claves: sin el fichero o sin una variable → PARAR (codigo 3), 0 peticiones, sin valores')
-    for (const [nombre, opc, dice] of [
-      ['sin ~/.publicador.env', { sinFichero: true }, /\.publicador\.env/],
-      ['permisos 644', { modo: 0o644 }, /600/],
-      ['sin NEXT_PUBLIC_SUPABASE_URL', { vars: v => ({ ...v, NEXT_PUBLIC_SUPABASE_URL: undefined }) }, /NEXT_PUBLIC_SUPABASE_URL/],
-      ['sin la clave de servidor', { vars: v => ({ ...v, SUPABASE_SECRET_KEY: undefined }) }, /SUPABASE_SECRET_KEY|clave de servidor/],
-      ['sin la clave publicable', { vars: v => ({ ...v, SUPABASE_PUBLISHABLE_KEY: undefined }) }, /SUPABASE_PUBLISHABLE_KEY/],
-      ['sin el JWT de prueba', { vars: v => ({ ...v, MERCADO_SONDA_JWT: undefined }) }, /MERCADO_SONDA_JWT/],
-      ['la publicable vacia', { vars: v => ({ ...v, SUPABASE_PUBLISHABLE_KEY: '' }) }, /SUPABASE_PUBLISHABLE_KEY/],
-      ['la clave de servidor pegada como publicable', { vars: v => ({ ...v, SUPABASE_PUBLISHABLE_KEY: CLAVES.servidor }) }, /SUPABASE_PUBLISHABLE_KEY/],
-    ]) {
-      const r = await corre(`claves-${nombre}`, { bucket: null }, opc)
-      oraculo('CB-CLAVES', `${nombre}: PARAR (codigo 3) nombrando ${dice.source.replace(/\\/g, '')}, 0 peticiones`, para(r, 3) && dice.test(r.salida) && r.pet.length === 0, `${r.codigo} · ${r.pet.length} peticiones · ${corto(r.salida)}`)
-    }
-
-    titulo('11 · ninguna clave en la salida (stdout y stderr de todos los casos)')
-    oraculo('CB-CLAVES', 'ningun valor ni trozo de las claves plantadas (servidor, publicable, JWT) aparece en ninguna salida', fuga.length === 0, fuga.map(([c, t]) => `${c}: ${t}`).join(' / ').slice(0, 400) || '0 fugas')
+    const filas = [...crudas, { seccion: 'politicas-cliente', objeto: 'storage', detalle: resumen ?? '0' }, { seccion: 'roles-cliente', objeto: 'cierre', detalle: 'ok' },
+      { seccion: 'hora', objeto: 'transaccion', detalle: utc(hora) }, { seccion: 'huella', objeto: 'catalogo', detalle: huellaDe(crudas) }, { seccion: 'FIN', objeto: 'mercado-r5-catalogo', detalle: 'solo lectura' }]
+    return [cabecera, ...filas.map(f => [f.seccion, f.objeto, f.detalle].map(c => /[",\n]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c).join(','))].join('\n') + '\n'
   }
-} finally {
-  for (const d of raices) rmSync(d, { recursive: true, force: true })
+  const escribe = (n, t) => { const f = path.join(VERDE.dir, n); fs.writeFileSync(f, t); return f }
+  const ini = escribe('ini.csv', csv({ hora: new Date(t0 - 60000) })), fi = escribe('fin.csv', csv({ hora: new Date(+t1 + 60000) }))
+  const ok = await VERDE.puerta(fD, ini, fi)
+  oraculo('PU-VERDE', 'diario verde, CSV coherentes, huellas iguales y horas en orden → PUERTA VERDE (0)', ok.codigo === 0 && /PUERTA VERDE/.test(ok.salida), ok.salida.trim().split('\n').slice(-3).join(' | '))
+  const casos = [
+    ['PU-HUELLA-DISTINTA', 'el CSV final con otra politica (otra huella)', [fD, ini, escribe('f2.csv', csv({ hora: new Date(+t1 + 60000), politicas: ['{14}'] }))]],
+    // estos tres, con la MISMA politica en los dos CSV (huellas iguales): solo los caza el recalculo de la condicion
+    ['PU-PUBLIC', 'una politica PUBLIC en las filas crudas con el resumen en 0', [fD, escribe('i2.csv', csv({ hora: new Date(t0 - 60000), politicas: ['{0}'] })), escribe('f2b.csv', csv({ hora: new Date(+t1 + 60000), politicas: ['{0}'] }))]],
+    ['PU-CIERRE', 'una politica de un rol concedido a authenticator (hook)', [fD, escribe('i3.csv', csv({ hora: new Date(t0 - 60000), politicas: ['{16}'], aristas: [[16, 12]], roles: [['premium', 16]] })), escribe('f3b.csv', csv({ hora: new Date(+t1 + 60000), politicas: ['{16}'], aristas: [[16, 12]], roles: [['premium', 16]] }))]],
+    ['PU-HUERFANO', 'un oid de polroles que no es ningun rol', [fD, escribe('i4.csv', csv({ hora: new Date(t0 - 60000), politicas: ['{999}'] })), escribe('f4b.csv', csv({ hora: new Date(+t1 + 60000), politicas: ['{999}'] }))]],
+    ['PU-HORA-INICIO', 'el CSV inicial es posterior al inicio del run', [fD, escribe('i5.csv', csv({ hora: new Date(+t1 + 1000) })), fi]],
+    ['PU-HORA-FIN', 'el CSV final es anterior al fin del run', [fD, ini, escribe('f3.csv', csv({ hora: new Date(t0 - 1000) }))]],
+    ['PU-DUPLICADA', 'una fila rls repetida (false y despues true), con la huella recalculada', [fD, escribe('i8.csv', csv({ hora: new Date(t0 - 60000), extra: [{ seccion: 'rls', objeto: 'storage.objects', detalle: 'false' }] })), escribe('f8.csv', csv({ hora: new Date(+t1 + 60000), extra: [{ seccion: 'rls', objeto: 'storage.objects', detalle: 'false' }] }))]],
+    ['PU-TRANSITIVA', 'una politica de un rol concedido a service_role (alcanzable desde authenticator)', [fD, escribe('i9.csv', csv({ hora: new Date(t0 - 60000), politicas: ['{17}'], aristas: [[17, 14]], roles: [['w', 17]] })), escribe('f9.csv', csv({ hora: new Date(+t1 + 60000), politicas: ['{17}'], aristas: [[17, 14]], roles: [['w', 17]] }))]],
+    ['PU-CABECERA', 'un CSV sin la cabecera exacta', [fD, escribe('i6.csv', csv({ hora: new Date(t0 - 60000), cabecera: 'a,b,c' })), fi]],
+    ['PU-HUELLA-FALSA', 'un CSV cuya fila huella no es la de sus filas crudas', [fD, escribe('i7.csv', csv({ hora: new Date(t0 - 60000) }).replace(/huella,catalogo,[0-9a-f]+/, 'huella,catalogo,' + '0'.repeat(32))), fi]],
+  ]
+  for (const [id, desc, a] of casos) { const r = await VERDE.puerta(...a); oraculo(id, `${desc} → PARAR (2)`, r.codigo === 2, r.salida.trim().split('\n')[0]) }
+  // el resumen dice 0 pero la fila PUBLIC la reconstruye la puerta: ya cubierto (PU-PUBLIC); una entrada tras «fin»:
+  const fD2 = path.join(VERDE.dir, path.basename(fD)); fs.copyFileSync(fD, fD2)
+  fs.appendFileSync(fD2, JSON.stringify({ t: 'escritura', id: 99, op: 'sube', rol: 'anon', ruta: 'x', sha: null, hora: new Date().toISOString() }) + '\n')
+  const sinHora = path.join(VERDE.dir, 'sin-hora-' + path.basename(fD)); fs.writeFileSync(sinHora, D.map(x => JSON.stringify(x.t === 'fin' ? { ...x, hora: undefined } : x)).join('\n') + '\n')
+  const sh = await VERDE.puerta(sinHora, ini, fi)
+  oraculo('PU-SIN-HORA', 'un diario cuyo «fin» no tiene hora → PARAR', sh.codigo === 2 && /sin hora/.test(sh.salida), sh.salida.trim().split('\n')[0])
+  const tras = await VERDE.puerta(fD2, ini, fi)
+  oraculo('PU-TRAS-FIN', 'un diario con una escritura sin cerrar despues de «fin» → PARAR', tras.codigo === 2, tras.salida.trim().split('\n')[0])
+  const rama = path.join(VERDE.home, 'mercado-r5-20200101T000000Z-bbbbbb.jsonl')
+  fs.writeFileSync(rama, [{ t: 'inicio', run: '20200101T000000Z-bbbbbb', proyecto: 'rama', ref: REF_R }, { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'x', sha: 'ab' }].map(x => JSON.stringify(x)).join('\n') + '\n')
+  const pr = await VERDE.puerta(fD, ini, fi)
+  oraculo('PU-RAMA-NO-CUENTA', 'un diario pendiente de la RAMA no bloquea la puerta de produccion', pr.codigo === 0, pr.salida.trim().split('\n')[0])
+  fs.rmSync(rama)
+  const otro = path.join(VERDE.home, 'mercado-r5-20200101T000000Z-abcdef.jsonl')
+  fs.writeFileSync(otro, [{ t: 'inicio', run: '20200101T000000Z-abcdef' }, { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'v1/_sonda-r5-x/anon-nuevo', sha: 'ab' }, { t: 'resultado', id: 1, clase: 'incierto' }].map(x => JSON.stringify(x)).join('\n') + '\n')
+  const pend = await VERDE.puerta(fD, ini, fi)
+  oraculo('PU-OTRO-PENDIENTE', 'otro diario de la carpeta con una escritura en vuelo posible → PARAR', pend.codigo === 2 && /pendiente/.test(pend.salida), pend.salida.trim().split('\n')[0])
+  fs.appendFileSync(otro, JSON.stringify({ t: 'cerrada', id: 1, por: 'decision', orden: '1-999' }) + '\n')
+  const dec = await VERDE.puerta(fD, ini, fi)
+  oraculo('PU-RESIDUO-AVISO', 'el mismo, cerrado POR DECISION: verde, y lo enumera con su orden', dec.codigo === 0 && /residuo posible registrado: v1\/_sonda-r5-x\/anon-nuevo .*1-999/.test(dec.salida), dec.salida.trim().split('\n')[0])
+  fs.rmSync(otro)
+  const PMUT = [
+    ['sin comparar las huellas de P2 y P6', "if (cat.inicio?.huella && cat.fin?.huella && cat.inicio.huella !== cat.fin.huella)", 'if (false)', casos[0][2]],
+    ['sin la hora del CSV inicial', "if (cat.inicio?.hora && hIni && !(cat.inicio.hora < hIni))", 'if (false)', casos[4][2]],
+    ['sin los otros diarios', "if (e.pendientes.length) problemas.push(`${path.basename(f)}: ${e.pendientes.length} escritura(s) pendiente(s): --reconcilia`)", '', null],
+    ['sin recalcular la condicion del CSV', "const e = evalua(filasDeCsv(b.toString('utf8'))); cat[k] = e; for (const p of e.problemas) problemas.push(`CSV ${k}: ${p}`)", "const e = evalua(filasDeCsv(b.toString('utf8'))); cat[k] = e", casos[1][2]],
+  ]
+  const fP = path.join(VERDE.repo, 'scripts/mercado-v1-puerta.mjs'), original = fs.readFileSync(fP, 'utf8')
+  for (const [nombre, de, a, args] of PMUT) {
+    const t = original.replace(de, a)
+    if (t === original) { ver(`mutante de la puerta «${nombre}»: no aplica`, false); continue }
+    fs.writeFileSync(fP, t)
+    let rojo
+    if (args) rojo = (await VERDE.puerta(...args)).codigo === 0
+    else {
+      const otro = path.join(VERDE.home, 'mercado-r5-20200101T000000Z-abcdef.jsonl')
+      fs.writeFileSync(otro, [{ t: 'inicio', run: '20200101T000000Z-abcdef' }, { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'x', sha: 'ab' }].map(x => JSON.stringify(x)).join('\n') + '\n')
+      rojo = (await VERDE.puerta(fD, ini, fi)).codigo === 0
+      fs.rmSync(otro)
+    }
+    fs.writeFileSync(fP, original)
+    ver(`mutante de la puerta «${nombre}»: sale en ROJO`, rojo)
+  }
+  fs.appendFileSync(path.join(VERDE.repo, 'scripts/mercado-v1-crea-bucket.mjs'), '\n// cambio\n')
+  const hs = await VERDE.puerta(fD, ini, fi)
+  oraculo('PU-HUELLA-SCRIPT', 'el script cambio despues del run (P1) → PARAR', hs.codigo === 2 && /huella del script/.test(hs.salida), hs.salida.trim().split('\n')[0])
 }
+await VERDE.cierra()
+
+// ───────────────────────── mutantes del script y de la puerta: cada uno, en ROJO en el caso que lo caza
+titulo('MUTANTES: cada rama, cazada')
+const S = 'scripts/mercado-v1-crea-bucket.mjs', P = 'scripts/mercado-v1-puerta.mjs'
+const MUT = [
+  ['cierra por ausencia', S, 'if (x.existe && e.sha && x.sha === e.sha)', 'if (!x.existe || (e.sha && x.sha === e.sha))', { esc: { retener: ['anon.sube#1'] } }, r => r.codigo === 5],
+  ['observa sin atribuir (ver el testigo original vale)', S, 'if (x.existe && e.sha && x.sha === e.sha)', 'if (x.existe)', { esc: { retener: ['anon.put#1'] } }, r => r.codigo === 5],
+  ['sin el vinculo de la URL', S, 'if (url !== `https://${refProyecto}.supabase.co`)', 'if (false)', { url: `https://${OTRO}.supabase.co` }, r => r.codigo === 2],
+  ['sin el iss', S, "if (carga?.iss !== `https://${refProyecto}.supabase.co/auth/v1`)", 'if (false)', { jwt: jwtDe(OTRO) }, r => r.codigo === 2],
+  ['sin la cuenta de prueba', S, '|| sha(u.json.id) !== cuenta)', ')', { esc: { cuenta: { id: 'otra' } } }, r => r.codigo === 3],
+  ['forma: campo desconocido admitido', S, 'for (const k of Object.keys(b)) if (!Object.hasOwn(forma, k)) malos.push(k)', '', { esc: { formaExtra: { versioning_status: 'x' } } }, r => r.codigo === 2],
+  ['sin la referencia de la matriz', S, "if (!(ref.matriz?.[`${rol}.${celda}`] ?? []).some(e => coincide(e, r)))", 'if (false)', { esc: { forzar: { 'authenticated.lista': { status: 403, body: { error: 'otro', statusCode: '403' } } } } }, r => r.codigo === 3],
+  ['el oraculo de la subida por el codigo HTTP', S, "async () => ausenteServ(`${base}/${rol}-nuevo`)]", 'async r => r.status !== 200]', { esc: { forzar: { 'anon.sube': 'aplica-y-corta' } } }, r => r.codigo === 2],
+  ['VACIO no mira', S, 'if (v.total !== 0) {', 'if (false) {', { esc: { bucket: { id: 'mercado', name: 'mercado', owner: null, public: false, type: 'STANDARD', file_size_limit: 5242880, allowed_mime_types: null, created_at: 'x', updated_at: 'x' }, objetos: { 'v1/actual.json': 'ajeno' } } }, r => r.codigo === 2],
+  ['la limpieza no exige el listado del bucket a 0', S, "if ((await lista('')).total !== 0) return { pendientes: ['(el listado del bucket no da 0)'] }", '', { esc: { aparece: { k: 'servidor.sube#1', ruta: 'v1/fantasma' } } }, r => r.codigo === 5],
+  ['--decision sale con 0', S, 'if (decididas) {', 'if (false) {', null, null],
+]
+for (const [nombre, f, de, a, o, bien] of MUT) {
+  if (!o) continue
+  const m = await montaje({ ...o, muta: { f, de, a, nombre } })
+  const r = await m.corre(EJ)
+  ver(`mutante «${nombre}»: sale en ROJO`, !bien(r), ultimaLinea(r.salida))
+  await m.cierra()
+}
+{ // el de --decision: necesita su secuencia
+  const m = await montaje({ esc: { retener: ['anon.sube#1'] }, muta: { f: S, de: 'if (decididas) {', a: 'if (false) {', nombre: 'decision' } })
+  await m.corre(EJ)
+  const d = await m.corre(['--proyecto', 'produccion', '--reconcilia', '--decision', '1-999'])
+  ver('mutante «sin el cierre POR DECISION al final»: sale en ROJO', !/CERRADO POR DECISION/.test(ultimaLinea(d.salida)), ultimaLinea(d.salida))
+  await m.cierra()
+}
+
+// ───────────────────────── las claves nunca salen
+titulo('las claves nunca salen')
+const trozos = [CLAVES.servidor, CLAVES.publicable, CLAVES.servidor.slice(10, 26), CLAVES.publicable.slice(15, 31), jwtDe(REF_P).split('.')[1].slice(0, 20), jwtDe(REF_R).split('.')[1].slice(0, 20), CUENTA]
+oraculo('CB-SIN-CLAVES', `ningun trozo de clave, del JWT ni el id de la cuenta en ninguna salida (${salidas.length} ejecuciones)`, !salidas.some(s => trozos.some(t => s.includes(t))))
 fin()

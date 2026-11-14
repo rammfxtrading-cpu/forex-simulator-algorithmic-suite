@@ -1,0 +1,11 @@
+{
+  "LEEME": "Contrato r5 del corte-storage, ronda 4, § 3. PENDIENTE: lo mide P0 (--mide en la rama prueba-simulador) y lo aprueban el CTO y Astra. Con estado distinto de «aprobada», --ejecuta no hace nada (codigo 3).",
+  "estado": "pendiente",
+  "refs": { "produccion": null, "rama": null },
+  "cuentaPrueba": { "produccion": null, "rama": null },
+  "bucketConocido": "forex-data",
+  "plazoMs": 20000,
+  "bucketAusente": null,
+  "forma": null,
+  "matriz": null
+}
