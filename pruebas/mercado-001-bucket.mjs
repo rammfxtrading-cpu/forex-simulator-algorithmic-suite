@@ -57,6 +57,8 @@
  *     Orden 1-249: la funcion FIJADA storage.reconcile_lifecycle_state (ficha de la s14e, ACL incluida) y sus mutantes
  *  19 CTO 13-nov (orden 1-251): lo que ejecuta el INSERT sin ser disparador, por lista exacta de la s14h
  *  20 CTO 13-nov (ronda 2 del revisor): particiones y herencia, y BYPASSRLS antes del INSERT (RLS de storage.buckets)
+ *  22 CTO 14-nov (orden 1-257; Astra CORTESTOR1-01 y -02): la superficie del recuento y del CASCADE (clases de operadores
+ *     y colaciones del sistema, bucket_lifecycle_states contra la s14e) y la colacion por identidad, con sus contrapruebas
  *  21 CTO 13-nov (ronda 3 del revisor, orden 1-255): el LOCK (SHARE UPDATE EXCLUSIVE) cierra la ventana entre comprobar y
  *     usar (dos sesiones), las subidas no esperan, «Storage ocupado» a los 5 s, y la duracion medida del LOCK al COMMIT
  */
@@ -1172,6 +1174,7 @@ alter table storage.objects drop constraint "objects_bucketId_fkey", add constra
         // (pgx hereda de service_role, que tiene todo en la tabla: se le quita a los dos)
         const dS = monta(SUPA + PGX + `revoke select on storage.bucket_lifecycle_states from pgx, service_role;`)
         const aS = estado(dS), rS = comoPgx(M1, dS)
+        // (pgx sigue pudiendo tomar el LOCK en ACCESS SHARE: hereda UPDATE y DELETE de service_role; lo que falla es el SELECT del recuento)
         oraculo('CICLO-1', 'quien ejecuta sin SELECT en storage.bucket_lifecycle_states: aborta «no puede leer …» y nada cambia', !rS.ok && /mercado-001: pgx no puede leer storage\.bucket_lifecycle_states \(SELECT\)/.test(rS.err) && estado(dS) === aS, err1(rS))
         const dR = monta(SUPA + PGX + `alter role pgx nobypassrls;`)
         const aR = estado(dR), rR = comoPgx(M1, dR)
@@ -1182,7 +1185,7 @@ alter table storage.objects drop constraint "objects_bucketId_fkey", add constra
         ver('control: pgx (BYPASSRLS y SELECT, como el postgres de produccion) aplica', comoPgx(M1, dP).ok)
         const dN = montaT(`drop table storage.bucket_lifecycle_states;`)
         const rN = pg.psql(M1, dN)
-        oraculo('CICLO-1', 'sin la tabla storage.bucket_lifecycle_states: aborta ANTES del INSERT (faltan los dos internos de su FK; el testigo sin consumir)', !rN.ok && rN.err.includes('buckets.interno pg_catalog.RI_FKey_cascade_del · bucket_lifecycle_states_bucket_id_fkey (difiere: falta') && sinInsert(dN), err1(rN))
+        oraculo('CICLO-1', 'sin la tabla storage.bucket_lifecycle_states: aborta al empezar (CTO 14-nov: antes del LOCK) «no existen …»; el testigo sin consumir', !rN.ok && rN.err.includes('mercado-001: no existen storage.buckets, storage.objects o storage.bucket_lifecycle_states') && sinInsert(dN), err1(rN))
       }
 
       // 3 los mutantes del CTO (condicion 4): una pieza nueva o cambiada fuera de la lista → aborta antes del INSERT
@@ -1320,7 +1323,8 @@ create trigger llama before update on storage.objects for each row execute funct
       const prodH = leeCsv('sql/consultas/salidas/s14h-expresiones-storage-2026-11-13.csv').map(x => [x[0], x[1], x[2].replace(/\n/g, '⏎')].join('|')).sort()
       const d0 = monta(SUPA)
       const h0 = comoFilas(d0)
-      const monH = h0.out.split('\n').sort()
+      // (CTO 14-nov: las filas «colacion» de la s14h son nuevas, no estaban en la medida del 13-nov; aparte, en la seccion 22)
+      const monH = h0.out.split('\n').filter(x => !x.startsWith('colacion|')).sort()
       ver(`control: el montaje reproduce la s14h de produccion del 13-nov fila a fila (${prodH.length} filas)`, h0.ok && prodH.length === 56 && JSON.stringify(monH) === JSON.stringify(prodH),
         monH.filter(x => !prodH.includes(x)).concat(prodH.filter(x => !monH.includes(x)).map(x => 'falta: ' + x)).join(' / ').slice(0, 900) || h0.err)
       const q0 = s14(d0)
@@ -1415,7 +1419,7 @@ create table public.hija () inherits (storage.buckets);`, ['storage.buckets: her
       ]
       for (const [nombre, extra, dice] of CASOS) {
         const d = montaT(extra), e0 = efectoDe(d), a = estado(d), r = pg.psql(M1, d), e1 = efectoDe(d)
-        oraculo('ESTRUCT', `${nombre}: mercado-001 aborta antes de nada (testigo sin consumir), la funcion no corre (${e0} → ${e1}) y nada cambia`, !r.ok && r.err.includes('mercado-001: storage.buckets y storage.objects tienen que ser tablas normales, sin particiones ni herencia: ') && dice.every(x => r.err.includes(x)) && e1 === e0 && sinInsert(d) && estado(d) === a, err1(r).slice(0, 400))
+        oraculo('ESTRUCT', `${nombre}: mercado-001 aborta antes de nada (testigo sin consumir), la funcion no corre (${e0} → ${e1}) y nada cambia`, !r.ok && r.err.includes('mercado-001: storage.buckets, storage.objects y storage.bucket_lifecycle_states tienen que ser tablas normales, sin particiones ni herencia: ') && dice.every(x => r.err.includes(x)) && e1 === e0 && sinInsert(d) && estado(d) === a, err1(r).slice(0, 400))
         const q = s14(d)
         oraculo('ESTRUCT', `s14: ${nombre} → «estructura … NO ACREDITADA … PARAR»`, q.ok && /^estructura\|storage\.(buckets|objects)\|NO ACREDITADA: .*: mercado-001 abortaria; PARAR$/m.test(q.out), q.out.split('\n').filter(l => l.startsWith('estructura|')).join(' / ') || q.err)
       }
@@ -1458,9 +1462,102 @@ grant usage on schema storage to pgz2; grant select on storage.buckets, storage.
         const q2 = como('pgz2')
         oraculo('LOCK-PRIV', 'un rol con UPDATE solo en storage.buckets → buckets «se puede tomar», objects «PARAR»', q2.ok && /se puede tomar$/.test(priv(q2, 'buckets')) && /: PARAR$/.test(priv(q2, 'objects')), [priv(q2, 'buckets'), priv(q2, 'objects')].join(' / ') || q2.err.slice(0, 300))
       }
-      oraculo('ESTRUCT', 'la estructura y BYPASSRLS se comprueban en mercado-001 antes del INSERT y antes de la sonda', (() => { const e = M1.indexOf('mercado-001: storage.buckets y storage.objects tienen que ser tablas normales'), b = M1.indexOf('no es superusuario ni BYPASSRLS: con el INSERT'), i = M1.indexOf("insert into storage.buckets (id, name, public"), s = M1.indexOf('-- CAPA 2: sonda'); return e > 0 && b > e && i > b && s > i })())
+      oraculo('ESTRUCT', 'la estructura y BYPASSRLS se comprueban en mercado-001 antes del INSERT y antes de la sonda', (() => { const e = M1.indexOf('mercado-001: storage.buckets, storage.objects y storage.bucket_lifecycle_states tienen que ser tablas normales'), b = M1.indexOf('no es superusuario ni BYPASSRLS: con el INSERT'), i = M1.indexOf("insert into storage.buckets (id, name, public"), s = M1.indexOf('-- CAPA 2: sonda'); return e > 0 && b > e && i > b && s > i })())
     }
 
+    titulo('22 · CTO 14-nov (orden 1-257; Astra CORTESTOR1-01 y -02): la superficie del recuento y del CASCADE, y la colacion por identidad')
+    {
+      const llamadas = d => pg.psql('select last_value || \':\' || is_called from public.astra_calls', d).out
+      const ASTRA_SEQ = 'create sequence public.astra_calls; grant usage on sequence public.astra_calls to supabase_storage_admin;'
+      const q0 = s14(monta(SUPA))
+      oraculo('SUPERF', 's14 limpia: «superficie | (resumen) | 0 problemas … : acreditada» y la estructura de las tres tablas', q0.ok && /^superficie\|\(resumen\)\|0 problemas · .* 23 piezas, 23 en la lista \(s14e\): acreditada \(CTO 14-nov\)$/m.test(q0.out)
+        && q0.out.split('\n').includes('estructura|storage.bucket_lifecycle_states|tabla normal: relkind r, no particion, metodo heap, sin pg_inherits · acreditada (CTO 13-nov)')
+        && q0.out.split('\n').includes('privilegio|storage.bucket_lifecycle_states|SELECT=true · el LOCK de mercado-001 (ACCESS SHARE) se puede tomar'), q0.out.split('\n').filter(l => /^(superficie|estructura|privilegio)\|/.test(l)).join(' / ') || q0.err)
+      // 01 · la contraprueba de Astra (astra-lifecycle-natural.mjs): 2.048 buckets y estados ajenos, y la PK de
+      // bucket_lifecycle_states cambiada por un indice unico con una clase de operadores propia cuya funcion de comparacion
+      // cuenta sus llamadas. Con c00e3f0 mercado-001 aplicaba y la funcion corria 9 veces en el recuento
+      const INDICE = `${ASTRA_SEQ}
+insert into storage.buckets(id,name) select 'astra-'||x,'astra-'||x from generate_series(1,2048) x;
+insert into storage.bucket_lifecycle_states(bucket_id) select 'astra-'||x from generate_series(1,2048) x;
+create function public.astra_cmp(text,text) returns integer language plpgsql immutable strict as $$ begin perform nextval('public.astra_calls'); return pg_catalog.bttextcmp($1,$2); end $$;
+create operator class public.astra_ops for type text using btree as operator 1 < (text,text), operator 2 <= (text,text), operator 3 = (text,text), operator 4 >= (text,text), operator 5 > (text,text), function 1 public.astra_cmp(text,text);
+alter table storage.bucket_lifecycle_states drop constraint bucket_lifecycle_states_pkey;
+create unique index bucket_lifecycle_states_pkey on storage.bucket_lifecycle_states(bucket_id public.astra_ops);
+analyze storage.bucket_lifecycle_states;
+alter sequence public.astra_calls restart with 1;`
+      {
+        const d = montaT(INDICE)
+        const c0 = llamadas(d), a = estado(d), r = pg.psql(`begin;\n${M1}\ncommit;`, d), c1 = llamadas(d)
+        oraculo('SUPERF', `Astra 01 (indice con funcion de comparacion ajena en bucket_lifecycle_states): mercado-001 aborta antes del INSERT «superficie … NO ACREDITADA … clase de operadores que no es del sistema» y la funcion NO corre (${c0} → ${c1})`,
+          !r.ok && /mercado-001: superficie de storage NO ACREDITADA: .*bucket_lifecycle_states · indice bucket_lifecycle_states_pkey \(difiere: clase de operadores que no es del sistema: public\.astra_ops\)/.test(r.err) && c1 === c0 && c0 === '1:false' && estado(d) === a, err1(r).slice(0, 400))
+        const q = s14(d)
+        oraculo('SUPERF', 's14: Astra 01 → «superficie … NO ACREDITADA» y el resumen PARAR', q.ok && /^superficie\|\(resumen\)\|[1-9]\d* problemas · .*: NO ACREDITADA; PARAR$/m.test(q.out) && /^superficie\|storage\.bucket_lifecycle_states · indice bucket_lifecycle_states_pkey\|NO ACREDITADA \(difiere: clase de operadores que no es del sistema: public\.astra_ops\)$/m.test(q.out), q.out.split('\n').filter(l => l.startsWith('superficie|')).join(' / ').slice(0, 600) || q.err)
+        // control: el recuento ya no usa indices. Con el aborto de la superficie quitado (mutante), mercado-001 aplica y la
+        // funcion de Astra sigue sin correr (con c00e3f0 corria en el recuento)
+        const B = M1.replace(/    raise exception 'mercado-001: superficie de storage NO ACREDITADA[^\n]*\n/, '    null;\n')
+        const d2 = montaT(INDICE), e0 = llamadas(d2), r2 = pg.psql(`begin;\n${B}\ncommit;`, d2), e1 = llamadas(d2)
+        oraculo('SUPERF', `el recuento no usa los indices de bucket_lifecycle_states: sin el aborto (mutante) aplica y la funcion de Astra no corre (${e0} → ${e1})`, B !== M1 && r2.ok && /FIN\|mercado-001 aplicada/.test(r2.out) && e1 === e0, err1(r2))
+      }
+      // 01 bis · Astra (propias.json): un disparador BEFORE DELETE FOR EACH STATEMENT en bucket_lifecycle_states, que el CASCADE
+      // de un borrado del bucket ejecutaria aunque no haya filas
+      {
+        const DISP = `${ASTRA_SEQ}
+create function public.astra_disp() returns trigger language plpgsql as $$ begin perform nextval('public.astra_calls'); return null; end $$;
+create trigger astra_cascada before delete on storage.bucket_lifecycle_states for each statement execute function public.astra_disp();`
+        const d = montaT(DISP), c0 = llamadas(d), a = estado(d), r = pg.psql(M1, d), c1 = llamadas(d)
+        oraculo('SUPERF', `Astra 01 bis (disparador de sentencia BEFORE DELETE en bucket_lifecycle_states): mercado-001 aborta antes del INSERT nombrandolo y no corre (${c0} → ${c1})`,
+          !r.ok && /mercado-001: superficie de storage NO ACREDITADA: .*bucket_lifecycle_states · disparador CREATE TRIGGER astra_cascada BEFORE DELETE ON storage\.bucket_lifecycle_states FOR EACH STATEMENT .*\(difiere: no esta en lo medido/.test(r.err) && c1 === c0 && sinInsert(d) && estado(d) === a, err1(r).slice(0, 400))
+        // el testigo de ejecuciones: en esa base, un DELETE del bucket de prueba (CASCADE) SI lo ejecuta: no es un disparador mudo
+        const x = pg.psql(`begin; set local storage.allow_delete_query = 'true'; delete from storage.buckets where id = 'forex-data'; rollback;`, d), c2 = llamadas(d)
+        ver(`control: en esa base un DELETE de un bucket ejecuta el disparador de Astra por el CASCADE (${c1} → ${c2})`, c2 !== c1, x.err.slice(0, 200))
+      }
+      // la familia de bucket_lifecycle_states contra la s14e: una pieza de mas o distinta en cada clase
+      for (const [nombre, extra, dice] of [
+        ['un indice de mas (claim_id)', 'create index lc_extra on storage.bucket_lifecycle_states (claim_id);', 'indice lc_extra (difiere: no esta en lo medido'],
+        ['un CHECK de mas con una funcion que no es del sistema', "create function public.lc_f(int) returns boolean language sql immutable as $$ select true $$; alter table storage.bucket_lifecycle_states add constraint lc_check check (public.lc_f(failure_count)) not valid;", 'depende de pg_proc'],
+        ['un DEFAULT cambiado (failure_count 1)', 'alter table storage.bucket_lifecycle_states alter column failure_count set default 1;', 'columna failure_count (difiere: no esta en lo medido'],
+        ['una politica', 'create policy lc_pol on storage.bucket_lifecycle_states for select using (true);', 'politica lc_pol (difiere: no esta en lo medido'],
+        ['una regla', 'create rule lc_regla as on update to storage.bucket_lifecycle_states do also select 1;', 'regla lc_regla (difiere: no esta en lo medido'],
+        ['otro dueño', 'alter table storage.bucket_lifecycle_states owner to postgres;', 'tabla storage.bucket_lifecycle_states (difiere: no esta en lo medido'],
+      ]) {
+        const d = montaT(extra), a = estado(d), r = pg.psql(M1, d)
+        oraculo('SUPERF', `bucket_lifecycle_states con ${nombre}: mercado-001 aborta antes del INSERT «superficie … NO ACREDITADA» nombrandolo y nada cambia`, !r.ok && /mercado-001: superficie de storage NO ACREDITADA: /.test(r.err) && r.err.includes(dice) && sinInsert(d) && estado(d) === a, err1(r).slice(0, 400))
+      }
+      {
+        // y su estructura: bucket_lifecycle_states como particion de un padre por una expresion con funcion
+        const d = montaT(`${ASTRA_SEQ}
+create function public.lc_p(t text) returns text language plpgsql immutable as $$ begin return t; end $$;
+create table storage.lc_padre (like storage.bucket_lifecycle_states) partition by list (public.lc_p(bucket_id));
+alter table storage.lc_padre attach partition storage.bucket_lifecycle_states default;`)
+        const a = estado(d), r = pg.psql(M1, d)
+        oraculo('SUPERF', 'bucket_lifecycle_states como particion: mercado-001 aborta al empezar «… tienen que ser tablas normales …: storage.bucket_lifecycle_states: es una particion»', !r.ok && /storage\.bucket_lifecycle_states: es una particion de otra tabla/.test(r.err) && sinInsert(d) && estado(d) === a, err1(r).slice(0, 400))
+      }
+      // 02 · la contraprueba de Astra (astra-confirmacion.mjs): una colacion public."default" (ICU, no determinista) en
+      // storage.buckets.name. Con c00e3f0 la s14 daba diferencias 0 y mercado-001 aplicaba (y con un bucket MERCADO previo
+      // decia «ya existe con esta forma»)
+      const HOMONIMA = `create collation public."default" (provider = icu, locale = 'und-u-ks-level1', deterministic = false);
+do $coll$ declare t text; begin select pg_get_triggerdef(oid) into t from pg_trigger where tgrelid = 'storage.buckets'::regclass and tgname = 'enforce_bucket_name_length_trigger';
+drop trigger enforce_bucket_name_length_trigger on storage.buckets; alter table storage.buckets alter column name type text collate public."default"; execute t; end $coll$;`
+      for (const [variante, extra, preexiste] of [['original', '', false], ['homonima', HOMONIMA, false], ['homonima con un bucket MERCADO previo', HOMONIMA + "\ninsert into storage.buckets (id, name, public, file_size_limit) values ('mercado', 'MERCADO', false, 5242880);", true]]) {
+        const d = montaT(extra), a = estado(d), r = pg.psql(M1, d), q = s14(d)
+        const coll = pg.psql("select n.nspname || '.' || c.collname || '|' || c.collprovider::text || '|' || c.collisdeterministic::text from pg_attribute a join pg_collation c on c.oid = a.attcollation join pg_namespace n on n.oid = c.collnamespace where a.attrelid = 'storage.buckets'::regclass and a.attname = 'name'", d).out
+        if (variante === 'original') {
+          oraculo('COLACION', `Astra 02, control (colacion original ${coll}): mercado-001 aplica y la s14 no pide parar por la superficie`, coll === 'pg_catalog.default|d|true' && r.ok && /FIN\|mercado-001 aplicada$/m.test(r.out) && /: acreditada \(CTO 14-nov\)$/m.test(q.out), err1(r))
+        } else {
+          oraculo('COLACION', `Astra 02, ${variante} (${coll}): mercado-001 aborta antes del INSERT «columna name (difiere: colacion public.default …)» y nada cambia${preexiste ? ' (el bucket MERCADO sigue igual)' : ''}`,
+            coll === 'public.default|i|false' && !r.ok && /mercado-001: superficie de storage NO ACREDITADA: .*buckets · columna name \(difiere: colacion public\.default \(oid \d+, proveedor i, determinista false\): solo se acredita pg_catalog\."default" \(oid 100\)\)/.test(r.err) && estado(d) === a && sinInsert(d), err1(r).slice(0, 400))
+          oraculo('COLACION', `s14: Astra 02, ${variante} → «superficie … columna name … NO ACREDITADA» y PARAR`, q.ok && /^superficie\|storage\.buckets · columna name\|NO ACREDITADA \(difiere: colacion public\.default /m.test(q.out) && /^superficie\|\(resumen\)\|.*: NO ACREDITADA; PARAR$/m.test(q.out), q.out.split('\n').filter(l => l.startsWith('superficie|')).join(' / ').slice(0, 500) || q.err)
+        }
+      }
+      {
+        // la s14h enseña la colacion por su identidad
+        const S14H = lee('sql/consultas/s14h-expresiones-storage.sql')
+        const h = pg.psql(`begin read only;\n${S14H}\nrollback;`, montaT(HOMONIMA))
+        oraculo('COLACION', 's14h: la colacion de storage.buckets.name por su identidad (esquema public, proveedor i, no determinista)', h.ok && /^colacion\|storage\.buckets\.name\|oid=\d+ · esquema=public · nombre=default · proveedor=i · determinista=false · locale=und-u-ks-level1$/m.test(h.out), h.out.split('\n').filter(l => l.startsWith('colacion|storage.buckets.name')).join(' / ') || h.err)
+      }
+      oraculo('SUPERF', 'la superficie esta dentro del bloque compartido (una vez en cada fichero)', ['sp_problemas (tabla, objeto, difiere) as (', 'sp_lc_acreditadas (seccion, objeto, detalle) as (values'].every(x => M1.split(x).length === 2 && S14.split(x).length === 2 && M1.slice(M1.indexOf('-- >>> acreditados'), M1.indexOf('-- <<< acreditados')).includes(x)))
+      oraculo('SUPERF', 'el recuento del ciclo de vida no es indexable y bucket_lifecycle_states entra en el LOCK (ACCESS SHARE)', M1.includes("where (bucket_id operator(pg_catalog.||) '''') operator(pg_catalog.=) $1") && M1.includes('lock table storage.bucket_lifecycle_states in access share mode;'))
+    }
     titulo('21 · CTO 13-nov (ronda 3 del revisor, orden 1-255): el bloqueo cierra la ventana entre comprobar y usar (dos sesiones)')
     {
       // Sesion A: mercado-001 con una pausa de prueba (pg_sleep, mutante) DESPUES de TODAS las guardas, justo antes del INSERT
@@ -1526,7 +1623,7 @@ create index b_ventana_i on storage.buckets (id) where public.efb_i(name);`, fal
       }
       oraculo('VENTANA', 'el LOCK TABLE de las dos tablas (SHARE UPDATE EXCLUSIVE, calificado) va tras fijar lock_timeout y antes de todas las guardas (solo la de que existan, delante)', (() => {
         const l = M1.indexOf("perform pg_catalog.set_config('lock_timeout', '5s', true);"), k = M1.indexOf('lock table storage.buckets, storage.objects in share update exclusive mode;')
-        const g = M1.indexOf("raise exception 'mercado-001: la RLS de storage.objects esta apagada"), e = M1.indexOf("raise exception 'mercado-001: storage.buckets y storage.objects tienen que ser tablas normales")
+        const g = M1.indexOf("raise exception 'mercado-001: la RLS de storage.objects esta apagada"), e = M1.indexOf("raise exception 'mercado-001: storage.buckets, storage.objects y storage.bucket_lifecycle_states tienen que ser tablas normales")
         const entre = M1.slice(l, k).split('\n').filter(x => x.trim() && !x.trim().startsWith('--'))
         return l > 0 && k > l && g > k && e > k && entre.every(x => /set_config\('lock_timeout'|to_regclass\('storage\.(buckets|objects)'\)|raise exception 'mercado-001: no existen|end if;|^\s*begin$/.test(x))
       })())

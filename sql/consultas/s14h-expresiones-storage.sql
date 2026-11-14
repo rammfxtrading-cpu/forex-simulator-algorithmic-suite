@@ -10,6 +10,9 @@
 --                  compuesto…) y su esquema, NOT NULL, colacion, identidad
 --                  (attidentity), generada (attgenerated) y el DEFAULT o la
 --                  expresion generada tal como la escribe PostgreSQL
+--   2 colacion     (CTO 14-nov, orden 1-257) la colacion de cada columna y
+--                  de cada columna de indice por su IDENTIDAD: oid, esquema,
+--                  nombre, proveedor, determinista (y locale en las columnas)
 --   3 restriccion  cada una de pg_constraint (PK, FK, UNIQUE, CHECK, EXCLUDE,
 --                  NOT NULL si las hay como restriccion): tipo,
 --                  pg_get_constraintdef, validada, diferible, sin herencia
@@ -117,6 +120,20 @@ select seccion, objeto, detalle from (
          || coalesce(case when x.generada <> '' then ' · expresion ' else ' · DEFAULT ' end || pg_catalog.pg_get_expr(d.adbin, d.adrelid), '')
     from col x join pg_catalog.pg_type ty on ty.oid = x.atttypid
          left join pg_catalog.pg_attrdef d on d.adrelid = x.attrelid and d.adnum = x.attnum
+  union all
+  -- 2b (CTO 14-nov, orden 1-257; Astra CORTESTOR1-02) la colacion de cada columna y de cada columna de indice, por su
+  -- IDENTIDAD: oid, esquema, nombre, proveedor, determinista y locale (lo que trae pg_collation en esta version)
+  select 2, x.tabla, 1000 + x.attnum, 'colacion', 'storage.' || x.tabla || '.' || x.columna,
+         'oid=' || co.oid::text || ' · esquema=' || co.collnamespace::pg_catalog.regnamespace::text || ' · nombre=' || co.collname
+         || ' · proveedor=' || co.collprovider::text || ' · determinista=' || co.collisdeterministic::text
+         || ' · locale=' || coalesce(pg_catalog.to_jsonb(co) ->> 'colllocale', pg_catalog.to_jsonb(co) ->> 'colliculocale', pg_catalog.to_jsonb(co) ->> 'collcollate', '-')
+    from col x join pg_catalog.pg_collation co on co.oid = x.attcollation
+  union all
+  select 4, r.tabla, 1, 'colacion', 'storage.' || r.tabla || ' · ' || ic.relname || ' · columna ' || k.n,
+         'oid=' || co.oid::text || ' · esquema=' || co.collnamespace::pg_catalog.regnamespace::text || ' · nombre=' || co.collname
+         || ' · proveedor=' || co.collprovider::text || ' · determinista=' || co.collisdeterministic::text
+    from rel r join pg_catalog.pg_index i on i.indrelid = r.oid join pg_catalog.pg_class ic on ic.oid = i.indexrelid,
+         pg_catalog.unnest(i.indcollation::pg_catalog.oid[]) with ordinality k(oc, n) join pg_catalog.pg_collation co on co.oid = k.oc
   union all
   -- 3 restricciones de las tablas
   select 3, r.tabla, 0, 'restriccion', 'storage.' || r.tabla || ' · ' || k.conname,

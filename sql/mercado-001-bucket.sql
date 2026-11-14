@@ -142,6 +142,18 @@
 --     no le filtre la RLS (superusuario o BYPASSRLS, como el postgres de s06)
 --     se exige al principio. Si no, aborta: no se puede comprobar. La VUELTA ATRAS (condicion 2) no
 --     esta aqui: mercado-001 no tiene vuelta atras en SQL (se deja inerte).
+--   · SUPERFICIE (CTO 14-nov, orden 1-257; Astra CORTESTOR1-01 y -02): en
+--     storage.buckets, storage.objects y storage.bucket_lifecycle_states, los
+--     metodos, clases de operadores (y sus funciones de soporte y operadores) y
+--     colaciones de sus indices, del sistema (oid < 16384); la colacion de cada
+--     columna, por su identidad, pg_catalog."default" (oid 100); y de
+--     bucket_lifecycle_states la lista exacta de la s14e (dueño, RLS, columnas
+--     con DEFAULT, restricciones, sus dos disparadores internos, su indice) sin
+--     disparadores propios, reglas, politicas ni dependencias de funciones u
+--     operadores que no sean del sistema. Si no: «superficie de storage NO
+--     ACREDITADA …», antes del INSERT. El recuento de la condicion 1 no usa
+--     indices. bucket_lifecycle_states entra en la ESTRUCTURA y en el LOCK (en
+--     ACCESS SHARE: postgres solo tiene SELECT en ella).
 --   · EXPRESIONES (CTO 13-nov, orden 1-251; hallazgo del revisor interno del
 --     r4p): CHECK, DEFAULT, columnas generadas, indices de expresion o de
 --     predicado, tipos y dominios de storage.buckets y storage.objects, y lo
@@ -239,6 +251,7 @@ declare
   no_acreditados text;
   estructura_mal text;
   expresiones_no text;
+  superficie_no text;
   creada jsonb;
 begin
   -- E2R2-01: contexto de resolucion fijo antes de inspeccionar nada; E2R2-02: esperas acotadas
@@ -248,13 +261,20 @@ begin
   -- storage.objects en SHARE UPDATE EXCLUSIVE (el modo mas bajo que choca con todo cambio de lo acreditado: ver la
   -- cabecera) hasta el final de la transaccion. Las escrituras (subidas) de otras apps no esperan. Con el lock_timeout
   -- de arriba (5 s): si no lo consigue, aborta sin crear nada
-  if pg_catalog.to_regclass('storage.buckets') is null or pg_catalog.to_regclass('storage.objects') is null then
-    raise exception 'mercado-001: no existen storage.buckets o storage.objects';
+  if pg_catalog.to_regclass('storage.buckets') is null or pg_catalog.to_regclass('storage.objects') is null or pg_catalog.to_regclass('storage.bucket_lifecycle_states') is null then
+    raise exception 'mercado-001: no existen storage.buckets, storage.objects o storage.bucket_lifecycle_states';
   end if;
   begin
     lock table storage.buckets, storage.objects in share update exclusive mode;
+    -- CTO 14-nov (orden 1-257): y la del ciclo de vida, que alcanzan el recuento y un CASCADE, en ACCESS SHARE: es el unico
+    -- modo que permite el SELECT (en produccion postgres solo tiene SELECT en ella, s14e). Choca con todo lo que pide
+    -- ACCESS EXCLUSIVE (ALTER TABLE, DROP, CREATE POLICY o RULE, ATTACH); NO con CREATE INDEX ni CREATE TRIGGER (los
+    -- puede hacer solo su dueño, supabase_storage_admin): por eso el recuento no usa sus indices (ver la condicion 1)
+    lock table storage.bucket_lifecycle_states in access share mode;
   exception when lock_not_available then
     raise exception 'mercado-001: Storage ocupado: otra sesion cambia storage.buckets o storage.objects (no se pudo bloquear en 5 s: %); repite en un minuto; no se crea nada', sqlerrm;
+  when insufficient_privilege then
+    raise exception 'mercado-001: % no puede bloquear storage.buckets, storage.objects o storage.bucket_lifecycle_states (%): falta el privilegio que pide el LOCK (UPDATE, DELETE, TRUNCATE o MAINTAIN en las dos primeras; SELECT en la tercera); no se crea nada', current_user, sqlerrm;
   end;
   sub := gen_random_uuid();
   centinela := 'v1/_sonda-mercado-001-' || md5(clock_timestamp()::text || random()::text);
@@ -276,10 +296,10 @@ begin
              case when c.relam is distinct from (select a.oid from pg_catalog.pg_am a where a.amname operator(pg_catalog.=) 'heap') then pg_catalog.concat('metodo de acceso=', coalesce((select a.amname::text from pg_catalog.pg_am a where a.oid operator(pg_catalog.=) c.relam), '-')) end,
              case when exists (select 1 from pg_catalog.pg_inherits i where i.inhrelid operator(pg_catalog.=) c.oid) then pg_catalog.concat('hereda de ', (select pg_catalog.string_agg(i.inhparent::pg_catalog.regclass::text, ', ') from pg_catalog.pg_inherits i where i.inhrelid operator(pg_catalog.=) c.oid), ' (pg_inherits)') end,
              case when exists (select 1 from pg_catalog.pg_inherits i where i.inhparent operator(pg_catalog.=) c.oid) then pg_catalog.concat('heredan de ella: ', (select pg_catalog.string_agg(i.inhrelid::pg_catalog.regclass::text, ', ') from pg_catalog.pg_inherits i where i.inhparent operator(pg_catalog.=) c.oid), ' (pg_inherits)') end) problema
-      from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('storage.objects')]::pg_catalog.oid[])) e
+      from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('storage.objects'), pg_catalog.to_regclass('storage.bucket_lifecycle_states')]::pg_catalog.oid[])) e
    where e.problema operator(pg_catalog.<>) '';
-  if estructura_mal is not null or (select pg_catalog.count(*) from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('storage.objects')]::pg_catalog.oid[])) operator(pg_catalog.<>) 2 then
-    raise exception 'mercado-001: storage.buckets y storage.objects tienen que ser tablas normales, sin particiones ni herencia: %; no se crea nada; decide el CTO', coalesce(estructura_mal, 'falta una');
+  if estructura_mal is not null or (select pg_catalog.count(*) from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('storage.objects'), pg_catalog.to_regclass('storage.bucket_lifecycle_states')]::pg_catalog.oid[])) operator(pg_catalog.<>) 3 then
+    raise exception 'mercado-001: storage.buckets, storage.objects y storage.bucket_lifecycle_states tienen que ser tablas normales, sin particiones ni herencia: %; no se crea nada; decide el CTO', coalesce(estructura_mal, 'falta una');
   end if;
   -- BYPASSRLS (CTO 13-nov, ronda 2 del revisor): quien ejecuta tiene que ser superusuario o BYPASSRLS ANTES del INSERT: si
   -- no, con el INSERT del bucket se evaluarian las politicas RLS de storage.buckets (y sus funciones), y el recuento de
@@ -434,9 +454,10 @@ select (select c.problemas from ctx c) problemas,
   -- funcion (lenguaje, SECURITY, dueño, proconfig, volatilidad, firma). El bloque es el mismo texto que en s14
   -- CTO 13-nov (orden 1-251): la misma consulta da tambien las expresiones no acreditadas (tabla = 'expresion'); su
   -- aborto va despues de las guardas del tipo y del enum, y antes del INSERT
-  select string_agg(case when v.tabla = 'objects' then v.nombre else 'buckets.' || v.nombre end || ' (difiere: ' || v.difiere || ')', ', ' order by v.tabla, v.nombre) filter (where v.tabla <> 'expresion'),
-         string_agg(v.nombre || ' (difiere: ' || v.difiere || ')', ', ' order by v.nombre, v.difiere) filter (where v.tabla = 'expresion')
-    into no_acreditados, expresiones_no
+  select string_agg(case when v.tabla = 'objects' then v.nombre else 'buckets.' || v.nombre end || ' (difiere: ' || v.difiere || ')', ', ' order by v.tabla, v.nombre) filter (where v.tabla <> 'expresion' and v.tabla <> 'superficie'),
+         string_agg(v.nombre || ' (difiere: ' || v.difiere || ')', ', ' order by v.nombre, v.difiere) filter (where v.tabla = 'expresion'),
+         string_agg(v.nombre || ' (difiere: ' || v.difiere || ')', ', ' order by v.nombre, v.difiere) filter (where v.tabla = 'superficie')
+    into no_acreditados, expresiones_no, superficie_no
     from (with recursive
 -- >>> acreditados (identico en sql/mercado-001-bucket.sql y sql/consultas/s14-mercado-storage.sql)
 -- Los disparadores que el CTO ha acreditado (14-oct, s14b y s14c de produccion: estandar de Supabase y sin efectos
@@ -831,6 +852,129 @@ xp_diferencias (seccion, objeto, difiere) as (
   select a.seccion, a.objeto, pg_catalog.concat('falta o es distinta; la s14h del 13-nov midio: ', pg_catalog.left(a.detalle, 200))
     from xp_acreditadas a where not exists (select 1 from xp_filas f where a.seccion operator(pg_catalog.=) f.seccion and a.objeto operator(pg_catalog.=) f.objeto and a.detalle operator(pg_catalog.=) f.detalle)
 ),
+-- CTO 14-nov (orden 1-257; Astra CORTESTOR1-01 y -02): LA SUPERFICIE. Lo que ejecutan el INSERT del bucket, el
+-- centinela de la sonda, el recuento del ciclo de vida y un CASCADE futuro sin ser disparador ni expresion de la lista:
+-- las clases de operadores de los indices (sus funciones de soporte, pg_amproc, y sus operadores, pg_amop) y las
+-- colaciones. Regla general, sin medir: en storage.buckets, storage.objects y storage.bucket_lifecycle_states todo eso
+-- tiene que ser DEL SISTEMA (oid < FirstNormalObjectId, 16384: lo de initdb); y la colacion de cada columna, por su
+-- IDENTIDAD, pg_catalog."default" (oid 100), proveedor por defecto y determinista, o ninguna. Y de
+-- storage.bucket_lifecycle_states (no esta en la s14h), la lista EXACTA de la s14e del 12-nov: dueño y RLS, columnas
+-- con su DEFAULT, restricciones, los dos disparadores internos de su FK, y su indice (el de la PK; derivado, lo confirma
+-- la s14i); ningun disparador propio, regla ni politica, y ninguna dependencia de una funcion u operador que no sea
+-- del sistema. Una pieza de mas, de menos o distinta: NO ACREDITADA
+sp_rel as (
+  select c.oid, c.relname::text tabla, c.relowner, c.relrowsecurity, c.relforcerowsecurity from pg_catalog.pg_class c
+   where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('storage.objects'), pg_catalog.to_regclass('storage.bucket_lifecycle_states')]::pg_catalog.oid[])
+),
+sp_idx as (
+  select r.tabla, ic.relname::text indice, i.indexrelid, i.indclass::pg_catalog.oid[] clases, i.indcollation::pg_catalog.oid[] colaciones, ic.relam
+    from sp_rel r join pg_catalog.pg_index i on i.indrelid operator(pg_catalog.=) r.oid join pg_catalog.pg_class ic on ic.oid operator(pg_catalog.=) i.indexrelid
+),
+sp_cl as (
+  select x.tabla, x.indice, k.oc, o.opcfamily, pg_catalog.concat(o.opcnamespace::pg_catalog.regnamespace::text, '.', o.opcname) nombre
+    from sp_idx x, pg_catalog.unnest(x.clases) k(oc) join pg_catalog.pg_opclass o on o.oid operator(pg_catalog.=) k.oc
+),
+sp_lc_acreditadas (seccion, objeto, detalle) as (values
+  ('tabla'::text, 'storage.bucket_lifecycle_states'::text, 'dueño=supabase_storage_admin · rls=true · forzada=false'::text),
+  ('columna', 'bucket_id', 'text not null'),
+  ('columna', 'claim_id', 'uuid'),
+  ('columna', 'claim_until', 'timestamp with time zone'),
+  ('columna', 'continuation', 'jsonb'),
+  ('columna', 'failure_count', 'integer not null · por defecto 0'),
+  ('columna', 'generation', 'uuid'),
+  ('columna', 'last_completed_at', 'timestamp with time zone'),
+  ('columna', 'last_error', 'jsonb'),
+  ('columna', 'last_result', 'jsonb'),
+  ('columna', 'last_started_at', 'timestamp with time zone'),
+  ('columna', 'last_success_at', 'timestamp with time zone'),
+  ('columna', 'next_run_at', 'timestamp with time zone'),
+  ('columna', 'updated_at', 'timestamp with time zone not null · por defecto now()'),
+  ('restriccion', 'bucket_lifecycle_continuation_object_check', 'CHECK (((continuation IS NULL) OR (jsonb_typeof(continuation) = ''object''::text)))'),
+  ('restriccion', 'bucket_lifecycle_failure_count_check', 'CHECK ((failure_count >= 0))'),
+  ('restriccion', 'bucket_lifecycle_last_result_object_check', 'CHECK (((last_result IS NULL) OR (jsonb_typeof(last_result) = ''object''::text)))'),
+  ('restriccion', 'bucket_lifecycle_recovery_due_check', 'CHECK (((next_run_at IS NOT NULL) OR (NOT jsonb_path_exists(COALESCE(continuation, ''{}''::jsonb), ''$."batch"."inFlight"''::jsonpath))))'),
+  ('restriccion', 'bucket_lifecycle_states_bucket_id_fkey', 'FOREIGN KEY (bucket_id) REFERENCES storage.buckets(id) ON DELETE CASCADE'),
+  ('restriccion', 'bucket_lifecycle_states_pkey', 'PRIMARY KEY (bucket_id)'),
+  ('disparador interno', 'CREATE CONSTRAINT TRIGGER "RI_ConstraintTrigger_*" AFTER INSERT ON storage.bucket_lifecycle_states FROM storage.buckets NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION "RI_FKey_check_ins"()', 'CREATE CONSTRAINT TRIGGER "RI_ConstraintTrigger_*" AFTER INSERT ON storage.bucket_lifecycle_states FROM storage.buckets NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION "RI_FKey_check_ins"() · habilitado=O'),
+  ('disparador interno', 'CREATE CONSTRAINT TRIGGER "RI_ConstraintTrigger_*" AFTER UPDATE ON storage.bucket_lifecycle_states FROM storage.buckets NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION "RI_FKey_check_upd"()', 'CREATE CONSTRAINT TRIGGER "RI_ConstraintTrigger_*" AFTER UPDATE ON storage.bucket_lifecycle_states FROM storage.buckets NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION "RI_FKey_check_upd"() · habilitado=O'),
+  ('indice', 'bucket_lifecycle_states_pkey', 'CREATE UNIQUE INDEX bucket_lifecycle_states_pkey ON storage.bucket_lifecycle_states USING btree (bucket_id)')
+),
+sp_lc_filas (seccion, objeto, detalle) as (
+  select 'tabla', 'storage.bucket_lifecycle_states', pg_catalog.concat('dueño=', pg_catalog.pg_get_userbyid(r.relowner), ' · rls=', r.relrowsecurity::text, ' · forzada=', r.relforcerowsecurity::text)
+    from sp_rel r where r.tabla operator(pg_catalog.=) 'bucket_lifecycle_states'
+  union all
+  select 'columna', a.attname::text,
+         pg_catalog.concat(pg_catalog.format_type(a.atttypid, a.atttypmod), case when a.attnotnull then ' not null' else '' end,
+           case when d.adbin is null then '' else pg_catalog.concat(' · por defecto ', pg_catalog.pg_get_expr(d.adbin, d.adrelid)) end)
+    from sp_rel r join pg_catalog.pg_attribute a on a.attrelid operator(pg_catalog.=) r.oid and a.attnum operator(pg_catalog.>) 0 and not a.attisdropped
+         left join pg_catalog.pg_attrdef d on d.adrelid operator(pg_catalog.=) a.attrelid and d.adnum operator(pg_catalog.=) a.attnum
+   where r.tabla operator(pg_catalog.=) 'bucket_lifecycle_states'
+  union all
+  select 'restriccion', k.conname::text, pg_catalog.pg_get_constraintdef(k.oid)
+    from sp_rel r join pg_catalog.pg_constraint k on k.conrelid operator(pg_catalog.=) r.oid where r.tabla operator(pg_catalog.=) 'bucket_lifecycle_states'
+  union all
+  select case when t.tgisinternal then 'disparador interno' else 'disparador' end,
+         pg_catalog.regexp_replace(pg_catalog.pg_get_triggerdef(t.oid), '"RI_ConstraintTrigger_[ac]_[0-9]+"', '"RI_ConstraintTrigger_*"'),
+         pg_catalog.concat(pg_catalog.regexp_replace(pg_catalog.pg_get_triggerdef(t.oid), '"RI_ConstraintTrigger_[ac]_[0-9]+"', '"RI_ConstraintTrigger_*"'), ' · habilitado=', t.tgenabled::text)
+    from sp_rel r join pg_catalog.pg_trigger t on t.tgrelid operator(pg_catalog.=) r.oid where r.tabla operator(pg_catalog.=) 'bucket_lifecycle_states'
+  union all
+  select 'regla', w.rulename::text, 'no se acredita ninguna'
+    from sp_rel r join pg_catalog.pg_rewrite w on w.ev_class operator(pg_catalog.=) r.oid where r.tabla operator(pg_catalog.=) 'bucket_lifecycle_states'
+  union all
+  select 'politica', p.polname::text, 'no se acredita ninguna'
+    from sp_rel r join pg_catalog.pg_policy p on p.polrelid operator(pg_catalog.=) r.oid where r.tabla operator(pg_catalog.=) 'bucket_lifecycle_states'
+  union all
+  select 'indice', x.indice, pg_catalog.pg_get_indexdef(x.indexrelid) from sp_idx x where x.tabla operator(pg_catalog.=) 'bucket_lifecycle_states'
+),
+sp_problemas (tabla, objeto, difiere) as (
+  -- 1 los indices de las tres tablas: metodo, clases de operadores (y su familia), funciones de soporte, operadores y
+  --   colaciones, del sistema
+  select x.tabla, pg_catalog.concat('indice ', x.indice), pg_catalog.concat('metodo de acceso que no es del sistema: ', a.amname)
+    from sp_idx x join pg_catalog.pg_am a on a.oid operator(pg_catalog.=) x.relam where x.relam operator(pg_catalog.>=) '16384'::pg_catalog.oid
+  union all
+  select c.tabla, pg_catalog.concat('indice ', c.indice), pg_catalog.concat('clase de operadores que no es del sistema: ', c.nombre)
+    from sp_cl c where c.oc operator(pg_catalog.>=) '16384'::pg_catalog.oid or c.opcfamily operator(pg_catalog.>=) '16384'::pg_catalog.oid
+  union all
+  select c.tabla, pg_catalog.concat('indice ', c.indice), pg_catalog.concat('funcion de soporte que no es del sistema (', c.nombre, '): ', ap.amproc::pg_catalog.regprocedure::text)
+    from sp_cl c join pg_catalog.pg_amproc ap on ap.amprocfamily operator(pg_catalog.=) c.opcfamily where ap.amproc::pg_catalog.oid operator(pg_catalog.>=) '16384'::pg_catalog.oid
+  union all
+  select c.tabla, pg_catalog.concat('indice ', c.indice), pg_catalog.concat('operador que no es del sistema (', c.nombre, '): ', o.oid::pg_catalog.regoperator::text)
+    from sp_cl c join pg_catalog.pg_amop ao on ao.amopfamily operator(pg_catalog.=) c.opcfamily join pg_catalog.pg_operator o on o.oid operator(pg_catalog.=) ao.amopopr
+   where o.oid operator(pg_catalog.>=) '16384'::pg_catalog.oid or o.oprcode::pg_catalog.oid operator(pg_catalog.>=) '16384'::pg_catalog.oid
+  union all
+  select x.tabla, pg_catalog.concat('indice ', x.indice), pg_catalog.concat('colacion que no es del sistema: ', co.collnamespace::pg_catalog.regnamespace::text, '.', co.collname)
+    from sp_idx x, pg_catalog.unnest(x.colaciones) k(oc) join pg_catalog.pg_collation co on co.oid operator(pg_catalog.=) k.oc where k.oc operator(pg_catalog.>=) '16384'::pg_catalog.oid
+  union all
+  -- 2 la colacion de cada columna, por su identidad: pg_catalog."default" (oid 100) o ninguna
+  select r.tabla, pg_catalog.concat('columna ', a.attname),
+         pg_catalog.concat('colacion ', co.collnamespace::pg_catalog.regnamespace::text, '.', co.collname, ' (oid ', a.attcollation::text, ', proveedor ', co.collprovider::text,
+                           ', determinista ', co.collisdeterministic::text, '): solo se acredita pg_catalog."default" (oid 100)')
+    from sp_rel r join pg_catalog.pg_attribute a on a.attrelid operator(pg_catalog.=) r.oid and a.attnum operator(pg_catalog.>) 0 and not a.attisdropped
+         join pg_catalog.pg_collation co on co.oid operator(pg_catalog.=) a.attcollation
+   where a.attcollation operator(pg_catalog.<>) '100'::pg_catalog.oid
+  union all
+  select '-', 'colacion pg_catalog."default"', 'no es la del sistema (oid 100, pg_catalog, proveedor por defecto, determinista)'
+   where not exists (select 1 from pg_catalog.pg_collation co where co.oid operator(pg_catalog.=) '100'::pg_catalog.oid and co.collnamespace operator(pg_catalog.=) 'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid
+                      and co.collname operator(pg_catalog.=) 'default' and co.collprovider operator(pg_catalog.=) 'd' and co.collisdeterministic)
+  union all
+  -- 3 storage.bucket_lifecycle_states: la lista exacta de la s14e, en las dos direcciones
+  select 'bucket_lifecycle_states', pg_catalog.concat(f.seccion, ' ', f.objeto), pg_catalog.concat('no esta en lo medido (s14e del 12-nov): ', pg_catalog.left(f.detalle, 200))
+    from sp_lc_filas f where not exists (select 1 from sp_lc_acreditadas a where a.seccion operator(pg_catalog.=) f.seccion and a.objeto operator(pg_catalog.=) f.objeto and a.detalle operator(pg_catalog.=) f.detalle)
+  union all
+  select 'bucket_lifecycle_states', pg_catalog.concat(a.seccion, ' ', a.objeto), pg_catalog.concat('falta o es distinta; la s14e del 12-nov midio: ', pg_catalog.left(a.detalle, 200))
+    from sp_lc_acreditadas a where not exists (select 1 from sp_lc_filas f where a.seccion operator(pg_catalog.=) f.seccion and a.objeto operator(pg_catalog.=) f.objeto and a.detalle operator(pg_catalog.=) f.detalle)
+  union all
+  -- 4 lo que sus restricciones, DEFAULT e indices llaman (pg_depend): nada que no sea del sistema
+  select 'bucket_lifecycle_states', pg_catalog.concat('depende de ', d.refclassid::pg_catalog.regclass::text, ' ', d.refobjid::text),
+         pg_catalog.concat('una funcion u operador que no es del sistema: ',
+           case when d.refclassid operator(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass::pg_catalog.oid then d.refobjid::pg_catalog.regprocedure::text else d.refobjid::pg_catalog.regoperator::text end)
+    from sp_rel r join pg_catalog.pg_depend d
+         on (d.classid operator(pg_catalog.=) 'pg_catalog.pg_constraint'::pg_catalog.regclass::pg_catalog.oid and d.objid operator(pg_catalog.=) any (array(select k.oid from pg_catalog.pg_constraint k where k.conrelid operator(pg_catalog.=) r.oid)))
+         or (d.classid operator(pg_catalog.=) 'pg_catalog.pg_attrdef'::pg_catalog.regclass::pg_catalog.oid and d.objid operator(pg_catalog.=) any (array(select ad.oid from pg_catalog.pg_attrdef ad where ad.adrelid operator(pg_catalog.=) r.oid)))
+         or (d.classid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid and d.objid operator(pg_catalog.=) any (array(select i.indexrelid from pg_catalog.pg_index i where i.indrelid operator(pg_catalog.=) r.oid)))
+   where r.tabla operator(pg_catalog.=) 'bucket_lifecycle_states'
+     and d.refclassid operator(pg_catalog.=) any (array['pg_catalog.pg_proc'::pg_catalog.regclass, 'pg_catalog.pg_operator'::pg_catalog.regclass]::pg_catalog.oid[]) and d.refobjid operator(pg_catalog.>=) '16384'::pg_catalog.oid
+),
 -- lo que no es un disparador de la lista y tampoco se acredita: (tabla, objeto, difiere)
 otros as (
   select g.tabla, pg_catalog.concat('regla ', g.nombre) objeto, pg_catalog.concat('regla ', g.detalle, ': no se acredita ninguna') difiere from reglas g
@@ -860,7 +1004,9 @@ select f.tabla, f.nombre, 'falta' from faltan f
  union all
 select o.tabla, o.objeto, o.difiere from otros o
  union all
-select 'expresion', x.seccion || ' ' || x.objeto, x.difiere from xp_diferencias x) v;
+select 'expresion', x.seccion || ' ' || x.objeto, x.difiere from xp_diferencias x
+ union all
+select 'superficie', p.tabla || ' · ' || p.objeto, p.difiere from sp_problemas p) v;
   if no_acreditados is not null then
     raise exception 'mercado-001: disparadores de storage NO ACREDITADOS: %. Su ficha, en s14; re-acreditar con el CTO; no se crea nada', no_acreditados;
   end if;
@@ -880,6 +1026,12 @@ select 'expresion', x.seccion || ' ' || x.objeto, x.difiere from xp_diferencias 
   -- generadas, indices, tipos y dominios, y lo que llaman) tiene que ser EXACTAMENTE lo de la s14h del 13-nov. Antes del INSERT
   if expresiones_no is not null then
     raise exception 'mercado-001: expresiones de storage NO ACREDITADAS (lista exacta de la s14h del 13-nov): %. Su detalle, en s14; re-acreditar con el CTO; no se crea nada', expresiones_no;
+  end if;
+  -- SUPERFICIE (CTO 14-nov, orden 1-257; Astra CORTESTOR1-01 y -02): clases de operadores, sus funciones y operadores, y
+  -- colaciones del sistema en las tres tablas (la de las columnas, pg_catalog."default" por su identidad), y la lista
+  -- exacta de storage.bucket_lifecycle_states. Antes del INSERT
+  if superficie_no is not null then
+    raise exception 'mercado-001: superficie de storage NO ACREDITADA: %. Su detalle, en s14; re-acreditar con el CTO; no se crea nada', superficie_no;
   end if;
 
   select * into b from storage.buckets where id = 'mercado' or name = 'mercado' limit 1;
@@ -914,7 +1066,9 @@ select 'expresion', x.seccion || ' ' || x.objeto, x.difiere from xp_diferencias 
   if not pg_catalog.has_table_privilege(pg_catalog.to_regclass('storage.bucket_lifecycle_states'), 'SELECT') then
     raise exception 'mercado-001: % no puede leer storage.bucket_lifecycle_states (SELECT): no se puede comprobar el ciclo de vida del bucket; no se crea nada', current_user;
   end if;
-  execute 'select pg_catalog.count(*) from storage.bucket_lifecycle_states where bucket_id operator(pg_catalog.=) $1' into k using 'mercado';
+  -- CTO 14-nov (Astra CORTESTOR1-01): el recuento NO usa los indices de la tabla (ni sus clases de operadores): la
+  -- expresion (bucket_id || '') no es indexable, asi que es un recorrido de la tabla con textcat y texteq del sistema
+  execute 'select pg_catalog.count(*) from storage.bucket_lifecycle_states where (bucket_id operator(pg_catalog.||) '''') operator(pg_catalog.=) $1' into k using 'mercado';
   if k operator(pg_catalog.<>) 0 then
     raise exception 'mercado-001: el bucket mercado tiene % filas en storage.bucket_lifecycle_states tras el INSERT (se esperaban 0: CTO 12-nov, condicion 1); no se crea nada', k;
   end if;
