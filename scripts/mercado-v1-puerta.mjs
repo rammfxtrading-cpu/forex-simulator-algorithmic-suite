@@ -19,7 +19,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { filasDeCsv, evalua } from '../lib/mercado/catalogo-r5.mjs'
-import { RUTAS, leeDiario, estadoDiario, diarios } from './mercado-v1-crea-bucket.mjs'
+import { RUTAS, leeDiario, estadoDiario, diarios, motivoDiarioInvalido } from './mercado-v1-crea-bucket.mjs'
 
 const sha = b => createHash('sha256').update(b).digest('hex')
 
@@ -29,7 +29,11 @@ export function puerta([fDiario, fInicio, fFin] = []) {
   // el diario
   let ent = null
   try { ent = leeDiario(fDiario) } catch (e) { problemas.push('diario: ' + e.message) }
+  if (ent) { const mal = motivoDiarioInvalido(ent, fDiario); if (mal) { problemas.push(`diario invalido: ${mal}`); ent = null } }
   const est = ent ? estadoDiario(ent) : null
+  // el ref del run, contra el APROBADO en la referencia (no solo contra si mismo)
+  let refAprobado = null; try { refAprobado = JSON.parse(fs.readFileSync(RUTAS.referencia, 'utf8'))?.refs?.produccion ?? null } catch {}
+  if (est?.inicio && est.inicio.ref !== refAprobado) problemas.push('el ref del run no es el de produccion aprobado en la referencia')
   const run = est?.inicio?.run
   if (est) {
     if (!est.inicio) problemas.push('diario: sin «inicio»')
@@ -48,8 +52,11 @@ export function puerta([fDiario, fInicio, fFin] = []) {
   if (fDiario && fs.existsSync(fDiario)) {
     for (const f of diarios(path.dirname(fDiario))) {
       if (path.resolve(f) === path.resolve(fDiario)) continue
-      let e; try { e = estadoDiario(leeDiario(f)) } catch { problemas.push(`${path.basename(f)}: ilegible`); continue }
-      if (e.inicio?.proyecto && est?.inicio && (e.inicio.proyecto !== est.inicio.proyecto || e.inicio.ref !== est.inicio.ref)) continue  // de otro proyecto (la rama); sin proyecto, cuenta
+      let x; try { x = leeDiario(f) } catch { problemas.push(`${path.basename(f)}: ilegible`); continue }
+      const mal = motivoDiarioInvalido(x, f)
+      if (mal) { problemas.push(`${path.basename(f)}: invalido (${mal})`); continue }
+      if (est?.inicio && (x[0].proyecto !== est.inicio.proyecto || x[0].ref !== est.inicio.ref)) continue  // valido y de otro proyecto (la rama)
+      const e = estadoDiario(x)
       if (e.pendientes.length) problemas.push(`${path.basename(f)}: ${e.pendientes.length} escritura(s) pendiente(s): --reconcilia`)
       for (const r of e.residuos) avisos.push(`residuo posible registrado: ${r.ruta} (cerrado por decision, orden ${r.orden ?? '¿?'})`)
     }

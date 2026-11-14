@@ -53,11 +53,13 @@ export function creaDoble(esc) {
   }
 
   // → { op, rol, efecto: () => respuesta }. El efecto se aplica al responder (o al soltar una retenida)
-  function clasifica(metodo, ruta, h, cuerpo) {
+  function clasifica(metodo, ruta, h, cuerpo, consulta = new URLSearchParams()) {
     const rol = rolDe(h)
     let j = null; try { j = cuerpo.length ? JSON.parse(cuerpo.toString('utf8')) : null } catch { j = null }
     let m
     const R = (op, efecto) => ({ op, rol, efecto })
+    // el LOGIN de la cuenta de prueba (grant_type=password): con la publicable y el email y la contraseña del escenario
+    if (metodo === 'POST' && ruta === '/auth/v1/token') return R('token', () => rol === 'anon' && consulta.get('grant_type') === 'password' && j?.email === e.cuenta.email && j?.password === e.cuenta.password ? json(200, { access_token: e.claves.jwt, token_type: 'bearer', user: { id: e.cuenta.id } }) : json(400, { error: 'invalid_grant', error_description: 'Invalid login credentials' }))
     if (metodo === 'GET' && ruta === '/auth/v1/settings') return R('settings', () => rol === 'anon' ? json(200, { external: {} }) : json(401, { message: 'Invalid API key' }))
     if (metodo === 'GET' && ruta === '/auth/v1/user') return R('user', () => rol === 'authenticated' && !e.jwtCaducado ? json(200, { id: e.cuenta.id, role: 'authenticated', email: 'prueba@ejemplo.test' }) : json(401, { code: 401, msg: 'invalid JWT' }))
     // una credencial que Storage no acepta: 401 en todo /storage (no se confunde con una denegacion de la RLS)
@@ -109,7 +111,7 @@ export function creaDoble(esc) {
     q.on('end', () => {
       const cuerpo = Buffer.concat(trozos)
       const u = new URL(q.url, 'http://doble')
-      const { op, rol, efecto } = clasifica(q.method, decodeURIComponent(u.pathname), q.headers, cuerpo)
+      const { op, rol, efecto } = clasifica(q.method, decodeURIComponent(u.pathname), q.headers, cuerpo, u.searchParams)
       const clave = `${rol}.${op}`
       vistas[clave] = (vistas[clave] ?? 0) + 1
       const k = `${clave}#${vistas[clave]}`

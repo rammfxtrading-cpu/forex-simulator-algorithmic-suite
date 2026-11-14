@@ -19,7 +19,7 @@ import { huellaDe } from '../lib/mercado/catalogo-r5.mjs'
 const sha = b => createHash('sha256').update(b).digest('hex')
 const hex = n => randomBytes(n).toString('hex')
 const REF_P = 'pruebaproduccionabcd', REF_R = 'pruebaramaabcdefghij', OTRO = 'otroproyectoabcdefgh'
-const CUENTA = 'cuenta-prueba-0001'
+const CUENTA = 'cuenta-prueba-0001', EMAIL = 'prueba-' + hex(4) + '@ejemplo.test', PASSWORD = 'contrasena-' + hex(8)
 const CLAVES = { servidor: 'sb_secret_' + hex(16), publicable: 'sb_publishable_' + hex(16) }
 const jwtDe = (ref, sub = CUENTA) => [{ alg: 'HS256' }, { iss: `https://${ref}.supabase.co/auth/v1`, role: 'authenticated', sub }, 'firma'].map(x => typeof x === 'string' ? Buffer.from(x).toString('base64url') : Buffer.from(JSON.stringify(x)).toString('base64url')).join('.')
 const DEN = { status: 400, error: 'not_found', statusCode: '404', message: 'Object not found' }, ESC = { status: 400, error: 'Unauthorized', statusCode: '403', message: 'new row violates row-level security policy' }, LISTA = { status: 200, lista: true }
@@ -32,18 +32,30 @@ const REF = {
 }
 const COPIAS = ['scripts/mercado-v1-crea-bucket.mjs', 'scripts/mercado-v1-puerta.mjs', 'lib/mercado/claves-publicador.mjs', 'lib/mercado/catalogo-r5.mjs', 'lib/claveServidor.cjs', 'sql/mercado-r5-catalogo.sql']
 const salidas = []
+const H64 = x => sha(String(x))
+const INI = run => ({ t: 'inicio', run, proyecto: 'produccion', modo: 'ejecuta', ref: REF_P, script: H64('s'), sql: H64('q'), referencia: H64('r'), hora: '2020-01-01T00:00:00.000Z' })
+// un diario VALIDO de otro run (por defecto, de produccion, con una subida incierta pendiente) en el HOME
+function diarioValido(home, run, { proyecto = 'produccion', ref = REF_P, extra = [] } = {}) {
+  const f = path.join(home, `mercado-r5-${run}.jsonl`)
+  fs.writeFileSync(f, [{ ...INI(run), proyecto, ref }, { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: `v1/_sonda-r5-${run}/anon-nuevo`, sha: H64('ficticio') }, { t: 'resultado', id: 1, clase: 'incierto' }, ...extra].map(x => JSON.stringify(x)).join('\n') + '\n')
+  return f
+}
 
 // un montaje: repo y HOME temporales, el doble en su socket. → { corre, doble, home, repo, cierra }
-async function montaje({ esc = {}, ref = {}, url = `https://${REF_P}.supabase.co`, jwt = jwtDe(REF_P), env = {}, muta = null } = {}) {
+async function montaje({ esc = {}, ref = {}, url = `https://${REF_P}.supabase.co`, jwt = jwtDe(REF_P), env = {}, muta = null, cuentaEnv = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-'))
   const repo = path.join(dir, 'r'), home = path.join(dir, 'h')
-  for (const f of COPIAS) { fs.mkdirSync(path.join(repo, path.dirname(f)), { recursive: true }); fs.copyFileSync(path.join(REPO, f), path.join(repo, f)) }
+  // PRUEBA_FUENTE=<raiz de otro arbol>: los mismos casos contra otros scripts (la contraprueba sobre 7e90e6e; nunca en la tanda)
+  const FUENTE = process.env.PRUEBA_FUENTE || REPO
+  for (const f of COPIAS) { fs.mkdirSync(path.join(repo, path.dirname(f)), { recursive: true }); fs.copyFileSync(path.join(FUENTE, f), path.join(repo, f)) }
   fs.writeFileSync(path.join(repo, 'lib/mercado/sonda-referencia.json'), JSON.stringify({ ...REF, ...ref }, null, 2))
   if (muta) { const f = path.join(repo, muta.f), t = fs.readFileSync(f, 'utf8'), n = t.replace(muta.de, muta.a); if (n === t) throw new Error('el mutante no aplica: ' + muta.nombre); fs.writeFileSync(f, n) }
   fs.mkdirSync(home)
-  fs.writeFileSync(path.join(home, '.publicador.env'), `NEXT_PUBLIC_SUPABASE_URL=${url}\nSUPABASE_SECRET_KEY=${CLAVES.servidor}\nSUPABASE_PUBLISHABLE_KEY=${CLAVES.publicable}\nMERCADO_SONDA_JWT=${jwt}\n`, { mode: 0o600 })
+  // la cuenta de prueba: email y contraseña (CORTESTOR5-02: el script inicia sesion; ningun JWT guardado). Con PRUEBA_FUENTE (la
+  // contraprueba sobre el ancla anterior, que aun leia un JWT guardado) se escribe tambien MERCADO_SONDA_JWT
+  fs.writeFileSync(path.join(home, '.publicador.env'), `NEXT_PUBLIC_SUPABASE_URL=${url}\nSUPABASE_SECRET_KEY=${CLAVES.servidor}\nSUPABASE_PUBLISHABLE_KEY=${CLAVES.publicable}\n` + (cuentaEnv ? `MERCADO_SONDA_EMAIL=${EMAIL}\nMERCADO_SONDA_PASSWORD=${PASSWORD}\n` : '') + (process.env.PRUEBA_FUENTE ? `MERCADO_SONDA_JWT=${jwt}\n` : ''), { mode: 0o600 })
   const socket = path.join(dir, 's')
-  const doble = creaDoble({ claves: { ...CLAVES, jwt }, cuenta: { id: CUENTA }, ...esc })
+  const doble = creaDoble({ claves: { ...CLAVES, jwt }, ...esc, cuenta: { id: CUENTA, email: EMAIL, password: PASSWORD, ...(esc.cuenta ?? {}) } })
   const srv = await sirve(doble, socket)
   const corre = (args, extra = {}, script = 'scripts/mercado-v1-crea-bucket.mjs') => new Promise(ok => {
     const h = spawn(process.execPath, ['--import', path.join(REPO, 'pruebas/solo-socket.mjs'), path.join(repo, script), ...args],
@@ -100,8 +112,24 @@ const VERDE = await montaje()
 titulo('VINCULO y CONTROLES POSITIVOS')
 for (const [id, desc, o, codigo] of [
   ['CB-VINCULO-URL', 'la URL de otro proyecto → 2, 0 peticiones', { url: `https://${OTRO}.supabase.co` }, 2],
-  ['CB-VINCULO-ISS', 'el JWT de otro proyecto (iss) → 2, 0 peticiones', { jwt: jwtDe(OTRO) }, 2],
-]) { const m = await montaje(o); const r = await m.corre(EJ); oraculo(id, desc, r.codigo === codigo && m.doble.peticiones.length === 0, ultimaLinea(r.salida)); await m.cierra() }
+  ['CB-VINCULO-ISS', 'el login devuelve un JWT de otro proyecto (iss) → 2, sin ninguna peticion mas que el login', { jwt: jwtDe(OTRO) }, 2],
+]) { const m = await montaje(o); const r = await m.corre(EJ); oraculo(id, desc, r.codigo === codigo && m.doble.peticiones.every(p => p.clave === 'anon.token') && m.doble.peticiones.length <= 1, ultimaLinea(r.salida)); await m.cierra() }
+titulo('LOGIN de la cuenta de prueba (CORTESTOR5-02): el JWT solo en memoria')
+{
+  const m = await montaje({ esc: { cuenta: { password: 'otra' } } })
+  const r = await m.corre(EJ)
+  oraculo('CB-LOGIN-MAL', 'contraseña equivocada → 3, sin ninguna peticion de Storage', r.codigo === 3 && /LOGIN/.test(r.salida) && m.doble.peticiones.every(p => p.clave === 'anon.token'), ultimaLinea(r.salida))
+  await m.cierra()
+  const n = await montaje({ cuentaEnv: false })
+  const rn = await n.corre(EJ)
+  oraculo('CB-LOGIN-SIN-CUENTA', 'sin MERCADO_SONDA_EMAIL/PASSWORD → 3 y 0 peticiones (un JWT guardado no sirve de nada)', rn.codigo === 3 && /falta MERCADO_SONDA_EMAIL/.test(rn.salida) && n.doble.peticiones.length === 0, ultimaLinea(rn.salida))
+  await n.cierra()
+  const v = await montaje()
+  const rv = await v.corre(EJ)
+  const p = v.doble.peticiones.find(x => x.clave === 'anon.token')
+  oraculo('CB-LOGIN-VERDE', 'sin JWT guardado: inicia sesion UNA vez (grant_type=password) y llega a SONDA VERDE; ningun fichero del HOME lleva el JWT', rv.codigo === 0 && v.doble.cuenta('anon.token') === 1 && p && !fs.readdirSync(v.home).some(n => fs.readFileSync(path.join(v.home, n), 'utf8').includes(jwtDe(REF_P).split('.')[1])), ultimaLinea(rv.salida))
+  await v.cierra()
+}
 for (const [id, desc, esc, codigo] of [
   ['CB-JWT-CADUCADO', 'JWT caducado → 3', { jwtCaducado: true }, 3],
   ['CB-OTRA-CUENTA', 'el JWT es de otra cuenta → 3', { cuenta: { id: 'otra-cuenta' } }, 3],
@@ -218,7 +246,7 @@ for (const op of ['put', 'upsert']) { // C3-02: ver el testigo ORIGINAL no cierr
 }
 { // un diario de la RAMA con algo pendiente no bloquea ni se reconcilia en produccion
   const m = await montaje()
-  fs.writeFileSync(path.join(m.home, 'mercado-r5-20200101T000000Z-aaaaaa.jsonl'), [{ t: 'inicio', run: '20200101T000000Z-aaaaaa', proyecto: 'rama', ref: REF_R }, { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'v1/_sonda-r5-20200101T000000Z-aaaaaa/anon-nuevo', sha: 'ab' }, { t: 'resultado', id: 1, clase: 'incierto' }].map(x => JSON.stringify(x)).join('\n') + '\n')
+  diarioValido(m.home, '20200101T000000Z-aaaaaa', { proyecto: 'rama', ref: REF_R })
   const r = await m.corre(EJ)
   oraculo('CB-OTRO-PROYECTO', 'el diario pendiente de la rama no bloquea el run de produccion', r.codigo === 0, ultimaLinea(r.salida))
   await m.cierra()
@@ -291,24 +319,35 @@ titulo('LA PUERTA (P7)')
   // el resumen dice 0 pero la fila PUBLIC la reconstruye la puerta: ya cubierto (PU-PUBLIC); una entrada tras «fin»:
   const fD2 = path.join(VERDE.dir, path.basename(fD)); fs.copyFileSync(fD, fD2)
   fs.appendFileSync(fD2, JSON.stringify({ t: 'escritura', id: 99, op: 'sube', rol: 'anon', ruta: 'x', sha: null, hora: new Date().toISOString() }) + '\n')
-  const sinHora = path.join(VERDE.dir, 'sin-hora-' + path.basename(fD)); fs.writeFileSync(sinHora, D.map(x => JSON.stringify(x.t === 'fin' ? { ...x, hora: undefined } : x)).join('\n') + '\n')
+  fs.mkdirSync(path.join(VERDE.dir, 'sin-hora'), { recursive: true }); const sinHora = path.join(VERDE.dir, 'sin-hora', path.basename(fD)); fs.writeFileSync(sinHora, D.map(x => JSON.stringify(x.t === 'fin' ? { ...x, hora: undefined } : x)).join('\n') + '\n')
   const sh = await VERDE.puerta(sinHora, ini, fi)
   oraculo('PU-SIN-HORA', 'un diario cuyo «fin» no tiene hora → PARAR', sh.codigo === 2 && /sin hora/.test(sh.salida), sh.salida.trim().split('\n')[0])
   const tras = await VERDE.puerta(fD2, ini, fi)
   oraculo('PU-TRAS-FIN', 'un diario con una escritura sin cerrar despues de «fin» → PARAR', tras.codigo === 2, tras.salida.trim().split('\n')[0])
-  const rama = path.join(VERDE.home, 'mercado-r5-20200101T000000Z-bbbbbb.jsonl')
-  fs.writeFileSync(rama, [{ t: 'inicio', run: '20200101T000000Z-bbbbbb', proyecto: 'rama', ref: REF_R }, { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'x', sha: 'ab' }].map(x => JSON.stringify(x)).join('\n') + '\n')
+  const rama = diarioValido(VERDE.home, '20200101T000000Z-bbbbbb', { proyecto: 'rama', ref: REF_R })
   const pr = await VERDE.puerta(fD, ini, fi)
   oraculo('PU-RAMA-NO-CUENTA', 'un diario pendiente de la RAMA no bloquea la puerta de produccion', pr.codigo === 0, pr.salida.trim().split('\n')[0])
   fs.rmSync(rama)
-  const otro = path.join(VERDE.home, 'mercado-r5-20200101T000000Z-abcdef.jsonl')
-  fs.writeFileSync(otro, [{ t: 'inicio', run: '20200101T000000Z-abcdef' }, { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'v1/_sonda-r5-x/anon-nuevo', sha: 'ab' }, { t: 'resultado', id: 1, clase: 'incierto' }].map(x => JSON.stringify(x)).join('\n') + '\n')
+  const otro = diarioValido(VERDE.home, '20200101T000000Z-abcdef')
   const pend = await VERDE.puerta(fD, ini, fi)
   oraculo('PU-OTRO-PENDIENTE', 'otro diario de la carpeta con una escritura en vuelo posible → PARAR', pend.codigo === 2 && /pendiente/.test(pend.salida), pend.salida.trim().split('\n')[0])
   fs.appendFileSync(otro, JSON.stringify({ t: 'cerrada', id: 1, por: 'decision', orden: '1-999' }) + '\n')
   const dec = await VERDE.puerta(fD, ini, fi)
-  oraculo('PU-RESIDUO-AVISO', 'el mismo, cerrado POR DECISION: verde, y lo enumera con su orden', dec.codigo === 0 && /residuo posible registrado: v1\/_sonda-r5-x\/anon-nuevo .*1-999/.test(dec.salida), dec.salida.trim().split('\n')[0])
+  oraculo('PU-RESIDUO-AVISO', 'el mismo, cerrado POR DECISION: verde, y lo enumera con su orden', dec.codigo === 0 && /residuo posible registrado: v1\/_sonda-r5-20200101T000000Z-abcdef\/anon-nuevo .*1-999/.test(dec.salida), dec.salida.trim().split('\n')[0])
+  // CORTESTOR5-01: una decision sin orden, o con una orden mal formada, NO es verde
+  for (const [id, orden] of [['PU-DECISION-SIN-ORDEN', null], ['PU-DECISION-ORDEN-INVALIDA', 'no-es-una-orden']]) {
+    diarioValido(VERDE.home, '20200101T000000Z-abcdef', { extra: [{ t: 'cerrada', id: 1, por: 'decision', ...(orden ? { orden } : {}) }] })
+    const r = await VERDE.puerta(fD, ini, fi)
+    oraculo(id, `un diario anterior cerrado por decision ${orden ? 'con una orden mal formada' : 'sin orden'} → PARAR`, r.codigo === 2 && /invalido/.test(r.salida), r.salida.trim().split('\n')[0])
+  }
   fs.rmSync(otro)
+  { // el ref del run, contra el APROBADO
+    const original = fs.readFileSync(fD, 'utf8')
+    fs.writeFileSync(fD, D.map(x => JSON.stringify(x.t === 'inicio' ? { ...x, ref: OTRO } : x)).join('\n') + '\n')
+    const r = await VERDE.puerta(fD, ini, fi)
+    oraculo('PU-REF-DISTINTO', 'el diario del run con otro ref (huellas correctas) → PARAR', r.codigo === 2 && /ref del run/.test(r.salida), r.salida.trim().split('\n')[0])
+    fs.writeFileSync(fD, original)
+  }
   const PMUT = [
     ['sin comparar las huellas de P2 y P6', "if (cat.inicio?.huella && cat.fin?.huella && cat.inicio.huella !== cat.fin.huella)", 'if (false)', casos[0][2]],
     ['sin la hora del CSV inicial', "if (cat.inicio?.hora && hIni && !(cat.inicio.hora < hIni))", 'if (false)', casos[4][2]],
@@ -323,8 +362,7 @@ titulo('LA PUERTA (P7)')
     let rojo
     if (args) rojo = (await VERDE.puerta(...args)).codigo === 0
     else {
-      const otro = path.join(VERDE.home, 'mercado-r5-20200101T000000Z-abcdef.jsonl')
-      fs.writeFileSync(otro, [{ t: 'inicio', run: '20200101T000000Z-abcdef' }, { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'x', sha: 'ab' }].map(x => JSON.stringify(x)).join('\n') + '\n')
+      const otro = diarioValido(VERDE.home, '20200101T000000Z-abcdef')
       rojo = (await VERDE.puerta(fD, ini, fi)).codigo === 0
       fs.rmSync(otro)
     }
@@ -336,6 +374,32 @@ titulo('LA PUERTA (P7)')
   oraculo('PU-HUELLA-SCRIPT', 'el script cambio despues del run (P1) → PARAR', hs.codigo === 2 && /huella del script/.test(hs.salida), hs.salida.trim().split('\n')[0])
 }
 await VERDE.cierra()
+
+// ───────────────────────── diarios validados (CORTESTOR5-01) y la atribucion justo antes de borrar (CORTESTOR5-03)
+titulo('DIARIOS: se validan antes de reconciliar; ningun DELETE de una ruta ajena')
+for (const [id, desc, filas] of [
+  ['CB-DIARIO-SIN-INICIO', 'sin «inicio», con una ruta ajena', [{ t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'v1/ajeno', sha: sha('otro') }, { t: 'resultado', id: 1, clase: 'incierto' }]],
+  ['CB-DIARIO-SIN-REF', 'con «inicio» de produccion pero sin ref', [{ ...INI('20200101T000000Z-aaaaaa'), ref: undefined }, { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'v1/_sonda-r5-20200101T000000Z-aaaaaa/anon-nuevo', sha: sha('otro') }, { t: 'resultado', id: 1, clase: 'incierto' }]],
+  ['CB-DIARIO-CIERRE-RARO', 'con un cierre desconocido', [INI('20200101T000000Z-aaaaaa'), { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'v1/_sonda-r5-20200101T000000Z-aaaaaa/anon-nuevo', sha: sha('otro') }, { t: 'resultado', id: 1, clase: 'incierto' }, { t: 'cerrada', id: 1, por: 'no-es-un-estado' }]],
+  ['CB-DIARIO-CIERRE-SIN-RESPALDO', 'con una escritura incierta «cerrada por: rechazada» (sin resultado que lo respalde)', [INI('20200101T000000Z-aaaaaa'), { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'v1/_sonda-r5-20200101T000000Z-aaaaaa/anon-nuevo', sha: sha('otro') }, { t: 'resultado', id: 1, clase: 'incierto' }, { t: 'cerrada', id: 1, por: 'rechazada' }]],
+  ['CB-DIARIO-PREFIJO-AJENO', 'con «inicio» valido y una ruta fuera del prefijo de su run', [INI('20200101T000000Z-aaaaaa'), { t: 'escritura', id: 1, op: 'sube', rol: 'anon', ruta: 'v1/ajeno', sha: sha('otro') }, { t: 'resultado', id: 1, clase: 'incierto' }]],
+]) {
+  const m = await montaje({ esc: { bucket: { id: 'mercado' }, objetos: { 'v1/ajeno': 'contenido-ajeno', 'v1/_sonda-r5-20200101T000000Z-aaaaaa/anon-nuevo': 'otro' } } })
+  fs.writeFileSync(path.join(m.home, 'mercado-r5-20200101T000000Z-aaaaaa.jsonl'), filas.map(x => JSON.stringify(x)).join('\n') + '\n')
+  const r = await m.corre(['--proyecto', 'produccion', '--reconcilia'])
+  oraculo(id, `${desc}: --reconcilia PARA (2) con 0 peticiones y no borra nada`, r.codigo === 2 && /invalido/.test(r.salida) && m.doble.peticiones.length === 0 && m.doble.estado.objetos.has('v1/ajeno'), ultimaLinea(r.salida))
+  await m.cierra()
+}
+{
+  const m = await montaje({ esc: { retener: ['anon.sube#1'] } })
+  const orig = m.doble.atiende; let gets = 0
+  m.doble.atiende = (q, r) => { if (q.method === 'GET' && q.url.endsWith('/anon-nuevo') && ++gets === 3) m.doble.suelta(); return orig(q, r) }
+  const a = await m.corre(EJ)
+  const D = lineas(diariosDe(m.home)[0])
+  const b = await m.corre(EJ)
+  oraculo('CB-ATRIBUCION-ANTES-BORRAR', 'la subida llega entre la observacion y el borrado: se apunta «observada» con esa lectura → 3, y el run siguiente 0', a.codigo === 3 && D.some(x => x.t === 'observada') && b.codigo === 0 && sinObjetos(m.doble) && m.doble.cuenta('anon.sube') === 2, `${ultimaLinea(a.salida)} | ${ultimaLinea(b.salida)}`)
+  await m.cierra()
+}
 
 // ───────────────────────── mutantes del script y de la puerta: cada uno, en ROJO en el caso que lo caza
 titulo('MUTANTES: cada rama, cazada')
@@ -370,6 +434,6 @@ for (const [nombre, f, de, a, o, bien] of MUT) {
 
 // ───────────────────────── las claves nunca salen
 titulo('las claves nunca salen')
-const trozos = [CLAVES.servidor, CLAVES.publicable, CLAVES.servidor.slice(10, 26), CLAVES.publicable.slice(15, 31), jwtDe(REF_P).split('.')[1].slice(0, 20), jwtDe(REF_R).split('.')[1].slice(0, 20), CUENTA]
+const trozos = [EMAIL, PASSWORD, CLAVES.servidor, CLAVES.publicable, CLAVES.servidor.slice(10, 26), CLAVES.publicable.slice(15, 31), jwtDe(REF_P).split('.')[1].slice(0, 20), jwtDe(REF_R).split('.')[1].slice(0, 20), CUENTA]
 oraculo('CB-SIN-CLAVES', `ningun trozo de clave, del JWT ni el id de la cuenta en ninguna salida (${salidas.length} ejecuciones)`, !salidas.some(s => trozos.some(t => s.includes(t))))
 fin()

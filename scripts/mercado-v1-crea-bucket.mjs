@@ -12,7 +12,8 @@
  * Codigos: 0 SONDA VERDE · 1 no ejecutado · 2 no cuadra: PARAR · 3 NO CONCLUYENTE: PARAR · 4 uso · 5 LIMPIEZA PENDIENTE.
  *
  * Claves (lib/mercado/claves-publicador.mjs, ~/.publicador.env, 600): NEXT_PUBLIC_SUPABASE_URL, la clave de servidor
- * (lib/claveServidor.cjs), SUPABASE_PUBLISHABLE_KEY y MERCADO_SONDA_JWT (la CUENTA DE PRUEBA). Ningun valor sale nunca.
+ * (lib/claveServidor.cjs), SUPABASE_PUBLISHABLE_KEY, y MERCADO_SONDA_EMAIL y MERCADO_SONDA_PASSWORD (la CUENTA DE PRUEBA y su
+ * contraseña temporal): el script INICIA SESION y el JWT vive solo en memoria (nunca se guarda ni se imprime). Ningun valor sale nunca.
  * Los datos fijos (refs de los proyectos, huella del id de la cuenta de prueba, forma del bucket, referencia de la matriz,
  * plazo) estan en lib/mercado/sonda-referencia.json; mientras su estado no sea «aprobada», --ejecuta no hace nada (3).
  * El diario del run: ~/mercado-r5-<run>.jsonl. Antes de CADA escritura se apunta; una escritura se envia UNA vez.
@@ -91,6 +92,63 @@ export function estadoDiario(entradas) {
     fin: entradas.findLast(x => x.t === 'fin') ?? null,
   }
 }
+// ───────────────────────────── validacion de un diario (CORTESTOR5-01): ANTES de clasificarlo, reconciliarlo o pasarlo a P7
+const RUN = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/, HEX64 = /^[0-9a-f]{64}$/, ORDEN = /^[12]-\d{3}$/
+const SUFIJOS = ['testigo', 'anon-nuevo', 'authenticated-nuevo', 'anon-mover', 'authenticated-mover', 'anon-copia', 'authenticated-copia']
+const OPS = { testigo: ['servidor'], sube: ['anon', 'authenticated'], put: ['anon', 'authenticated'], upsert: ['anon', 'authenticated'], mover: ['anon', 'authenticated'], copiar: ['anon', 'authenticated'] }
+// → null si es valido; si no, el motivo (sin valores)
+export function motivoDiarioInvalido(entradas, fichero) {
+  const nombre = path.basename(fichero ?? '')
+  const deNombre = /^mercado-r5-(.+)\.jsonl$/.exec(nombre)?.[1]
+  const ini = entradas[0]
+  if (!ini || ini.t !== 'inicio' || entradas.filter(x => x?.t === 'inicio').length !== 1) return 'sin un «inicio» unico al principio'
+  if (!RUN.test(ini.run ?? '') || ini.run !== deNombre) return 'el run del «inicio» no es el del nombre del fichero'
+  if (!['produccion', 'rama'].includes(ini.proyecto)) return 'proyecto ausente o desconocido'
+  if (!/^[a-z]{20}$/.test(ini.ref ?? '')) return 'ref ausente o mal formado'
+  if (!['ejecuta', 'mide'].includes(ini.modo)) return 'modo ausente o desconocido'
+  if (![ini.script, ini.sql, ini.referencia].every(h => HEX64.test(h ?? ''))) return 'huellas del «inicio» mal formadas'
+  const prefijo = `v1/_sonda-r5-${ini.run}/`
+  const esc = new Map()
+  let ultimoId = 0
+  for (const [k, x] of entradas.entries()) {
+    const donde = `entrada ${k + 1}`
+    if (!x || typeof x !== 'object') return `${donde}: no es un objeto`
+    switch (x.t) {
+      case 'inicio': break
+      case 'escritura':
+        if (!Number.isInteger(x.id) || x.id <= ultimoId) return `${donde}: id de escritura no creciente`
+        if (!OPS[x.op]?.includes(x.rol)) return `${donde}: operacion o rol desconocidos`
+        if (typeof x.ruta !== 'string' || !x.ruta.startsWith(prefijo) || !SUFIJOS.includes(x.ruta.slice(prefijo.length))) return `${donde}: ruta fuera del prefijo de su run`
+        if (!HEX64.test(x.sha ?? '')) return `${donde}: sha del intento mal formado`
+        ultimoId = x.id; esc.set(x.id, x); break
+      case 'resultado':
+        if (!esc.has(x.id) || !['definitivo-escrito', 'definitivo-rechazado', 'incierto'].includes(x.clase)) return `${donde}: resultado desconocido`
+        if (esc.get(x.id).resultado) return `${donde}: segundo resultado de la misma escritura`
+        esc.get(x.id).resultado = x.clase; break
+      case 'observada': if (!esc.has(x.id)) return `${donde}: observada de una escritura que no existe`; esc.get(x.id).observada = true; break
+      case 'cerrada': {
+        const e = esc.get(x.id)
+        if (!e || !['rechazada', 'borrada', 'observacion', 'decision'].includes(x.por)) return `${donde}: cierre desconocido`
+        if (x.por === 'decision' && !ORDEN.test(x.orden ?? '')) return `${donde}: cierre por decision sin una orden 1-NNN`
+        // TRANSICIONES: cada cierre, respaldado por lo anterior del mismo diario; uno por escritura (salvo decision → observacion)
+        if (e.cierre && !(e.cierre === 'decision' && x.por === 'observacion')) return `${donde}: segundo cierre de la misma escritura`
+        if (x.por === 'rechazada' && e.resultado !== 'definitivo-rechazado') return `${donde}: «rechazada» sin un resultado definitivo-rechazado`
+        if (x.por === 'borrada' && e.resultado !== 'definitivo-escrito') return `${donde}: «borrada» sin un resultado definitivo-escrito`
+        if (x.por === 'observacion' && !e.observada) return `${donde}: «observacion» sin una «observada» anterior`
+        if (x.por === 'decision' && (e.resultado === 'definitivo-escrito' || e.resultado === 'definitivo-rechazado' || e.observada)) return `${donde}: «decision» de una escritura que no esta en vuelo`
+        e.cierre = x.por; break
+      }
+      case 'borrado':
+        if (![...esc.values()].some(e => e.ruta === x.ruta) || !['intento', 'resultado'].includes(x.fase)) return `${donde}: borrado de una ruta que no es del run`
+        break
+      case 'bucket': if (!['intento', 'resultado'].includes(x.fase)) return `${donde}: bucket mal formado`; break
+      case 'fin': if (!Number.isInteger(x.codigo) || typeof x.veredicto !== 'string') return `${donde}: fin mal formado`; break
+      default: return `${donde}: tipo desconocido`
+    }
+  }
+  return null
+}
+
 export const diarios = home => fs.readdirSync(home).filter(n => /^mercado-r5-[0-9TZ-]+-[0-9a-f]{6}\.jsonl$/.test(n)).sort().map(n => path.join(home, n))
 
 // ───────────────────────────── HTTP
@@ -140,6 +198,16 @@ export async function principal(argv = process.argv.slice(2), env = process.env,
   if (arg.modo === 'ejecuta' && ref.estado !== 'aprobada') para(COD.NO_CONCLUYENTE, 'referencia pendiente: la matriz y la forma se miden en la rama (P0) y las aprueban CTO y Astra')
   const plazoMs = Number.isInteger(ref.plazoMs) && ref.plazoMs > 0 ? ref.plazoMs : 20000
 
+  // los diarios, VALIDADOS antes de nada (0 peticiones): uno invalido PARA sin borrar; solo se aparta uno valido de otro proyecto
+  const previos = []
+  for (const f of diarios(home)) {
+    let ent; try { ent = leeDiario(f) } catch { para(COD.NO_CUADRA, `diario ${path.basename(f)}: ilegible: PARAR, no se toca nada`) }
+    const mal = motivoDiarioInvalido(ent, f)
+    if (mal) para(COD.NO_CUADRA, `diario ${path.basename(f)} invalido (${mal}): PARAR, no se toca nada`)
+    if (ent[0].proyecto !== arg.proyecto || ent[0].ref !== refProyecto) continue
+    previos.push({ f, ...estadoDiario(ent) })
+  }
+
   // las claves, sin imprimir ningun valor
   let claves, url
   try {
@@ -147,22 +215,28 @@ export async function principal(argv = process.argv.slice(2), env = process.env,
     url = String(v.NEXT_PUBLIC_SUPABASE_URL ?? '').trim().replace(/\/$/, '')
     const servidor = getClaveServidor(v)
     const publicable = String(v.SUPABASE_PUBLISHABLE_KEY ?? '').trim()
-    const jwt = String(v.MERCADO_SONDA_JWT ?? '').trim()
+    const email = String(v.MERCADO_SONDA_EMAIL ?? '').trim(), password = String(v.MERCADO_SONDA_PASSWORD ?? '')
     if (!publicable) para(COD.NO_CONCLUYENTE, 'falta SUPABASE_PUBLISHABLE_KEY')
     if (!VISIBLE.test(publicable) || !publicable.startsWith('sb_publishable_')) para(COD.NO_CONCLUYENTE, 'SUPABASE_PUBLISHABLE_KEY no tiene forma de clave publicable (sb_publishable_…)')
-    if (!jwt) para(COD.NO_CONCLUYENTE, 'falta MERCADO_SONDA_JWT')
-    if (!VISIBLE.test(jwt) || jwt.split('.').length !== 3) para(COD.NO_CONCLUYENTE, 'MERCADO_SONDA_JWT no tiene forma de JWT')
-    claves = { servidor, publicable, jwt }
+    if (!email) para(COD.NO_CONCLUYENTE, 'falta MERCADO_SONDA_EMAIL')
+    if (!password) para(COD.NO_CONCLUYENTE, 'falta MERCADO_SONDA_PASSWORD')
+    claves = { servidor, publicable, jwt: null, login: { email, password } }
   } catch (e) { if (e instanceof Para) throw e; para(COD.NO_CONCLUYENTE, 'claves: ' + String(e?.message ?? e).replace(/sb_[a-z]+_[A-Za-z0-9_-]+/g, '<clave>')) }
 
-  // 1 · VINCULO
+  // 1 · VINCULO (la URL, sin peticiones) y el LOGIN de la cuenta de prueba: el JWT, solo en memoria
   if (url !== `https://${refProyecto}.supabase.co`) para(COD.NO_CUADRA, `VINCULO: la URL no es la del proyecto «${arg.proyecto}»`)
+  const http = cliente({ url, claves, plazoMs })
+  const lg = await http.pide('anon', 'POST', '/auth/v1/token?grant_type=password', { json: claves.login })
+  delete claves.login
+  if (incierta(lg) || lg.status !== 200) para(COD.NO_CONCLUYENTE, `LOGIN: la cuenta de prueba no inicia sesion (${lg.red ? lg.motivo : lg.status})`)
+  const token = lg.json?.access_token
+  if (typeof token !== 'string' || !VISIBLE.test(token) || token.split('.').length !== 3) para(COD.NO_CONCLUYENTE, 'LOGIN: la respuesta no trae un JWT')
+  claves.jwt = token
   let carga
   try { carga = JSON.parse(Buffer.from(claves.jwt.split('.')[1], 'base64url').toString('utf8')) } catch { para(COD.NO_CONCLUYENTE, 'VINCULO: el JWT de prueba no se puede leer') }
   if (carga?.iss !== `https://${refProyecto}.supabase.co/auth/v1`) para(COD.NO_CUADRA, `VINCULO: el JWT de prueba no es del proyecto «${arg.proyecto}» (iss)`)
-  log(`VINCULO: ${arg.proyecto} · URL e iss cuadran`)
+  log(`VINCULO: ${arg.proyecto} · URL e iss cuadran (sesion de la cuenta de prueba iniciada; el JWT no se guarda)`)
 
-  const http = cliente({ url, claves, plazoMs })
   // 2 · CONTROLES POSITIVOS
   const s = await http.pide('anon', 'GET', '/auth/v1/settings')
   if (incierta(s) || s.status !== 200) para(COD.NO_CONCLUYENTE, `CONTROL: la clave publicable no vale (/auth/v1/settings: ${s.red ? s.motivo : s.status})`)
@@ -202,7 +276,6 @@ export async function principal(argv = process.argv.slice(2), env = process.env,
 
   // los diarios anteriores: si alguno tiene algo pendiente, SOLO se reconcilia
   // solo los diarios de ESTE proyecto (un diario de la rama no bloquea ni se reconcilia con las claves de produccion)
-  const previos = diarios(home).map(f => ({ f, ...estadoDiario(leeDiario(f)) })).filter(d => !(d.inicio?.proyecto && (d.inicio.proyecto !== arg.proyecto || d.inicio.ref !== refProyecto)))  // sin proyecto (mal formado): cuenta
   const conPendiente = previos.filter(d => d.pendientes.length)
   if (arg.modo === 'reconcilia' || conPendiente.length) {
     if (arg.modo !== 'reconcilia') log(`hay ${conPendiente.length} diario(s) con limpieza pendiente: este arranque SOLO reconcilia`)
@@ -365,6 +438,8 @@ async function limpia({ D, leeServ, lista, http, base, borraNoInciertas = true }
   for (const ruta of rutas) {
     const x = await leeServ(ruta)
     if (!x.existe) continue
+    // CORTESTOR5-03: esta lectura tambien es evidencia: si es EXACTAMENTE el contenido de un intento incierto, se apunta antes de borrar
+    for (const e of vivas) if (e.ruta === ruta && !e.observada && e.resultado !== 'definitivo-escrito' && e.resultado !== 'definitivo-rechazado' && e.sha && x.sha === e.sha) { apunta(D, { t: 'observada', id: e.id }); e.observada = true }
     apunta(D, { t: 'borrado', ruta, fase: 'intento' })
     const r = await http.pide('servidor', 'DELETE', `/storage/v1/object/${BUCKET}`, { json: { prefixes: [ruta] } })
     apunta(D, { t: 'borrado', ruta, fase: 'resultado', clase: clase(r) })
