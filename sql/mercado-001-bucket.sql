@@ -151,9 +151,19 @@
 --     con DEFAULT, restricciones, sus dos disparadores internos, su indice) sin
 --     disparadores propios, reglas, politicas ni dependencias de funciones u
 --     operadores que no sean del sistema. Si no: «superficie de storage NO
---     ACREDITADA …», antes del INSERT. El recuento de la condicion 1 no usa
---     indices. bucket_lifecycle_states entra en la ESTRUCTURA y en el LOCK (en
---     ACCESS SHARE: postgres solo tiene SELECT en ella).
+--     ACREDITADA …», antes del INSERT. Revisor r4q (R4Q-01): tambien sus
+--     ESTADISTICAS EXTENDIDAS (lo acreditado: ninguna) y, por pg_depend, nada
+--     de lo que depende de las tres tablas puede llamar a una funcion u
+--     operador que no sea del sistema. El recuento de la condicion 1 no usa
+--     indices, pero al planificarlo PostgreSQL evalua las expresiones de los
+--     indices y estadisticas de la tabla. bucket_lifecycle_states entra en la
+--     ESTRUCTURA y en el LOCK, solo en ACCESS SHARE (postgres solo tiene SELECT
+--     en ella), que NO frena un CREATE INDEX o CREATE STATISTICS de su dueño:
+--     por eso (R4Q-03) la huella de su superficie se vuelve a tomar despues del
+--     recuento y, si cambio, aborta. LIMITE: lo que esa pieza nueva ejecutara
+--     al planificar el recuento corrio una vez, en esta transaccion, que se
+--     deshace (lo no transaccional, como un nextval, no). Y NO cubre lo que un
+--     DELETE del bucket comprobaria en storage.s3_multipart_uploads(_parts).
 --   · EXPRESIONES (CTO 13-nov, orden 1-251; hallazgo del revisor interno del
 --     r4p): CHECK, DEFAULT, columnas generadas, indices de expresion o de
 --     predicado, tipos y dominios de storage.buckets y storage.objects, y lo
@@ -252,6 +262,8 @@ declare
   estructura_mal text;
   expresiones_no text;
   superficie_no text;
+  huella_lc_antes text;
+  huella_lc_despues text;
   creada jsonb;
 begin
   -- E2R2-01: contexto de resolucion fijo antes de inspeccionar nada; E2R2-02: esperas acotadas
@@ -268,8 +280,10 @@ begin
     lock table storage.buckets, storage.objects in share update exclusive mode;
     -- CTO 14-nov (orden 1-257): y la del ciclo de vida, que alcanzan el recuento y un CASCADE, en ACCESS SHARE: es el unico
     -- modo que permite el SELECT (en produccion postgres solo tiene SELECT en ella, s14e). Choca con todo lo que pide
-    -- ACCESS EXCLUSIVE (ALTER TABLE, DROP, CREATE POLICY o RULE, ATTACH); NO con CREATE INDEX ni CREATE TRIGGER (los
-    -- puede hacer solo su dueño, supabase_storage_admin): por eso el recuento no usa sus indices (ver la condicion 1)
+    -- ACCESS EXCLUSIVE (ALTER TABLE, DROP, CREATE POLICY o RULE, ATTACH); NO con CREATE INDEX, CREATE TRIGGER ni CREATE
+    -- STATISTICS (los puede hacer solo su dueño, supabase_storage_admin). El recuento no usa sus indices, pero el
+    -- planificador SI evalua las expresiones y predicados de todos ellos y de sus estadisticas: por eso la huella de la
+    -- superficie se vuelve a tomar despues del recuento y, si cambio, aborta (R4Q-03; ver el limite alli)
     lock table storage.bucket_lifecycle_states in access share mode;
   exception when lock_not_available then
     raise exception 'mercado-001: Storage ocupado: otra sesion cambia storage.buckets o storage.objects (no se pudo bloquear en 5 s: %); repite en un minuto; no se crea nada', sqlerrm;
@@ -853,7 +867,10 @@ xp_diferencias (seccion, objeto, difiere) as (
     from xp_acreditadas a where not exists (select 1 from xp_filas f where a.seccion operator(pg_catalog.=) f.seccion and a.objeto operator(pg_catalog.=) f.objeto and a.detalle operator(pg_catalog.=) f.detalle)
 ),
 -- CTO 14-nov (orden 1-257; Astra CORTESTOR1-01 y -02): LA SUPERFICIE. Lo que ejecutan el INSERT del bucket, el
--- centinela de la sonda, el recuento del ciclo de vida y un CASCADE futuro sin ser disparador ni expresion de la lista:
+-- centinela de la sonda y el recuento del ciclo de vida sin ser disparador ni expresion de la lista; y lo que alcanzaria
+-- en storage.bucket_lifecycle_states un DELETE del bucket (su CASCADE). NO cubre lo que ese DELETE comprobaria en
+-- storage.s3_multipart_uploads y storage.s3_multipart_uploads_parts (sus FK NO ACTION): mercado-001 no borra; un borrado
+-- futuro tendria que re-acreditarlas (la s14i las enseña):
 -- las clases de operadores de los indices (sus funciones de soporte, pg_amproc, y sus operadores, pg_amop) y las
 -- colaciones. Regla general, sin medir: en storage.buckets, storage.objects y storage.bucket_lifecycle_states todo eso
 -- tiene que ser DEL SISTEMA (oid < FirstNormalObjectId, 16384: lo de initdb); y la colacion de cada columna, por su
@@ -974,6 +991,21 @@ sp_problemas (tabla, objeto, difiere) as (
          or (d.classid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid and d.objid operator(pg_catalog.=) any (array(select i.indexrelid from pg_catalog.pg_index i where i.indrelid operator(pg_catalog.=) r.oid)))
    where r.tabla operator(pg_catalog.=) 'bucket_lifecycle_states'
      and d.refclassid operator(pg_catalog.=) any (array['pg_catalog.pg_proc'::pg_catalog.regclass, 'pg_catalog.pg_operator'::pg_catalog.regclass]::pg_catalog.oid[]) and d.refobjid operator(pg_catalog.>=) '16384'::pg_catalog.oid
+  union all
+  -- 5 (revisor r4q, R4Q-01) las ESTADISTICAS EXTENDIDAS de las tres tablas: el planificador pliega sus expresiones (y
+  --   ejecuta sus funciones) en cualquier consulta sobre la tabla, sin ANALYZE. Lo acreditado: NINGUNA
+  select r.tabla, pg_catalog.concat('estadistica ', s.stxnamespace::pg_catalog.regnamespace::text, '.', s.stxname),
+         pg_catalog.concat('no se acredita ninguna: ', pg_catalog.pg_get_statisticsobjdef(s.oid))
+    from sp_rel r join pg_catalog.pg_statistic_ext s on s.stxrelid operator(pg_catalog.=) r.oid
+  union all
+  -- 6 (R4Q-01, red general) lo que depende de una de las tres tablas (restricciones, DEFAULT, indices y estadisticas) y
+  --   llama a una funcion u operador que no es del sistema, por pg_depend
+  select r.tabla, pg_catalog.concat('depende de la tabla: ', pg_catalog.pg_describe_object(d1.classid, d1.objid, 0)),
+         pg_catalog.concat('llama a ', pg_catalog.pg_describe_object(d2.refclassid, d2.refobjid, 0), ', que no es del sistema')
+    from sp_rel r join pg_catalog.pg_depend d1 on d1.refclassid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid and d1.refobjid operator(pg_catalog.=) r.oid
+         join pg_catalog.pg_depend d2 on d2.classid operator(pg_catalog.=) d1.classid and d2.objid operator(pg_catalog.=) d1.objid
+   where d1.classid operator(pg_catalog.=) any (array['pg_catalog.pg_constraint'::pg_catalog.regclass, 'pg_catalog.pg_attrdef'::pg_catalog.regclass, 'pg_catalog.pg_class'::pg_catalog.regclass, 'pg_catalog.pg_statistic_ext'::pg_catalog.regclass]::pg_catalog.oid[])
+     and d2.refclassid operator(pg_catalog.=) any (array['pg_catalog.pg_proc'::pg_catalog.regclass, 'pg_catalog.pg_operator'::pg_catalog.regclass]::pg_catalog.oid[]) and d2.refobjid operator(pg_catalog.>=) '16384'::pg_catalog.oid
 ),
 -- lo que no es un disparador de la lista y tampoco se acredita: (tabla, objeto, difiere)
 otros as (
@@ -1033,6 +1065,17 @@ select 'superficie', p.tabla || ' · ' || p.objeto, p.difiere from sp_problemas 
   if superficie_no is not null then
     raise exception 'mercado-001: superficie de storage NO ACREDITADA: %. Su detalle, en s14; re-acreditar con el CTO; no se crea nada', superficie_no;
   end if;
+  -- R4Q-03 (revisor r4q): la HUELLA de la superficie de bucket_lifecycle_states (indices con sus clases y colaciones,
+  -- estadisticas, disparadores, reglas, politicas y restricciones) tal como la acaban de acreditar las guardas; se vuelve
+  -- a tomar DESPUES del recuento: el ACCESS SHARE no frena un CREATE INDEX ni un CREATE STATISTICS de su dueño
+  select pg_catalog.md5(pg_catalog.concat_ws(' ¦ ',
+    (select pg_catalog.string_agg(pg_catalog.concat(pg_catalog.pg_get_indexdef(i.indexrelid), '/', i.indclass::pg_catalog.text, '/', i.indcollation::pg_catalog.text), ' ; ' order by i.indexrelid) from pg_catalog.pg_index i where i.indrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
+    (select pg_catalog.string_agg(pg_catalog.pg_get_statisticsobjdef(s.oid), ' ; ' order by s.oid) from pg_catalog.pg_statistic_ext s where s.stxrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
+    (select pg_catalog.string_agg(pg_catalog.concat(g.tgname, '/', g.tgfoid::pg_catalog.text, '/', g.tgenabled::pg_catalog.text), ' ; ' order by g.oid) from pg_catalog.pg_trigger g where g.tgrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
+    (select pg_catalog.string_agg(w.rulename::pg_catalog.text, ' ; ' order by w.oid) from pg_catalog.pg_rewrite w where w.ev_class operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
+    (select pg_catalog.string_agg(p.polname::pg_catalog.text, ' ; ' order by p.oid) from pg_catalog.pg_policy p where p.polrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
+    (select pg_catalog.string_agg(pg_catalog.concat(k.conname, '/', pg_catalog.pg_get_constraintdef(k.oid)), ' ; ' order by k.oid) from pg_catalog.pg_constraint k where k.conrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states'))))
+    into huella_lc_antes;
 
   select * into b from storage.buckets where id = 'mercado' or name = 'mercado' limit 1;
   if found then
@@ -1067,10 +1110,26 @@ select 'superficie', p.tabla || ' · ' || p.objeto, p.difiere from sp_problemas 
     raise exception 'mercado-001: % no puede leer storage.bucket_lifecycle_states (SELECT): no se puede comprobar el ciclo de vida del bucket; no se crea nada', current_user;
   end if;
   -- CTO 14-nov (Astra CORTESTOR1-01): el recuento NO usa los indices de la tabla (ni sus clases de operadores): la
-  -- expresion (bucket_id || '') no es indexable, asi que es un recorrido de la tabla con textcat y texteq del sistema
+  -- expresion (bucket_id || '') no es indexable, asi que es un recorrido de la tabla con textcat y texteq del sistema.
+  -- Ojo (revisor r4q, R4Q-03): al planificarlo, PostgreSQL SI evalua las expresiones y predicados constantes de los
+  -- indices y de las estadisticas de la tabla; lo que habia lo acreditaron las guardas y lo que entre ahora lo ve la huella
   execute 'select pg_catalog.count(*) from storage.bucket_lifecycle_states where (bucket_id operator(pg_catalog.||) '''') operator(pg_catalog.=) $1' into k using 'mercado';
   if k operator(pg_catalog.<>) 0 then
     raise exception 'mercado-001: el bucket mercado tiene % filas en storage.bucket_lifecycle_states tras el INSERT (se esperaban 0: CTO 12-nov, condicion 1); no se crea nada', k;
+  end if;
+  -- R4Q-03: la misma huella, despues del recuento. Si otra sesion cambio la superficie de bucket_lifecycle_states entre las
+  -- guardas y el recuento, aborta: no se deja aplicada (LIMITE: lo que el planificador del recuento ya ejecuto de esa pieza
+  -- nueva corrio una vez, dentro de esta transaccion, que se deshace; lo que no es transaccional no se deshace)
+  select pg_catalog.md5(pg_catalog.concat_ws(' ¦ ',
+    (select pg_catalog.string_agg(pg_catalog.concat(pg_catalog.pg_get_indexdef(i.indexrelid), '/', i.indclass::pg_catalog.text, '/', i.indcollation::pg_catalog.text), ' ; ' order by i.indexrelid) from pg_catalog.pg_index i where i.indrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
+    (select pg_catalog.string_agg(pg_catalog.pg_get_statisticsobjdef(s.oid), ' ; ' order by s.oid) from pg_catalog.pg_statistic_ext s where s.stxrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
+    (select pg_catalog.string_agg(pg_catalog.concat(g.tgname, '/', g.tgfoid::pg_catalog.text, '/', g.tgenabled::pg_catalog.text), ' ; ' order by g.oid) from pg_catalog.pg_trigger g where g.tgrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
+    (select pg_catalog.string_agg(w.rulename::pg_catalog.text, ' ; ' order by w.oid) from pg_catalog.pg_rewrite w where w.ev_class operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
+    (select pg_catalog.string_agg(p.polname::pg_catalog.text, ' ; ' order by p.oid) from pg_catalog.pg_policy p where p.polrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
+    (select pg_catalog.string_agg(pg_catalog.concat(k.conname, '/', pg_catalog.pg_get_constraintdef(k.oid)), ' ; ' order by k.oid) from pg_catalog.pg_constraint k where k.conrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states'))))
+    into huella_lc_despues;
+  if huella_lc_despues is distinct from huella_lc_antes then
+    raise exception 'mercado-001: storage.bucket_lifecycle_states cambio durante mercado-001 (indices, estadisticas, disparadores, reglas, politicas o restricciones): otra sesion la toco entre las guardas y el recuento; no se crea nada; repite y mira la s14';
   end if;
 
   -- CAPA 2: sonda con un centinela que se deshace

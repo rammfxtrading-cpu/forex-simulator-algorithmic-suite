@@ -627,7 +627,10 @@ xp_diferencias (seccion, objeto, difiere) as (
     from xp_acreditadas a where not exists (select 1 from xp_filas f where a.seccion operator(pg_catalog.=) f.seccion and a.objeto operator(pg_catalog.=) f.objeto and a.detalle operator(pg_catalog.=) f.detalle)
 ),
 -- CTO 14-nov (orden 1-257; Astra CORTESTOR1-01 y -02): LA SUPERFICIE. Lo que ejecutan el INSERT del bucket, el
--- centinela de la sonda, el recuento del ciclo de vida y un CASCADE futuro sin ser disparador ni expresion de la lista:
+-- centinela de la sonda y el recuento del ciclo de vida sin ser disparador ni expresion de la lista; y lo que alcanzaria
+-- en storage.bucket_lifecycle_states un DELETE del bucket (su CASCADE). NO cubre lo que ese DELETE comprobaria en
+-- storage.s3_multipart_uploads y storage.s3_multipart_uploads_parts (sus FK NO ACTION): mercado-001 no borra; un borrado
+-- futuro tendria que re-acreditarlas (la s14i las enseña):
 -- las clases de operadores de los indices (sus funciones de soporte, pg_amproc, y sus operadores, pg_amop) y las
 -- colaciones. Regla general, sin medir: en storage.buckets, storage.objects y storage.bucket_lifecycle_states todo eso
 -- tiene que ser DEL SISTEMA (oid < FirstNormalObjectId, 16384: lo de initdb); y la colacion de cada columna, por su
@@ -748,6 +751,21 @@ sp_problemas (tabla, objeto, difiere) as (
          or (d.classid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid and d.objid operator(pg_catalog.=) any (array(select i.indexrelid from pg_catalog.pg_index i where i.indrelid operator(pg_catalog.=) r.oid)))
    where r.tabla operator(pg_catalog.=) 'bucket_lifecycle_states'
      and d.refclassid operator(pg_catalog.=) any (array['pg_catalog.pg_proc'::pg_catalog.regclass, 'pg_catalog.pg_operator'::pg_catalog.regclass]::pg_catalog.oid[]) and d.refobjid operator(pg_catalog.>=) '16384'::pg_catalog.oid
+  union all
+  -- 5 (revisor r4q, R4Q-01) las ESTADISTICAS EXTENDIDAS de las tres tablas: el planificador pliega sus expresiones (y
+  --   ejecuta sus funciones) en cualquier consulta sobre la tabla, sin ANALYZE. Lo acreditado: NINGUNA
+  select r.tabla, pg_catalog.concat('estadistica ', s.stxnamespace::pg_catalog.regnamespace::text, '.', s.stxname),
+         pg_catalog.concat('no se acredita ninguna: ', pg_catalog.pg_get_statisticsobjdef(s.oid))
+    from sp_rel r join pg_catalog.pg_statistic_ext s on s.stxrelid operator(pg_catalog.=) r.oid
+  union all
+  -- 6 (R4Q-01, red general) lo que depende de una de las tres tablas (restricciones, DEFAULT, indices y estadisticas) y
+  --   llama a una funcion u operador que no es del sistema, por pg_depend
+  select r.tabla, pg_catalog.concat('depende de la tabla: ', pg_catalog.pg_describe_object(d1.classid, d1.objid, 0)),
+         pg_catalog.concat('llama a ', pg_catalog.pg_describe_object(d2.refclassid, d2.refobjid, 0), ', que no es del sistema')
+    from sp_rel r join pg_catalog.pg_depend d1 on d1.refclassid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid and d1.refobjid operator(pg_catalog.=) r.oid
+         join pg_catalog.pg_depend d2 on d2.classid operator(pg_catalog.=) d1.classid and d2.objid operator(pg_catalog.=) d1.objid
+   where d1.classid operator(pg_catalog.=) any (array['pg_catalog.pg_constraint'::pg_catalog.regclass, 'pg_catalog.pg_attrdef'::pg_catalog.regclass, 'pg_catalog.pg_class'::pg_catalog.regclass, 'pg_catalog.pg_statistic_ext'::pg_catalog.regclass]::pg_catalog.oid[])
+     and d2.refclassid operator(pg_catalog.=) any (array['pg_catalog.pg_proc'::pg_catalog.regclass, 'pg_catalog.pg_operator'::pg_catalog.regclass]::pg_catalog.oid[]) and d2.refobjid operator(pg_catalog.>=) '16384'::pg_catalog.oid
 ),
 -- lo que no es un disparador de la lista y tampoco se acredita: (tabla, objeto, difiere)
 otros as (
@@ -843,9 +861,9 @@ cer_def as (
 )
 select seccion, objeto, detalle from (
   select 1 o, 1 s, 'bucket' seccion, b.id objeto,
-         'public=' || b.public || ' · file_size_limit=' || coalesce(b.file_size_limit::text, '-') || ' · allowed_mime_types=' || coalesce(b.allowed_mime_types::text, '-')
-         || ' · objetos=' || (select count(*) from storage.objects x where x.bucket_id = b.id)
-         || ' · bytes=' || (select coalesce(sum((x.metadata ->> 'size')::bigint), 0) from storage.objects x where x.bucket_id = b.id) detalle
+         'public=' || b.public::text || ' · file_size_limit=' || coalesce(b.file_size_limit::text, '-') || ' · allowed_mime_types=' || coalesce(b.allowed_mime_types::text, '-')
+         || ' · objetos=' || (select count(*) from storage.objects x where x.bucket_id = b.id)::text
+         || ' · bytes=' || (select coalesce(sum((x.metadata ->> 'size')::bigint), 0) from storage.objects x where x.bucket_id = b.id)::text detalle
     from storage.buckets b
   union all
   select 1, 1, 'bucket', 'mercado', 'NO EXISTE' where not exists (select 1 from storage.buckets where id = 'mercado' or name = 'mercado')
@@ -882,9 +900,9 @@ select seccion, objeto, detalle from (
                        or exists (select 1 from pg_catalog.pg_type y where y.typnamespace = 'public'::pg_catalog.regnamespace and y.typname in ('mercado_cerrojo', '_mercado_cerrojo'))
                      then 'NO EXISTE, pero el nombre esta OCUPADO (indice o tipo): mercado-000 abortaria'
                      else 'NO EXISTE (mercado-000 sin aplicar); el nombre esta libre' end
-              else (select 'rls=' || c.relrowsecurity || ' · politicas=' || (select count(*) from pg_catalog.pg_policy p where p.polrelid = c.oid)
-                           || ' · disparadores=' || (select count(*) from pg_catalog.pg_trigger g where g.tgrelid = c.oid and not g.tgisinternal)
-                           || ' · reglas=' || (select count(*) from pg_catalog.pg_rewrite w where w.ev_class = c.oid)
+              else (select 'rls=' || c.relrowsecurity::text || ' · politicas=' || (select count(*) from pg_catalog.pg_policy p where p.polrelid = c.oid)::text
+                           || ' · disparadores=' || (select count(*) from pg_catalog.pg_trigger g where g.tgrelid = c.oid and not g.tgisinternal)::text
+                           || ' · reglas=' || (select count(*) from pg_catalog.pg_rewrite w where w.ev_class = c.oid)::text
                            || ' · permisos=' || coalesce(k.permisos, '-')
                            || ' · efectivos: ' || k.efectivos
                            || ' · dueño=' || c.relowner::pg_catalog.regrole::text
@@ -928,7 +946,7 @@ select seccion, objeto, detalle from (
                       || '): mercado-000 abortaria (no se les revoca a ciegas); PARAR (E2R4-01)'
                  else '' end
   union all
-  select 2, 1, 'rls', 'storage.objects', 'rls=' || c.relrowsecurity from pg_catalog.pg_class c where c.oid = pg_catalog.to_regclass('storage.objects')
+  select 2, 1, 'rls', 'storage.objects', 'rls=' || c.relrowsecurity::text from pg_catalog.pg_class c where c.oid = pg_catalog.to_regclass('storage.objects')
   union all
   -- CTO 13-nov (orden 1-251, ronda 2 del revisor): la ESTRUCTURA de las dos tablas (la misma expresion que mercado-001):
   -- tabla normal, no particion, metodo heap y sin herencia; si no, PARAR
@@ -946,8 +964,8 @@ select seccion, objeto, detalle from (
   union all
   -- y la RLS de storage.buckets con sus politicas (informacion: mercado-001 exige superusuario o BYPASSRLS antes del INSERT,
   -- asi que no se evaluan; quien corre esta consulta, tambien)
-  select 2, 1, 'rls', 'storage.buckets', 'rls=' || c.relrowsecurity || ' · forzada=' || c.relforcerowsecurity
-         || ' · politicas=' || (select pg_catalog.count(*) from pg_catalog.pg_policy p where p.polrelid operator(pg_catalog.=) c.oid)
+  select 2, 1, 'rls', 'storage.buckets', pg_catalog.concat('rls=', c.relrowsecurity::text, ' · forzada=', c.relforcerowsecurity::text,
+         ' · politicas=', (select pg_catalog.count(*) from pg_catalog.pg_policy p where p.polrelid operator(pg_catalog.=) c.oid)::text)
     from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) pg_catalog.to_regclass('storage.buckets')
   union all
   select 2, 1, 'politica-buckets', p.polname::text,
@@ -1018,8 +1036,8 @@ select seccion, objeto, detalle from (
     from fijadas j where j.acreditado
   union all
   select 2, 2, 'disparador', '(internos)',
-         'storage.objects: ' || (select count(*) from internos where tabla = 'objects') || ' · storage.buckets: ' || (select count(*) from internos where tabla = 'buckets')
-         || ' · acreditados: ' || (select count(*) from internos_veredicto where acreditado) || ' de ' || (select count(*) from internos_acreditados)
+         'storage.objects: ' || (select count(*) from internos where tabla = 'objects')::text || ' · storage.buckets: ' || (select count(*) from internos where tabla = 'buckets')::text
+         || ' · acreditados: ' || (select count(*) from internos_veredicto where acreditado)::text || ' de ' || (select count(*) from internos_acreditados)::text
          || case when exists (select 1 from internos_veredicto where not acreditado) or exists (select 1 from internos_cuenta where n <> 1)
                  then ': NO ACREDITADOS (lista exacta de la s14e del 16-oct y la s14 del 12-nov); PARAR' else ': la lista exacta (s14e del 16-oct; CTO 12-nov, s14 y s14e del 12-nov)' end
   union all
@@ -1031,7 +1049,7 @@ select seccion, objeto, detalle from (
   select 2, 5, 'superficie', 'storage.' || p.tabla || ' · ' || p.objeto, 'NO ACREDITADA (difiere: ' || p.difiere || ')' from sp_problemas p
   union all
   select 2, 6, 'superficie', '(resumen)',
-         (select count(*) from sp_problemas)::text || ' problemas · clases de operadores, sus funciones y operadores y colaciones de los indices de storage.buckets, storage.objects y storage.bucket_lifecycle_states, del sistema; colacion de las columnas, pg_catalog."default"; storage.bucket_lifecycle_states, ' || (select count(*) from sp_lc_filas) || ' piezas, ' || (select count(*) from sp_lc_acreditadas) || ' en la lista (s14e)'
+         pg_catalog.concat((select pg_catalog.count(*) from sp_problemas)::text, ' problemas · clases de operadores, sus funciones y operadores, colaciones y estadisticas de storage.buckets, storage.objects y storage.bucket_lifecycle_states, del sistema; colacion de las columnas, pg_catalog."default"; storage.bucket_lifecycle_states, ', (select pg_catalog.count(*) from sp_lc_filas)::text, ' piezas, ', (select pg_catalog.count(*) from sp_lc_acreditadas)::text, ' en la lista (s14e)')
          || case when exists (select 1 from sp_problemas) then ': NO ACREDITADA; PARAR' else ': acreditada (CTO 14-nov)' end
   union all
   -- CTO 13-nov (orden 1-251): las expresiones (CHECK, DEFAULT, generadas, indices, tipos, dominios y lo que llaman) por
@@ -1039,8 +1057,8 @@ select seccion, objeto, detalle from (
   select 2, 5, 'expresion', x.seccion || ' · ' || x.objeto, 'NO ACREDITADA (difiere: ' || x.difiere || ')' from xp_diferencias x
   union all
   select 2, 6, 'expresion', '(resumen)',
-         (select count(*) from xp_filas)::text || ' piezas medidas (tablas, columnas, restricciones, indices, tipos, dominios y lo que llaman) · en la lista: '
-         || (select count(*) from xp_acreditadas) || ' · diferencias: ' || (select count(*) from xp_diferencias)
+         pg_catalog.concat((select pg_catalog.count(*) from xp_filas)::text, ' piezas medidas (tablas, columnas, restricciones, indices, tipos, dominios y lo que llaman) · en la lista: ',
+           (select pg_catalog.count(*) from xp_acreditadas)::text, ' · diferencias: ', (select pg_catalog.count(*) from xp_diferencias)::text)
          || case when exists (select 1 from xp_diferencias) then ': NO ACREDITADAS (lista exacta de la s14h del 13-nov); PARAR' else ': la lista exacta de la s14h (CTO 13-nov)' end
   union all
   -- el cuerpo de cada funcion NO acreditada que dispara un disparador de storage.buckets (CTO 14-oct), linea a linea
@@ -1052,10 +1070,10 @@ select seccion, objeto, detalle from (
          pg_catalog.regexp_split_to_table(coalesce(x.prosrc, ''), E'\n') with ordinality c(linea, i)
   union all
   select 2, 2, 'disparador', '(resumen)',
-         'storage.objects: ' || count(*) filter (where v.tgrelid = pg_catalog.to_regclass('storage.objects'))
-         || ' (' || count(*) filter (where v.tgrelid = pg_catalog.to_regclass('storage.objects') and v.tgtype & 1 = 0) || ' por sentencia)'
-         || ' · storage.buckets: ' || count(*) filter (where v.tgrelid = pg_catalog.to_regclass('storage.buckets'))
-         || ' · sin acreditar: ' || (count(*) filter (where not v.acreditado) + (select count(*) from faltan) + (select count(*) from otros))
+         'storage.objects: ' || (count(*) filter (where v.tgrelid = pg_catalog.to_regclass('storage.objects')))::text
+         || ' (' || (count(*) filter (where v.tgrelid = pg_catalog.to_regclass('storage.objects') and v.tgtype & 1 = 0))::text || ' por sentencia)'
+         || ' · storage.buckets: ' || (count(*) filter (where v.tgrelid = pg_catalog.to_regclass('storage.buckets')))::text
+         || ' · sin acreditar: ' || (count(*) filter (where not v.acreditado) + (select count(*) from faltan) + (select count(*) from otros))::text
          || case when count(*) filter (where not v.acreditado) + (select count(*) from faltan) + (select count(*) from otros) > 0
                  then ': la sonda y el INSERT del bucket de mercado-001 los disparan; PARAR hasta que el CTO acredite cada uno como estandar de Supabase y sin efectos externos'
                  else ': todos acreditados por el CTO (s14b y s14c del 14-oct; s14, s14b, s14c y s14e del 12-nov)' end
@@ -1075,8 +1093,8 @@ select seccion, objeto, detalle from (
   union all
   select 3, 4, 'escritura', '(ninguna)', 'ninguna politica UPDATE/DELETE/ALL aplicable a anon, authenticated o public' where not exists (select 1 from escritura)
   union all
-  select 4, 1, 'mercado', split_part(m.name, '/', 2), 'trozos=' || count(*) filter (where m.name ~ '\.bin\.br$') || ' · bytes=' || sum(m.bytes) filter (where m.name ~ '\.bin\.br$')
-         || ' · manifiestos=' || count(*) filter (where m.name ~ '/manifiestos/')
+  select 4, 1, 'mercado', split_part(m.name, '/', 2), 'trozos=' || (count(*) filter (where m.name ~ '\.bin\.br$'))::text || ' · bytes=' || (sum(m.bytes) filter (where m.name ~ '\.bin\.br$'))::text
+         || ' · manifiestos=' || (count(*) filter (where m.name ~ '/manifiestos/'))::text
     from m where m.name ~ '^v1/[A-Z]{6}/' group by split_part(m.name, '/', 2)
   union all
   select 4, 1, 'mercado', 'puntero', coalesce((select 'v1/actual.json · actualizado ' || to_char(m.updated_at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS') || ' UTC' from m where m.name = 'v1/actual.json'), 'no hay')

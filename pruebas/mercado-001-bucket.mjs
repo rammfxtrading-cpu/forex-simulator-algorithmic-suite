@@ -59,6 +59,8 @@
  *  20 CTO 13-nov (ronda 2 del revisor): particiones y herencia, y BYPASSRLS antes del INSERT (RLS de storage.buckets)
  *  22 CTO 14-nov (orden 1-257; Astra CORTESTOR1-01 y -02): la superficie del recuento y del CASCADE (clases de operadores
  *     y colaciones del sistema, bucket_lifecycle_states contra la s14e) y la colacion por identidad, con sus contrapruebas
+ *  23 revisor r4q: estadisticas extendidas (R4Q-01), operadores de public en s14/s14h (R4Q-02), la carrera del recuento
+ *     (R4Q-03, huella), las ramas amproc/amop/metodo y el LOCK de bucket_lifecycle_states por comportamiento (R4Q-05)
  *  21 CTO 13-nov (ronda 3 del revisor, orden 1-255): el LOCK (SHARE UPDATE EXCLUSIVE) cierra la ventana entre comprobar y
  *     usar (dos sesiones), las subidas no esperan, «Storage ocupado» a los 5 s, y la duracion medida del LOCK al COMMIT
  */
@@ -1384,13 +1386,15 @@ create function storage.efecto_def() returns int language plpgsql as $f$ begin p
       }
       {
         // control del oraculo del efecto: con el aborto de expresiones movido DESPUES del INSERT (mutante), el efecto SI sube
-        const ini = M1.indexOf('  -- EXPRESIONES (CTO 13-nov, orden 1-251)'), fin_ = M1.indexOf('  end if;\n', ini) + '  end if;\n'.length
-        const guarda = M1.slice(ini, fin_), sinG = M1.slice(0, ini) + M1.slice(fin_)
+        // (revisor r4q: la red de dependencias de la superficie ve tambien el ataque; la base de este control no la tiene)
+        const M1b = M1.replace(/    raise exception 'mercado-001: superficie de storage NO ACREDITADA[^\n]*\n/, '    null;\n')
+        const ini = M1b.indexOf('  -- EXPRESIONES (CTO 13-nov, orden 1-251)'), fin_ = M1b.indexOf('  end if;\n', ini) + '  end if;\n'.length
+        const guarda = M1b.slice(ini, fin_), sinG = M1b.slice(0, ini) + M1b.slice(fin_)
         const ancla = "    insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values ('mercado', 'mercado', false, 5242880, null);\n"
         const tras = sinG.replace(ancla, ancla + guarda)
         for (const [que, extra] of [['CHECK', `${EFECTO}\nalter table storage.buckets add constraint ataque_check check (storage.efecto(id));`], ['DEFAULT', `${EFECTO}\nalter table storage.buckets add column ataque int default storage.efecto_def();`]]) {
           const d = montaT(extra), e0 = efectoDe(d), r = pg.psql(tras, d), e1 = efectoDe(d)
-          ver(`control: con el aborto de expresiones tras el INSERT (mutante), el ataque ${que} aborta igual pero su funcion SI corre (el oraculo lo distingue: ${e0} → ${e1})`, ini > 0 && tras.length === M1.length && !r.ok && /expresiones de storage NO ACREDITADAS/.test(r.err) && e1 !== e0, err1(r))
+          ver(`control: con el aborto de expresiones tras el INSERT (mutante), el ataque ${que} aborta igual pero su funcion SI corre (el oraculo lo distingue: ${e0} → ${e1})`, ini > 0 && M1b !== M1 && tras.length === M1b.length && !r.ok && /expresiones de storage NO ACREDITADAS/.test(r.err) && e1 !== e0, err1(r))
         }
       }
       ver('control: el testigo (sin columna de mas) ve el INSERT: con el montaje de produccion mercado-001 aplica y el testigo lo cuenta', (() => { const d = montaT(''); ultimo.set(d, M1); return !sinInsert(d) && pg.psql(M1, d).ok })())
@@ -1557,6 +1561,107 @@ drop trigger enforce_bucket_name_length_trigger on storage.buckets; alter table 
       }
       oraculo('SUPERF', 'la superficie esta dentro del bloque compartido (una vez en cada fichero)', ['sp_problemas (tabla, objeto, difiere) as (', 'sp_lc_acreditadas (seccion, objeto, detalle) as (values'].every(x => M1.split(x).length === 2 && S14.split(x).length === 2 && M1.slice(M1.indexOf('-- >>> acreditados'), M1.indexOf('-- <<< acreditados')).includes(x)))
       oraculo('SUPERF', 'el recuento del ciclo de vida no es indexable y bucket_lifecycle_states entra en el LOCK (ACCESS SHARE)', M1.includes("where (bucket_id operator(pg_catalog.||) '''') operator(pg_catalog.=) $1") && M1.includes('lock table storage.bucket_lifecycle_states in access share mode;'))
+    }
+    titulo('23 · revisor r4q: estadisticas extendidas, operadores de public, la carrera del recuento y las ramas de la superficie')
+    {
+      const RV = `create sequence public.rv_calls; grant usage on sequence public.rv_calls to public;
+create function public.rv_f() returns text language plpgsql immutable as $$ begin perform pg_catalog.nextval('public.rv_calls'); return ''; end $$;`
+      const rv = d => pg.psql(`select last_value || ':' || is_called from public.rv_calls`, d).out
+      const reinicia = d => pg.psql('alter sequence public.rv_calls restart with 1', d)
+      const sesionB = (db, texto) => new Promise(ok => {
+        const f = path.join(pg.dir, `b23-${db}-${Math.random().toString(36).slice(2)}.sql`); writeFileSync(f, texto)
+        const p = spawn(path.join(BIN, 'psql'), ['-h', pg.dir, '-p', pg.puerto, '-U', 'postgres', '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-d', db, '-f', f], { env: { PATH: process.env.PATH, LC_ALL: 'en_US.UTF-8', LANG: 'en_US.UTF-8' } })
+        let err = '', out = ''; p.stderr.on('data', x => { err += x }); p.stdout.on('data', x => { out += x }); p.on('close', c => ok({ ok: c === 0, err, out }))
+      })
+      // R4Q-01 · la estadistica extendida con una funcion ajena, en cada una de las tres tablas
+      for (const [tabla, col] of [['buckets', 'name'], ['objects', 'name'], ['bucket_lifecycle_states', 'bucket_id']]) {
+        const d = montaT(`${RV}\ncreate statistics storage.rv_st on (${col} || public.rv_f()) from storage.${tabla};\nalter statistics storage.rv_st owner to supabase_storage_admin;`)
+        const a = estado(d); reinicia(d)
+        const r = pg.psql(`begin;\n${M1}\ncommit;`, d), c = rv(d)
+        oraculo('R4Q-01', `estadistica extendida con una funcion ajena en storage.${tabla}: mercado-001 aborta antes del INSERT «superficie … estadistica storage.rv_st (difiere: no se acredita ninguna …)» y la funcion no corre (${c}); nada cambia`,
+          !r.ok && r.err.includes(`mercado-001: superficie de storage NO ACREDITADA: `) && r.err.includes(`${tabla} · estadistica storage.rv_st (difiere: no se acredita ninguna: CREATE STATISTICS storage.rv_st`) && r.err.includes('llama a function public.rv_f(), que no es del sistema') && c === '1:false' && sinInsert(d) && estado(d) === a, err1(r).slice(0, 400))
+        reinicia(d)
+        const q = pg.psql(`begin;\n${S14}\nrollback;`, d)
+        oraculo('R4Q-01', `s14 con esa estadistica en storage.${tabla}: «superficie … NO ACREDITADA» y PARAR`, q.ok && new RegExp(`^superficie\\|storage\\.${tabla} · estadistica storage\\.rv_st\\|NO ACREDITADA`, 'm').test(q.out) && /^superficie\|\(resumen\)\|.*: NO ACREDITADA; PARAR$/m.test(q.out), q.out.split('\n').filter(l => l.startsWith('superficie|')).join(' / ').slice(0, 400) || q.err.slice(0, 300))
+      }
+      // R4Q-02 · operadores de coincidencia exacta en public (>=(oid,integer) y ||(text,bigint)) que cuentan sus llamadas, y
+      // el search_path del editor: la s14 y la s14h, pegadas tal cual (sin READ ONLY), no los llaman
+      {
+        const OPS = `create sequence public.rv_calls; grant usage on sequence public.rv_calls to public;
+create function public.rv_ge(oid, integer) returns boolean language plpgsql as $$ begin perform pg_catalog.nextval('public.rv_calls'); return $1 operator(pg_catalog.>=) $2::oid; end $$;
+create operator public.>= (leftarg = oid, rightarg = integer, function = public.rv_ge);
+create function public.rv_cat(text, bigint) returns text language plpgsql as $$ begin perform pg_catalog.nextval('public.rv_calls'); return $1 operator(pg_catalog.||) $2::text; end $$;
+create operator public.|| (leftarg = text, rightarg = bigint, function = public.rv_cat);`
+        const S14H = lee('sql/consultas/s14h-expresiones-storage.sql')
+        const d = montaT(OPS)
+        const ctl = pg.psql(`set search_path = "$user", public, extensions;\nselect 'x' || 3::bigint;`, d), e0 = rv(d)
+        ver(`control: con el search_path del editor, text || bigint llama al operador de public (${e0})`, ctl.ok && e0 === '1:true', ctl.err)
+        for (const [nombre, texto] of [['s14', S14], ['s14h', S14H]]) {
+          reinicia(d)
+          const r = pg.psql(`set search_path = "$user", public, extensions;\n${texto}`, d), e = rv(d)
+          oraculo('R4Q-02', `${nombre} pegada tal cual con los operadores exactos de public y el search_path del editor: acaba en FIN y no los llama (${e})`, r.ok && new RegExp(`FIN\\|${nombre}\\|consulta$`).test(r.out.trim()) && e === '1:false', r.err.slice(0, 200))
+        }
+      }
+      // R4Q-03 · la carrera del ACCESS SHARE: A (mercado-001 con una pausa de prueba justo antes del recuento) y B (a los
+      // 0,7 s, un CREATE INDEX en bucket_lifecycle_states con un predicado que llama a una funcion ajena; no espera)
+      {
+        const ANCLA = '  -- CICLO DE VIDA (CTO 12-nov, orden 1-248, condicion 1)'
+        const M1p = M1.replace(ANCLA, '  perform pg_catalog.pg_sleep(3);\n' + ANCLA)
+        ver('control: el mutante de prueba solo añade la pausa, tras las guardas y antes del recuento', M1.split(ANCLA).length === 2 && M1p.length > M1.length)
+        const d = montaT(RV), a = estado(d)
+        const pB = sesionB(d, `select pg_sleep(0.7);\nset lock_timeout = '2s';\ncreate index rv_i on storage.bucket_lifecycle_states (claim_id) where public.rv_f() = '';`)
+        await new Promise(r => setTimeout(r, 100))
+        const rA = pg.psql(`begin;\n${M1p}\ncommit;`, d)
+        const rB = await pB
+        ver('control: la sesion B entra (CREATE INDEX no choca con el ACCESS SHARE)', rB.ok, rB.err.slice(0, 200))
+        oraculo('R4Q-03', 'un CREATE INDEX concurrente en bucket_lifecycle_states entre las guardas y el recuento: mercado-001 lo ve en la huella y aborta «… cambio durante mercado-001 …»; el bucket no queda', !rA.ok && /mercado-001: storage\.bucket_lifecycle_states cambio durante mercado-001/.test(rA.err) && estado(d) === a, err1(rA).slice(0, 300))
+      }
+      // R4Q-05 · las ramas metodo de acceso, funciones de soporte (pg_amproc) y operadores (pg_amop) de la superficie, cada
+      // una con un caso que solo ella ve: con la rama quitada (mutante de prueba), mercado-001 ya no aborta por eso
+      {
+        const quita = (m, re) => { const x = m.replace(re, ''); return x === m ? null : x }
+        const RAMA = {
+          amproc: /  select c\.tabla, pg_catalog\.concat\('indice ', c\.indice\), pg_catalog\.concat\('funcion de soporte que no es del sistema[^\n]*\n[^\n]*\n  union all\n/,
+          amop: /  select c\.tabla, pg_catalog\.concat\('indice ', c\.indice\), pg_catalog\.concat\('operador que no es del sistema[^\n]*\n[^\n]*\n[^\n]*\n  union all\n/,
+          metodo: /  select x\.tabla, pg_catalog\.concat\('indice ', x\.indice\), pg_catalog\.concat\('metodo de acceso que no es del sistema[^\n]*\n[^\n]*\n  union all\n/,
+        }
+        const LCDIF = /  -- 3 storage\.bucket_lifecycle_states: la lista exacta de la s14e, en las dos direcciones\n[\s\S]*?(?=  union all\n  -- 4 )/
+        const CASOS = [
+          ['amproc', 'una funcion de soporte ajena en la familia del sistema pg_catalog.text_ops (btree)', `create function public.rv_cmp(text, integer) returns integer language sql immutable as $$ select 0 $$;
+alter operator family pg_catalog.text_ops using btree add function 1 (text, integer) public.rv_cmp(text, integer);`, 'funcion de soporte que no es del sistema (pg_catalog.text_ops)', M1],
+          ['amop', 'un operador ajeno en la familia del sistema pg_catalog.text_ops (btree)', `create function public.rv_eq(text, integer) returns boolean language sql immutable as $$ select false $$;
+create operator public.=== (leftarg = text, rightarg = integer, function = public.rv_eq);
+alter operator family pg_catalog.text_ops using btree add operator 3 public.===(text, integer);`, 'operador que no es del sistema (pg_catalog.text_ops)', M1],
+          // el metodo de acceso tambien cambia el pg_get_indexdef (USING …), que la lista exacta de bucket_lifecycle_states ve:
+          // para que se vea SOLO la rama del metodo, la base de este caso no tiene esa lista (mutante)
+          ['metodo', 'el indice de la PK de bucket_lifecycle_states con un metodo de acceso propio (catalogo)', `create access method rv_am type index handler bthandler;
+update pg_catalog.pg_class set relam = (select oid from pg_catalog.pg_am where amname = 'rv_am') where oid = 'storage.bucket_lifecycle_states_pkey'::regclass;`, 'metodo de acceso que no es del sistema: rv_am', M1.replace(LCDIF, '  select null::text, null::text, null::text where false\n')],
+        ]
+        for (const [rama, nombre, extra, dice, base] of CASOS) {
+          const sin = quita(base, RAMA[rama])
+          ver(`control: el mutante «sin la rama ${rama}» quita exactamente ese bloque${base === M1 ? '' : ' (sobre la base sin la lista de bucket_lifecycle_states)'}`, !!sin && sin.length < base.length && (base === M1 || base.length < M1.length))
+          const d = montaT(extra), a = estado(d), r = pg.psql(base, d)
+          oraculo('R4Q-05', `${nombre}: aborta antes del INSERT «… ${dice}» y nada cambia`, !r.ok && /mercado-001: superficie de storage NO ACREDITADA: /.test(r.err) && r.err.includes(dice) && sinInsert(d) && estado(d) === a, err1(r).slice(0, 300))
+          const r2 = pg.psql(sin, montaT(extra))
+          oraculo('R4Q-05', `mutante sin la rama ${rama}: el mismo caso ya no aborta por la superficie (la rama es la que lo ve)`, !(r2.err || '').includes(dice) && !/superficie de storage NO ACREDITADA/.test(r2.err || ''), (err1(r2) || 'aplica').slice(0, 200))
+        }
+      }
+      // R4Q-05 · el LOCK de bucket_lifecycle_states, por su COMPORTAMIENTO: A (mercado-001 con una pausa justo tras los LOCK)
+      // y B (a los 0,5 s, con lock_timeout 1 s, un ALTER TABLE de la tabla: ACCESS EXCLUSIVE): B espera y falla. Sin ese LOCK
+      // (mutante), B pasa
+      {
+        const ANCLA = '  sub := gen_random_uuid();'
+        const PAUSA = '  perform pg_catalog.pg_sleep(3);\n'
+        const M1p = M1.replace(ANCLA, PAUSA + ANCLA)
+        const LOCKLC = '    lock table storage.bucket_lifecycle_states in access share mode;\n'
+        const M1sin = M1p.replace(LOCKLC, '')
+        ver('control: los mutantes (pausa, y pausa sin el LOCK de bucket_lifecycle_states) cambian solo eso', M1.split(ANCLA).length === 2 && M1p.length === M1.length + PAUSA.length && M1sin.length === M1p.length - LOCKLC.length)
+        const corre = async m => { const d = montaT(''); const pB = sesionB(d, `select pg_sleep(0.5);\nset lock_timeout = '1s';\nalter table storage.bucket_lifecycle_states add column rv_z int;`); await new Promise(r => setTimeout(r, 100)); const rA = pg.psql(m, d); return { rA, rB: await pB } }
+        const x = await corre(M1p)
+        oraculo('R4Q-05', 'el LOCK de bucket_lifecycle_states, por comportamiento: un ALTER TABLE de otra sesion durante mercado-001 espera y falla por su lock_timeout, y mercado-001 aplica', x.rA.ok && /FIN\|mercado-001 aplicada/.test(x.rA.out) && !x.rB.ok && /canceling statement due to lock timeout/.test(x.rB.err), `A: ${err1(x.rA).slice(0, 120) || 'aplica'} · B: ${(x.rB.err.split('\n').find(l => /ERROR/.test(l)) || 'pasa').slice(0, 120)}`)
+        const y = await corre(M1sin)
+        ver('control: sin ese LOCK (mutante), el ALTER TABLE de la otra sesion pasa', y.rB.ok, y.rB.err.slice(0, 160))
+      }
     }
     titulo('21 · CTO 13-nov (ronda 3 del revisor, orden 1-255): el bloqueo cierra la ventana entre comprobar y usar (dos sesiones)')
     {
