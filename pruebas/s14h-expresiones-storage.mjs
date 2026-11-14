@@ -61,7 +61,7 @@ try {
   const d0 = monta()
   const r0 = s14h(d0)
   oraculo('S14h', 'corre en READ ONLY y acaba en «FIN|s14h|consulta»', r0.ok && r0.out.trim().endsWith('FIN|s14h|consulta'), r0.err.slice(0, 300))
-  oraculo('S14h', 'una sola SELECT: sin escrituras ni EXECUTE (fuera comentarios)', (() => { const sin = S14H.replace(/--.*$/gm, '').replace(/'[^']*'/g, "''"); return !/\b(insert|update|delete|truncate|alter|create|drop|grant|revoke|execute|perform|call|do)\b/i.test(sin) && (sin.match(/;/g) || []).length === 1 })())
+  oraculo('S14h', 'BEGIN READ ONLY; SET LOCAL search_path = pg_catalog, pg_temp; UNA sola SELECT sin escrituras ni EXECUTE; ROLLBACK (fuera comentarios)', (() => { const sin = S14H.replace(/--.*$/gm, '').replace(/'[^']*'/g, "''"); const ord = sin.split(';').map(x => x.trim()).filter(Boolean); return ord.length === 4 && ord[0] === 'begin read only' && ord[1] === 'set local search_path = pg_catalog, pg_temp' && /^with recursive\s+guarda as \(/.test(ord[2]) && ord[3] === 'rollback' && !/\b(insert|update|delete|truncate|alter|create|drop|grant|revoke|execute|perform|call|do)\b/i.test(ord[2]) })())
 
   titulo('2 · el montaje limpio (el Storage del 12-nov)')
   oraculo('S14h', 'las dos tablas, sus columnas con el DEFAULT (p. ej. type → \'STANDARD\'::storage.buckettype), las restricciones (PK y FK), los indices y el enum', r0.ok

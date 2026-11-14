@@ -61,6 +61,8 @@
  *     y colaciones del sistema, bucket_lifecycle_states contra la s14e) y la colacion por identidad, con sus contrapruebas
  *  23 revisor r4q: estadisticas extendidas (R4Q-01), operadores de public en s14/s14h (R4Q-02), la carrera del recuento
  *     (R4Q-03, huella), las ramas amproc/amop/metodo y el LOCK de bucket_lifecycle_states por comportamiento (R4Q-05)
+ *  24 revisor r4q, ronda 2: la guarda entera repetida tras el recuento (R4Q2-01), la tabla hija y FROM ONLY (R4Q2-02),
+ *     25 operadores exactos de public contra s14, s14h, s14i y mercado-001 (0 llamadas) y la guarda «pegala ENTERA»
  *  21 CTO 13-nov (ronda 3 del revisor, orden 1-255): el LOCK (SHARE UPDATE EXCLUSIVE) cierra la ventana entre comprobar y
  *     usar (dos sesiones), las subidas no esperan, «Storage ocupado» a los 5 s, y la duracion medida del LOCK al COMMIT
  */
@@ -83,6 +85,9 @@ const leeCsv = p => { const s = lee(p), filas = []; let fila = [], c = '', q = f
   return filas.slice(1) }
 const M1 = lee('sql/mercado-001-bucket.sql')
 const S14 = lee('sql/consultas/s14-mercado-storage.sql')
+// revisor r4q, ronda 2: la s14 fija su search_path (pg_catalog, pg_temp). Para probar la guarda de CONTEXTO del clasificador
+// con un search_path hostil (la que comparte con mercado-001), un mutante de prueba sin ese SET LOCAL
+const S14sinPath = S14.replace('set local search_path = pg_catalog, pg_temp;\n', '')
 const pg = cluster()
 // E2R8-01 (s14e de produccion, 16-oct): la FK de objects se llama objects_bucketId_fkey, y hay otras dos FK a
 // storage.buckets(id), desde storage.s3_multipart_uploads y storage.s3_multipart_uploads_parts: ocho internos RI_FKey_*.
@@ -340,8 +345,14 @@ create policy "lectura forex" on storage.objects for select to public using (buc
   const rPunto = pg.psql(M1, dPunto)
   oraculo('E2R2-01', 'control: un «=» ajeno de otros tipos (point) no impide aplicar', rPunto.ok && /FIN\|mercado-001 aplicada$/.test(rPunto.out), err1(rPunto))
   const dHostil = monta(SUPA + `create policy "lectura forex" on storage.objects for select to public using (bucket_id = 'forex-data');`)
-  const qHostil = pg.psql(`begin read only;\nset local search_path = public, pg_catalog;\n${S14}\nrollback;`, dHostil)
-  oraculo('E2R2-01', 's14 corrida con un search_path que no empieza por pg_catalog: «NO ACREDITADO» (no se fia de su propio texto)', qHostil.ok && /contexto\|lista blanca\|NO ACREDITADO: el search_path \(public,pg_catalog\) no empieza por pg_catalog/.test(qHostil.out) && /politica\|lectura forex\|.*NO RECONOCIDA \(contexto no acreditado\)/.test(qHostil.out), qHostil.out || qHostil.err)
+  const qHostil = pg.psql(`begin read only;\nset local search_path = public, pg_catalog;\n${S14sinPath}\nrollback;`, dHostil)
+  ver('control: el mutante de la s14 sin su SET LOCAL quita exactamente esa linea', S14sinPath !== S14 && S14sinPath.length === S14.length - 'set local search_path = pg_catalog, pg_temp;\n'.length)
+  oraculo('E2R2-01', 's14 SIN su SET LOCAL (mutante) corrida con un search_path que no empieza por pg_catalog: «NO ACREDITADO» (la guarda de contexto no se fia de su propio texto)', qHostil.ok && /contexto\|lista blanca\|NO ACREDITADO: el search_path \(public,pg_catalog\) no empieza por pg_catalog/.test(qHostil.out) && /politica\|lectura forex\|.*NO RECONOCIDA \(contexto no acreditado\)/.test(qHostil.out), qHostil.out || qHostil.err)
+  {
+    // y la s14 real, con ese search_path: fija el suyo, el contexto queda acreditado y la politica reconocida
+    const q = pg.psql(`set search_path = public, pg_catalog;\n${S14}`, dHostil)
+    oraculo('E2R2-01', 's14 tal cual con un search_path hostil: fija pg_catalog, pg_temp; contexto acreditado y la politica reconocida', q.ok && /^contexto\|lista blanca\|acreditada: /m.test(q.out) && /^politica\|lectura forex\|.*reconocida: solo forex-data$/m.test(q.out), q.out.split('\n').filter(x => /contexto|politica/.test(x)).join(' / ') || q.err)
+  }
   const rHostil = pg.psql('set search_path = public, pg_catalog;\n' + M1, dHostil)
   oraculo('E2R2-01', 'mercado-001 con ese search_path: fija el suyo y aplica', rHostil.ok && /FIN\|mercado-001 aplicada$/.test(rHostil.out), err1(rHostil))
   // el arbol solo: mutante sin el search_path fijo y sin la lista de operadores ajenos
@@ -384,10 +395,12 @@ create policy "lectura forex" on storage.objects for select to public using (buc
   // el escenario de Astra (sql-adversario.mjs, ronda 3) tal cual
   const dS = monta(`create sequence public.efecto_insert; create function storage.efecto_insert() returns trigger language plpgsql as $$ begin perform nextval('public.efecto_insert'); return null; end $$; create trigger efecto_insert after insert on storage.objects for each statement execute function storage.efecto_insert();`)
   const visible = pg.psql('begin read only;\nset local search_path=pg_catalog,public;\n' + S14 + '\nrollback;', dS)
-  const oculto = pg.psql('create temp table pg_trigger as select * from pg_catalog.pg_trigger where false; set search_path=pg_temp,pg_catalog,public;\nbegin read only;\n' + S14 + '\nrollback;', dS)
+  const oculto = pg.psql('create temp table pg_trigger as select * from pg_catalog.pg_trigger where false; set search_path=pg_temp,pg_catalog,public;\nbegin read only;\n' + S14sinPath + '\nrollback;', dS)
+  const ocultoReal = pg.psql('create temp table pg_trigger as select * from pg_catalog.pg_trigger where false; set search_path=pg_temp,pg_catalog,public;\n' + S14, dS)
   ver('control: sin sombreado, s14 enseña el disparador', visible.ok && visible.out.includes('efecto_insert'), visible.err)
   oraculo('E2R3-02', 's14 no oculta disparador por pg_temp (los catalogos van calificados con pg_catalog)', oculto.ok && oculto.out.includes('disparador|efecto_insert|'), oculto.out.split('\n').filter(x => /disparador|contexto/.test(x)).join(' / ') || oculto.err)
-  oraculo('E2R3-02', 'y con un esquema temporal delante de pg_catalog, el contexto NO queda acreditado', oculto.ok && /contexto\|lista blanca\|NO ACREDITADO: el search_path \(pg_temp_\d+,pg_catalog,public\) no empieza por pg_catalog/.test(oculto.out), oculto.out.split('\n').filter(x => /contexto/.test(x)).join(' / '))
+  oraculo('E2R3-02', 'la s14 real en esa sesion fija su search_path (pg_catalog, pg_temp): ve el disparador y el contexto queda acreditado', ocultoReal.ok && ocultoReal.out.includes('disparador|efecto_insert|') && /^contexto\|lista blanca\|acreditada: /m.test(ocultoReal.out), ocultoReal.out.split('\n').filter(x => /contexto/.test(x)).join(' / ') || ocultoReal.err)
+  oraculo('E2R3-02', 'y (mutante sin su SET LOCAL) con un esquema temporal delante de pg_catalog, el contexto NO queda acreditado', oculto.ok && /contexto\|lista blanca\|NO ACREDITADO: el search_path \(pg_temp_\d+,pg_catalog,public\) no empieza por pg_catalog/.test(oculto.out), oculto.out.split('\n').filter(x => /contexto/.test(x)).join(' / '))
   const rTemp = pg.psql('create temp table pg_trigger as select * from pg_catalog.pg_trigger where false; set search_path=pg_temp,pg_catalog,public;\n' + M1listaAbierta, dS)
   oraculo('E2R3-02', 'mercado-001 en esa misma sesion fija su contexto (pg_catalog, pg_temp) y no se deja engañar: aplica igual que sin la tabla temporal', rTemp.ok && /FIN\|mercado-001 aplicada$/.test(rTemp.out), err1(rTemp))
   oraculo('E2R3-03', 's14: el AFTER INSERT por sentencia sale como POR SENTENCIA, con su lenguaje y el md5 de su cuerpo, y el resumen manda PARAR hasta que el CTO lo acredite', /disparador\|efecto_insert\|AFTER INSERT · POR SENTENCIA · storage\.efecto_insert · funcion de storage · plpgsql · SECURITY INVOKER · dueño=postgres · proconfig=- · volatilidad=v · md5 del cuerpo [0-9a-f]{12}/.test(visible.out) && /disparador\|efecto_insert\|.* · NO ACREDITADO \(difiere: no esta en la lista acreditada\)$/m.test(visible.out) && /disparador\|\(resumen\)\|storage\.objects: 3 \(2 por sentencia\) · storage\.buckets: 9 · sin acreditar: 1: .*PARAR hasta que el CTO acredite/.test(visible.out), visible.out.split('\n').filter(x => /disparador/.test(x)).join(' / '))
@@ -862,7 +875,7 @@ alter table storage.buckets add column type storage.buckettype not null default 
       ['varchar', colTipo(`varchar(20) not null default 'STANDARD'`), 'character varying(20)'],
       ['un dominio sobre el enum con CHECK (H1b)', colTipo(`storage.bt_dom not null default 'STANDARD'`, `create domain storage.bt_dom as storage.buckettype check (value <> 'VECTOR');`), 'storage.bt_dom'],
       ['un dominio sobre el enum sin CHECK', colTipo(`storage.bt_dom not null default 'STANDARD'`, `create domain storage.bt_dom as storage.buckettype;`), 'storage.bt_dom'],
-      ['otro enum en public (H1c)', colTipo(`public.buckettype not null default 'STANDARD'`, `create type public.buckettype as enum ('STANDARD', 'PUBLICO');`), 'buckettype', 'public.buckettype'],
+      ['otro enum en public (H1c)', colTipo(`public.buckettype not null default 'STANDARD'`, `create type public.buckettype as enum ('STANDARD', 'PUBLICO');`), 'public.buckettype', 'public.buckettype'],
       ['otro enum en storage con las mismas etiquetas', colTipo(`storage.otro_tipo not null default 'STANDARD'`, `create type storage.otro_tipo as enum ('STANDARD', 'ANALYTICS', 'VECTOR');`), 'storage.otro_tipo'],
     ]
     // s14 corre con el search_path del editor (public sin calificar); mercado-001 con pg_catalog, pg_temp (calificado)
@@ -1321,7 +1334,9 @@ create trigger llama before update on storage.objects for each row execute funct
       // control: el montaje reproduce la s14h de PRODUCCION del 13-nov fila a fila (el orden de las columnas no: se compara
       // ordenado; los saltos de linea de un detalle, como ⏎ en los dos lados)
       const S14H = lee('sql/consultas/s14h-expresiones-storage.sql')
-      const comoFilas = d => pg.psql(`begin read only;\nselect pg_catalog.concat_ws('|', seccion, objeto, pg_catalog.replace(detalle, E'\\n', '⏎')) from (${S14H.replace(/;\s*$/, '')}) z;\nrollback;`, d)
+      // (revisor r4q, ronda 2: la s14h lleva su BEGIN READ ONLY, su SET LOCAL y su ROLLBACK; aqui se embebe solo su SELECT)
+      const selS14H = S14H.slice(S14H.indexOf('with recursive\n'), S14H.lastIndexOf('rollback;')).replace(/;\s*$/, '')
+      const comoFilas = d => pg.psql(`begin read only;\nset local search_path = pg_catalog, pg_temp;\nselect pg_catalog.concat_ws('|', seccion, objeto, pg_catalog.replace(detalle, E'\\n', '⏎')) from (${selS14H}) z;\nrollback;`, d)
       const prodH = leeCsv('sql/consultas/salidas/s14h-expresiones-storage-2026-11-13.csv').map(x => [x[0], x[1], x[2].replace(/\n/g, '⏎')].join('|')).sort()
       const d0 = monta(SUPA)
       const h0 = comoFilas(d0)
@@ -1444,7 +1459,7 @@ grant usage on schema public to pgy; grant usage on sequence public.efecto_sec t
         const e1 = efectoDe(d)
         oraculo('RLS-B', `A2 del revisor: un rol sin BYPASSRLS con una politica WITH CHECK (public.g()) en storage.buckets → aborta ANTES del INSERT y g no corre (${e0} → ${e1}); nada cambia`, !r.ok && /mercado-001: pgy no es superusuario ni BYPASSRLS: con el INSERT se evaluarian las politicas RLS de storage\.buckets/.test(r.err) && e1 === e0 && estado(d) === a, err1(r))
         const q = s14(d)
-        oraculo('RLS-B', 's14 enseña la RLS de storage.buckets y sus politicas con su expresion', q.ok && /^rls\|storage\.buckets\|rls=true · forzada=false · politicas=2$/m.test(q.out) && q.out.split('\n').includes('politica-buckets|ataque|INSERT · PERMISSIVE · roles={public} · USING - · WITH CHECK g()'), q.out.split('\n').filter(l => /^(rls|politica-buckets)\|/.test(l)).join(' / ') || q.err)
+        oraculo('RLS-B', 's14 enseña la RLS de storage.buckets y sus politicas con su expresion', q.ok && /^rls\|storage\.buckets\|rls=true · forzada=false · politicas=2$/m.test(q.out) && q.out.split('\n').includes('politica-buckets|ataque|INSERT · PERMISSIVE · roles={public} · USING - · WITH CHECK public.g()'), q.out.split('\n').filter(l => /^(rls|politica-buckets)\|/.test(l)).join(' / ') || q.err)
         const B = M1.replace(/  if not coalesce\(\(select r\.rolsuper or r\.rolbypassrls from pg_catalog\.pg_roles r where r\.rolname operator\(pg_catalog\.=\) current_user\), false\) then\n    raise exception 'mercado-001: % no es superusuario ni BYPASSRLS[^\n]*\n  end if;\n/, '')
         const d2 = montaT(A2), f0 = efectoDe(d2), r2 = pg.psql(`set role pgy;\n${B}`, d2), f1 = efectoDe(d2)
         ver(`control (mutante sin la exigencia de BYPASSRLS): el INSERT de pgy evalua la politica y g SI corre (${f0} → ${f1})`, B.length < M1.length && f1 !== f0, err1(r2))
@@ -1498,7 +1513,7 @@ alter sequence public.astra_calls restart with 1;`
         oraculo('SUPERF', 's14: Astra 01 → «superficie … NO ACREDITADA» y el resumen PARAR', q.ok && /^superficie\|\(resumen\)\|[1-9]\d* problemas · .*: NO ACREDITADA; PARAR$/m.test(q.out) && /^superficie\|storage\.bucket_lifecycle_states · indice bucket_lifecycle_states_pkey\|NO ACREDITADA \(difiere: clase de operadores que no es del sistema: public\.astra_ops\)$/m.test(q.out), q.out.split('\n').filter(l => l.startsWith('superficie|')).join(' / ').slice(0, 600) || q.err)
         // control: el recuento ya no usa indices. Con el aborto de la superficie quitado (mutante), mercado-001 aplica y la
         // funcion de Astra sigue sin correr (con c00e3f0 corria en el recuento)
-        const B = M1.replace(/    raise exception 'mercado-001: superficie de storage NO ACREDITADA[^\n]*\n/, '    null;\n')
+        const B = M1.replace(/    raise exception 'mercado-001: superficie de storage NO ACREDITADA[^\n]*\n/, '    null;\n').replace(/    raise exception 'mercado-001: Storage cambio durante mercado-001[^\n]*\n[^\n]*\n/, '    null;\n')
         const d2 = montaT(INDICE), e0 = llamadas(d2), r2 = pg.psql(`begin;\n${B}\ncommit;`, d2), e1 = llamadas(d2)
         oraculo('SUPERF', `el recuento no usa los indices de bucket_lifecycle_states: sin el aborto (mutante) aplica y la funcion de Astra no corre (${e0} → ${e1})`, B !== M1 && r2.ok && /FIN\|mercado-001 aplicada/.test(r2.out) && e1 === e0, err1(r2))
       }
@@ -1581,7 +1596,10 @@ create function public.rv_f() returns text language plpgsql immutable as $$ begi
         oraculo('R4Q-01', `estadistica extendida con una funcion ajena en storage.${tabla}: mercado-001 aborta antes del INSERT «superficie … estadistica storage.rv_st (difiere: no se acredita ninguna …)» y la funcion no corre (${c}); nada cambia`,
           !r.ok && r.err.includes(`mercado-001: superficie de storage NO ACREDITADA: `) && r.err.includes(`${tabla} · estadistica storage.rv_st (difiere: no se acredita ninguna: CREATE STATISTICS storage.rv_st`) && r.err.includes('llama a function public.rv_f(), que no es del sistema') && c === '1:false' && sinInsert(d) && estado(d) === a, err1(r).slice(0, 400))
         reinicia(d)
-        const q = pg.psql(`begin;\n${S14}\nrollback;`, d)
+        // (revisor r4q, ronda 2: la s14 es READ ONLY y lee filas de storage.buckets y storage.objects: el planificador evaluaria
+        // la estadistica y su nextval fallaria; para ver lo que la s14 ENSEÑA, la misma estadistica con una funcion que no escribe)
+        const dq = montaT(`create function public.rv_p() returns text language sql immutable as $$ select ''::text $$;\ncreate statistics storage.rv_st on (${col} || public.rv_p()) from storage.${tabla};\nalter statistics storage.rv_st owner to supabase_storage_admin;`)
+        const q = s14(dq)
         oraculo('R4Q-01', `s14 con esa estadistica en storage.${tabla}: «superficie … NO ACREDITADA» y PARAR`, q.ok && new RegExp(`^superficie\\|storage\\.${tabla} · estadistica storage\\.rv_st\\|NO ACREDITADA`, 'm').test(q.out) && /^superficie\|\(resumen\)\|.*: NO ACREDITADA; PARAR$/m.test(q.out), q.out.split('\n').filter(l => l.startsWith('superficie|')).join(' / ').slice(0, 400) || q.err.slice(0, 300))
       }
       // R4Q-02 · operadores de coincidencia exacta en public (>=(oid,integer) y ||(text,bigint)) que cuentan sus llamadas, y
@@ -1614,7 +1632,7 @@ create operator public.|| (leftarg = text, rightarg = bigint, function = public.
         const rA = pg.psql(`begin;\n${M1p}\ncommit;`, d)
         const rB = await pB
         ver('control: la sesion B entra (CREATE INDEX no choca con el ACCESS SHARE)', rB.ok, rB.err.slice(0, 200))
-        oraculo('R4Q-03', 'un CREATE INDEX concurrente en bucket_lifecycle_states entre las guardas y el recuento: mercado-001 lo ve en la huella y aborta «… cambio durante mercado-001 …»; el bucket no queda', !rA.ok && /mercado-001: storage\.bucket_lifecycle_states cambio durante mercado-001/.test(rA.err) && estado(d) === a, err1(rA).slice(0, 300))
+        oraculo('R4Q-03', 'un CREATE INDEX concurrente en bucket_lifecycle_states entre las guardas y el recuento: mercado-001 lo ve al repetir la guarda tras el recuento y aborta «Storage cambio durante mercado-001 …»; el bucket no queda', !rA.ok && /mercado-001: Storage cambio durante mercado-001 \(otra sesion, entre las guardas y el recuento\): .*indice rv_i/.test(rA.err) && estado(d) === a, err1(rA).slice(0, 300))
       }
       // R4Q-05 · las ramas metodo de acceso, funciones de soporte (pg_amproc) y operadores (pg_amop) de la superficie, cada
       // una con un caso que solo ella ve: con la rama quitada (mutante de prueba), mercado-001 ya no aborta por eso
@@ -1661,6 +1679,82 @@ update pg_catalog.pg_class set relam = (select oid from pg_catalog.pg_am where a
         oraculo('R4Q-05', 'el LOCK de bucket_lifecycle_states, por comportamiento: un ALTER TABLE de otra sesion durante mercado-001 espera y falla por su lock_timeout, y mercado-001 aplica', x.rA.ok && /FIN\|mercado-001 aplicada/.test(x.rA.out) && !x.rB.ok && /canceling statement due to lock timeout/.test(x.rB.err), `A: ${err1(x.rA).slice(0, 120) || 'aplica'} · B: ${(x.rB.err.split('\n').find(l => /ERROR/.test(l)) || 'pasa').slice(0, 120)}`)
         const y = await corre(M1sin)
         ver('control: sin ese LOCK (mutante), el ALTER TABLE de la otra sesion pasa', y.rB.ok, y.rB.err.slice(0, 160))
+      }
+    }
+    titulo('24 · revisor r4q, ronda 2: la guarda entera tras el recuento, la tabla hija, los 25 operadores de public y «pegala ENTERA»')
+    {
+      const RV = `create sequence public.rv_calls; grant usage on sequence public.rv_calls to public;
+create function public.rv_f() returns text language plpgsql immutable as $$ begin perform pg_catalog.nextval('public.rv_calls'); return ''; end $$;`
+      const rv = d => pg.psql(`select last_value || ':' || is_called from public.rv_calls`, d).out
+      const sesionB = (db, texto) => new Promise(ok => {
+        const ff = path.join(pg.dir, `b24-${db}-${Math.random().toString(36).slice(2)}.sql`); writeFileSync(ff, texto)
+        const p = spawn(path.join(BIN, 'psql'), ['-h', pg.dir, '-p', pg.puerto, '-U', 'postgres', '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-d', db, '-f', ff], { env: { PATH: process.env.PATH, LC_ALL: 'en_US.UTF-8', LANG: 'en_US.UTF-8' } })
+        let err = ''; p.stderr.on('data', x => { err += x }); p.on('close', c => ok({ ok: c === 0, err }))
+      })
+      // R4Q2-01 · la pieza entra ENTRE la guarda y el resto (pausa de prueba justo tras las guardas, antes del INSERT; con
+      // 4e2ad9b, justo antes de la huella «antes», que la tomaba como punto de partida)
+      {
+        const ANCLA = "  select * into b from storage.buckets where id = 'mercado' or name = 'mercado' limit 1;"
+        const M1p = M1.replace(ANCLA, '  perform pg_catalog.pg_sleep(3);\n' + ANCLA)
+        ver('control: el mutante de prueba solo añade la pausa, tras todas las guardas y antes del INSERT', M1.split(ANCLA).length === 2 && M1p.length > M1.length)
+        for (const [nombre, cambio] of [['un CREATE INDEX con un predicado ajeno', "create index rv_i on storage.bucket_lifecycle_states (claim_id) where public.rv_f() = '';"], ['un CREATE STATISTICS con una expresion ajena', 'create statistics storage.rv_st on (bucket_id || public.rv_f()) from storage.bucket_lifecycle_states;']]) {
+          const d = montaT(RV), a = estado(d)
+          const pB = sesionB(d, `select pg_sleep(0.7);\nset lock_timeout = '2s';\n${cambio}`)
+          await new Promise(r => setTimeout(r, 100))
+          const rA = pg.psql(`begin;\n${M1p}\ncommit;`, d)
+          const rB = await pB
+          oraculo('R4Q2-01', `${nombre} en bucket_lifecycle_states entre las guardas y el INSERT: B entra, y mercado-001 lo ve al repetir la guarda entera tras el recuento y aborta «Storage cambio durante mercado-001 …»; el bucket no queda`, rB.ok && !rA.ok && /mercado-001: Storage cambio durante mercado-001 \(otra sesion, entre las guardas y el recuento\): .*bucket_lifecycle_states/.test(rA.err) && estado(d) === a, `B: ${rB.ok ? 'entra' : rB.err.slice(0, 120)} · A: ${err1(rA).slice(0, 250)}`)
+        }
+      }
+      // R4Q2-02 · una tabla hija (INHERITS) de bucket_lifecycle_states con un indice de predicado ajeno, creada justo antes
+      // del recuento: el recuento va con FROM ONLY (no la planifica) y la estructura repetida la ve
+      {
+        const ANCLA = '  -- CICLO DE VIDA (CTO 12-nov, orden 1-248, condicion 1)'
+        const M1p = M1.replace(ANCLA, '  perform pg_catalog.pg_sleep(3);\n' + ANCLA)
+        const d = montaT(RV), a = estado(d)
+        pg.psql('alter sequence public.rv_calls restart with 1', d)
+        const pB = sesionB(d, `select pg_sleep(0.7);\nset lock_timeout = '2s';\ncreate table storage.rv_hija () inherits (storage.bucket_lifecycle_states);\ncreate index rv_hi on storage.rv_hija (claim_id) where public.rv_f() = '';`)
+        await new Promise(r => setTimeout(r, 100))
+        const rA = pg.psql(`begin;\n${M1p}\ncommit;`, d)
+        const rB = await pB
+        const c = rv(d)
+        oraculo('R4Q2-02', `una tabla hija de bucket_lifecycle_states (con un indice ajeno) creada antes del recuento: mercado-001 aborta «… storage.bucket_lifecycle_states: heredan de ella: storage.rv_hija …», el bucket no queda, y el recuento (FROM ONLY) no la planifica (testigo ${c}, solo las llamadas de la sesion B)`, rB.ok && !rA.ok && /mercado-001: Storage cambio durante mercado-001 .*storage\.bucket_lifecycle_states: heredan de ella: storage\.rv_hija/.test(rA.err) && estado(d).split('\n')[0] === a.split('\n')[0], `B: ${rB.ok ? 'entra' : rB.err.slice(0, 120)} · A: ${err1(rA).slice(0, 250)} · testigo ${c}`)
+        oraculo('R4Q2-02', 'el recuento del ciclo de vida va con FROM ONLY', M1.includes("select pg_catalog.count(*) from only storage.bucket_lifecycle_states where (bucket_id operator(pg_catalog.||) '''') operator(pg_catalog.=) $1"))
+      }
+      // punto 3 · la bateria de operadores de coincidencia exacta en public (los 25 del revisor: oid/integer, oid/reg*,
+      // reg*/reg*, text o name con || y otros tipos), cada uno contando sus llamadas en una secuencia: con el search_path del
+      // editor, la s14, la s14h, la s14i y mercado-001 (en una transaccion, como el editor), tal cual, no llaman a ninguno
+      {
+        const OPS = [
+          ['=', 'oid', 'integer', 'boolean', '$1 operator(pg_catalog.=) $2::oid'], ['<>', 'oid', 'integer', 'boolean', '$1 operator(pg_catalog.<>) $2::oid'], ['>=', 'oid', 'integer', 'boolean', '$1 operator(pg_catalog.>=) $2::oid'], ['>', 'oid', 'integer', 'boolean', '$1 operator(pg_catalog.>) $2::oid'],
+          ['=', 'oid', 'regclass', 'boolean', '$1 operator(pg_catalog.=) $2::oid'], ['<>', 'oid', 'regclass', 'boolean', '$1 operator(pg_catalog.<>) $2::oid'], ['=', 'oid', 'regnamespace', 'boolean', '$1 operator(pg_catalog.=) $2::oid'], ['<>', 'oid', 'regnamespace', 'boolean', '$1 operator(pg_catalog.<>) $2::oid'],
+          ['=', 'oid', 'regoperator', 'boolean', '$1 operator(pg_catalog.=) $2::oid'], ['=', 'oid', 'regproc', 'boolean', '$1 operator(pg_catalog.=) $2::oid'], ['=', 'regproc', 'regproc', 'boolean', '$1::oid operator(pg_catalog.=) $2::oid'], ['=', 'regclass', 'regclass', 'boolean', '$1::oid operator(pg_catalog.=) $2::oid'],
+          ['||', 'text', 'name', 'text', '$1 operator(pg_catalog.||) $2::text'], ['||', 'name', 'name', 'text', '$1::text operator(pg_catalog.||) $2::text'], ['||', 'name', 'text', 'text', '$1::text operator(pg_catalog.||) $2'], ['||', 'text', 'bigint', 'text', '$1 operator(pg_catalog.||) $2::text'],
+          ['||', 'text', 'integer', 'text', '$1 operator(pg_catalog.||) $2::text'], ['||', 'text', 'boolean', 'text', '$1 operator(pg_catalog.||) $2::text'], ['||', 'text', 'oid', 'text', '$1 operator(pg_catalog.||) $2::text'], ['||', 'text', 'numeric', 'text', '$1 operator(pg_catalog.||) $2::text'],
+          ['||', 'text', '"char"', 'text', '$1 operator(pg_catalog.||) $2::text'], ['||', 'text', 'smallint', 'text', '$1 operator(pg_catalog.||) $2::text'], ['<', 'oid', 'integer', 'boolean', '$1 operator(pg_catalog.<) $2::oid'], ['&', 'smallint', 'integer', 'integer', '$1::integer operator(pg_catalog.&) $2'], ['=', 'smallint', 'bigint', 'boolean', '$1::bigint operator(pg_catalog.=) $2'],
+        ]
+        const crea = OPS.map(([op, l, r, ret, cuerpo], k) => `create function public.rv_op${k}(${l}, ${r}) returns ${ret} language plpgsql as $f$ begin perform pg_catalog.nextval('public.rv_calls'); return ${cuerpo}; end $f$;
+create operator public.${op} (leftarg = ${l}, rightarg = ${r}, function = public.rv_op${k});`).join('\n')
+        const d = monta(SUPA + 'create sequence public.rv_calls; grant usage on sequence public.rv_calls to public;\n' + crea)
+        const ctl = pg.psql('set search_path = "$user", public, extensions;\nselect count(*) from pg_catalog.pg_class c where c.oid = 1259;', d), e0 = rv(d)
+        ver(`control: ${OPS.length} operadores plantados en public, y con el search_path del editor «oid = integer» llama al de public (${e0})`, OPS.length === 25 && pg.psql("select count(*) from pg_operator where oprnamespace = 'public'::regnamespace", d).out === '25' && ctl.ok && e0 !== '1:false', ctl.err.slice(0, 200))
+        const S14H = lee('sql/consultas/s14h-expresiones-storage.sql'), S14I = lee('sql/consultas/s14i-superficie-storage.sql')
+        for (const [nombre, texto, fin] of [['s14', S14, 'FIN|s14|consulta'], ['s14h', S14H, 'FIN|s14h|consulta'], ['s14i', S14I, 'FIN|s14i|consulta'], ['mercado-001 (en una transaccion)', `begin;\n${M1}\nrollback;`, 'FIN|mercado-001 aplicada']]) {
+          pg.psql('alter sequence public.rv_calls restart with 1', d)
+          const r = pg.psql(`set search_path = "$user", public, extensions;\n${texto}`, d), e = rv(d)
+          oraculo('R4Q2-03', `${nombre} tal cual, con los ${OPS.length} operadores exactos de public y el search_path del editor: acaba en FIN y no llama a ninguno (${e})`, r.ok && r.out.includes(fin) && e === '1:false', (r.err.split('\n').find(l => /ERROR/.test(l)) || '').slice(0, 200) || r.out.split('\n').slice(-1)[0])
+        }
+      }
+      // punto 5 · la guarda de la s16h: si el editor ejecutara las ordenes por separado (fuera de la transaccion READ ONLY),
+      // la s14, la s14h y la s14i fallan cerradas con «pegala ENTERA»
+      {
+        const d = monta(SUPA)
+        const S14H = lee('sql/consultas/s14h-expresiones-storage.sql'), S14I = lee('sql/consultas/s14i-superficie-storage.sql')
+        for (const [nombre, texto] of [['s14', S14], ['s14h', S14H], ['s14i', S14I]]) {
+          const suelta = texto.replace(/^begin read only;\n/m, '').replace(/^rollback;\n?/m, '')
+          const r = pg.psql(suelta, d)
+          oraculo('R4Q2-05', `${nombre} sin su BEGIN READ ONLY (como si el editor ejecutara cada orden por separado): falla cerrada «${nombre}: pegala ENTERA …»`, suelta !== texto && !r.ok && r.err.includes(`${nombre}: pegala ENTERA, con su BEGIN READ ONLY, su SET LOCAL y su ROLLBACK (transaction_read_only=off)`), (r.err.split('\n').find(l => /ERROR/.test(l)) || r.out.slice(-80)).slice(0, 200))
+        }
       }
     }
     titulo('21 · CTO 13-nov (ronda 3 del revisor, orden 1-255): el bloqueo cierra la ventana entre comprobar y usar (dos sesiones)')
@@ -1748,6 +1842,6 @@ create index b_ventana_i on storage.buckets (id) where public.efb_i(name);`, fal
     }
   }
 
-  oraculo('S14', 'una sola SELECT: sin escrituras ni EXECUTE (fuera comentarios)', (() => { const sin = S14.replace(/--.*$/gm, '').replace(/'[^']*'/g, "''"); return !/\b(insert|update|delete|truncate|alter|create|drop|grant|revoke|execute|perform|call|do)\b/i.test(sin) && (sin.match(/;/g) || []).length === 1 })())
+  oraculo('S14', 'BEGIN READ ONLY; SET LOCAL search_path = pg_catalog, pg_temp; UNA sola SELECT sin escrituras ni EXECUTE; ROLLBACK (fuera comentarios)', (() => { const sin = S14.replace(/--.*$/gm, '').replace(/'[^']*'/g, "''"); const ord = sin.split(';').map(x => x.trim()).filter(Boolean); return ord.length === 4 && ord[0] === 'begin read only' && ord[1] === 'set local search_path = pg_catalog, pg_temp' && /^with recursive\s+guarda as \(/.test(ord[2]) && ord[3] === 'rollback' && !/\b(insert|update|delete|truncate|alter|create|drop|grant|revoke|execute|perform|call|do)\b/i.test(ord[2]) })())
 } finally { pg.cierra() }
 fin()

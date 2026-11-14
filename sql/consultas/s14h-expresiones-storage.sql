@@ -46,7 +46,17 @@
 -- catalogo: sin datos de filas. Se pega como postgres en el editor SQL de
 -- Supabase. Acaba en «FIN | s14h | consulta».
 -- ============================================================================
+begin read only;
+-- revisor r4q, ronda 2: lo primero, el search_path de pg_catalog: ningun operador ni funcion de otro esquema (public)
+-- puede sustituir a los del sistema en esta consulta, aunque alguno quede sin calificar
+set local search_path = pg_catalog, pg_temp;
 with recursive
+-- la guarda (como la s16h): falla cerrada si no estamos dentro de la transaccion READ ONLY de arriba (si el editor
+-- ejecutara cada orden por separado, el SET LOCAL no valdria). El texto depende de un valor de ejecucion (si fuera
+-- constante, PostgreSQL lo convertiria al planificar y la guarda saltaria siempre); operadores y conversion calificados
+guarda as (select case when pg_catalog.current_setting('transaction_read_only') OPERATOR(pg_catalog.=) 'on' then true
+                       else ('s14h: pegala ENTERA, con su BEGIN READ ONLY, su SET LOCAL y su ROLLBACK (transaction_read_only='
+                             OPERATOR(pg_catalog.||) pg_catalog.current_setting('transaction_read_only') OPERATOR(pg_catalog.||) ')')::pg_catalog.bool end ok),
 rel as (
   select c.oid, c.relname::text tabla from pg_catalog.pg_class c
    where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('storage.objects')]::pg_catalog.oid[])
@@ -180,4 +190,5 @@ select seccion, objeto, detalle from (
          || coalesce(' (' || (select pg_catalog.string_agg(pg_catalog.split_part(f.texto, ' · ', 1), ', ' order by f.texto) from ficha f where not f.de_catalogo) || ')', '')
   union all
   select 9, '', 0, 'FIN', 's14h', 'consulta'
-) x order by o, k collate "C", s, objeto collate "C", detalle collate "C";
+) x where (select g.ok from guarda g) order by o, k collate "C", s, objeto collate "C", detalle collate "C";
+rollback;

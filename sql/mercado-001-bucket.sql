@@ -159,8 +159,9 @@
 --     indices y estadisticas de la tabla. bucket_lifecycle_states entra en la
 --     ESTRUCTURA y en el LOCK, solo en ACCESS SHARE (postgres solo tiene SELECT
 --     en ella), que NO frena un CREATE INDEX o CREATE STATISTICS de su dueño:
---     por eso (R4Q-03) la huella de su superficie se vuelve a tomar despues del
---     recuento y, si cambio, aborta. LIMITE: lo que esa pieza nueva ejecutara
+--     por eso (R4Q-03, R4Q2-01/02) la guarda ENTERA (disparadores, expresiones,
+--     superficie y estructura, contra lo acreditado) se repite despues del
+--     recuento (que va con FROM ONLY) y, si algo cambio, aborta. LIMITE: lo que esa pieza nueva ejecutara
 --     al planificar el recuento corrio una vez, en esta transaccion, que se
 --     deshace (lo no transaccional, como un nextval, no). Y NO cubre lo que un
 --     DELETE del bucket comprobaria en storage.s3_multipart_uploads(_parts).
@@ -259,11 +260,11 @@ declare
   ajuste_inicio text;
   ajuste_previo text;
   no_acreditados text;
+  consulta text;
+  estructura_despues text;
   estructura_mal text;
   expresiones_no text;
   superficie_no text;
-  huella_lc_antes text;
-  huella_lc_despues text;
   creada jsonb;
 begin
   -- E2R2-01: contexto de resolucion fijo antes de inspeccionar nada; E2R2-02: esperas acotadas
@@ -282,8 +283,8 @@ begin
     -- modo que permite el SELECT (en produccion postgres solo tiene SELECT en ella, s14e). Choca con todo lo que pide
     -- ACCESS EXCLUSIVE (ALTER TABLE, DROP, CREATE POLICY o RULE, ATTACH); NO con CREATE INDEX, CREATE TRIGGER ni CREATE
     -- STATISTICS (los puede hacer solo su dueño, supabase_storage_admin). El recuento no usa sus indices, pero el
-    -- planificador SI evalua las expresiones y predicados de todos ellos y de sus estadisticas: por eso la huella de la
-    -- superficie se vuelve a tomar despues del recuento y, si cambio, aborta (R4Q-03; ver el limite alli)
+    -- planificador SI evalua las expresiones y predicados de todos ellos y de sus estadisticas: por eso la guarda entera se
+    -- repite despues del recuento y, si algo cambio, aborta (R4Q-03, R4Q2-01; ver el limite alli)
     lock table storage.bucket_lifecycle_states in access share mode;
   exception when lock_not_available then
     raise exception 'mercado-001: Storage ocupado: otra sesion cambia storage.buckets o storage.objects (no se pudo bloquear en 5 s: %); repite en un minuto; no se crea nada', sqlerrm;
@@ -468,10 +469,12 @@ select (select c.problemas from ctx c) problemas,
   -- funcion (lenguaje, SECURITY, dueño, proconfig, volatilidad, firma). El bloque es el mismo texto que en s14
   -- CTO 13-nov (orden 1-251): la misma consulta da tambien las expresiones no acreditadas (tabla = 'expresion'); su
   -- aborto va despues de las guardas del tipo y del enum, y antes del INSERT
+  -- revisor r4q, ronda 2 (R4Q2-01): la consulta va en un texto para ejecutarla DOS veces: aqui (antes del INSERT) y,
+  -- entera, otra vez despues del recuento del ciclo de vida
+  consulta := $q$
   select string_agg(case when v.tabla = 'objects' then v.nombre else 'buckets.' || v.nombre end || ' (difiere: ' || v.difiere || ')', ', ' order by v.tabla, v.nombre) filter (where v.tabla <> 'expresion' and v.tabla <> 'superficie'),
          string_agg(v.nombre || ' (difiere: ' || v.difiere || ')', ', ' order by v.nombre, v.difiere) filter (where v.tabla = 'expresion'),
          string_agg(v.nombre || ' (difiere: ' || v.difiere || ')', ', ' order by v.nombre, v.difiere) filter (where v.tabla = 'superficie')
-    into no_acreditados, expresiones_no, superficie_no
     from (with recursive
 -- >>> acreditados (identico en sql/mercado-001-bucket.sql y sql/consultas/s14-mercado-storage.sql)
 -- Los disparadores que el CTO ha acreditado (14-oct, s14b y s14c de produccion: estandar de Supabase y sin efectos
@@ -1038,7 +1041,9 @@ select o.tabla, o.objeto, o.difiere from otros o
  union all
 select 'expresion', x.seccion || ' ' || x.objeto, x.difiere from xp_diferencias x
  union all
-select 'superficie', p.tabla || ' · ' || p.objeto, p.difiere from sp_problemas p) v;
+select 'superficie', p.tabla || ' · ' || p.objeto, p.difiere from sp_problemas p) v
+$q$;
+  execute consulta into no_acreditados, expresiones_no, superficie_no;
   if no_acreditados is not null then
     raise exception 'mercado-001: disparadores de storage NO ACREDITADOS: %. Su ficha, en s14; re-acreditar con el CTO; no se crea nada', no_acreditados;
   end if;
@@ -1065,17 +1070,6 @@ select 'superficie', p.tabla || ' · ' || p.objeto, p.difiere from sp_problemas 
   if superficie_no is not null then
     raise exception 'mercado-001: superficie de storage NO ACREDITADA: %. Su detalle, en s14; re-acreditar con el CTO; no se crea nada', superficie_no;
   end if;
-  -- R4Q-03 (revisor r4q): la HUELLA de la superficie de bucket_lifecycle_states (indices con sus clases y colaciones,
-  -- estadisticas, disparadores, reglas, politicas y restricciones) tal como la acaban de acreditar las guardas; se vuelve
-  -- a tomar DESPUES del recuento: el ACCESS SHARE no frena un CREATE INDEX ni un CREATE STATISTICS de su dueño
-  select pg_catalog.md5(pg_catalog.concat_ws(' ¦ ',
-    (select pg_catalog.string_agg(pg_catalog.concat(pg_catalog.pg_get_indexdef(i.indexrelid), '/', i.indclass::pg_catalog.text, '/', i.indcollation::pg_catalog.text), ' ; ' order by i.indexrelid) from pg_catalog.pg_index i where i.indrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
-    (select pg_catalog.string_agg(pg_catalog.pg_get_statisticsobjdef(s.oid), ' ; ' order by s.oid) from pg_catalog.pg_statistic_ext s where s.stxrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
-    (select pg_catalog.string_agg(pg_catalog.concat(g.tgname, '/', g.tgfoid::pg_catalog.text, '/', g.tgenabled::pg_catalog.text), ' ; ' order by g.oid) from pg_catalog.pg_trigger g where g.tgrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
-    (select pg_catalog.string_agg(w.rulename::pg_catalog.text, ' ; ' order by w.oid) from pg_catalog.pg_rewrite w where w.ev_class operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
-    (select pg_catalog.string_agg(p.polname::pg_catalog.text, ' ; ' order by p.oid) from pg_catalog.pg_policy p where p.polrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
-    (select pg_catalog.string_agg(pg_catalog.concat(k.conname, '/', pg_catalog.pg_get_constraintdef(k.oid)), ' ; ' order by k.oid) from pg_catalog.pg_constraint k where k.conrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states'))))
-    into huella_lc_antes;
 
   select * into b from storage.buckets where id = 'mercado' or name = 'mercado' limit 1;
   if found then
@@ -1112,24 +1106,32 @@ select 'superficie', p.tabla || ' · ' || p.objeto, p.difiere from sp_problemas 
   -- CTO 14-nov (Astra CORTESTOR1-01): el recuento NO usa los indices de la tabla (ni sus clases de operadores): la
   -- expresion (bucket_id || '') no es indexable, asi que es un recorrido de la tabla con textcat y texteq del sistema.
   -- Ojo (revisor r4q, R4Q-03): al planificarlo, PostgreSQL SI evalua las expresiones y predicados constantes de los
-  -- indices y de las estadisticas de la tabla; lo que habia lo acreditaron las guardas y lo que entre ahora lo ve la huella
-  execute 'select pg_catalog.count(*) from storage.bucket_lifecycle_states where (bucket_id operator(pg_catalog.||) '''') operator(pg_catalog.=) $1' into k using 'mercado';
+  -- indices y de las estadisticas de la tabla; lo que habia lo acreditaron las guardas y lo que entre ahora lo ve la guarda
+  -- repetida. FROM ONLY (R4Q2-02): una tabla hija (INHERITS) no se planifica; la estructura repetida la ve
+  execute 'select pg_catalog.count(*) from only storage.bucket_lifecycle_states where (bucket_id operator(pg_catalog.||) '''') operator(pg_catalog.=) $1' into k using 'mercado';
   if k operator(pg_catalog.<>) 0 then
     raise exception 'mercado-001: el bucket mercado tiene % filas en storage.bucket_lifecycle_states tras el INSERT (se esperaban 0: CTO 12-nov, condicion 1); no se crea nada', k;
   end if;
-  -- R4Q-03: la misma huella, despues del recuento. Si otra sesion cambio la superficie de bucket_lifecycle_states entre las
-  -- guardas y el recuento, aborta: no se deja aplicada (LIMITE: lo que el planificador del recuento ya ejecuto de esa pieza
-  -- nueva corrio una vez, dentro de esta transaccion, que se deshace; lo que no es transaccional no se deshace)
-  select pg_catalog.md5(pg_catalog.concat_ws(' ¦ ',
-    (select pg_catalog.string_agg(pg_catalog.concat(pg_catalog.pg_get_indexdef(i.indexrelid), '/', i.indclass::pg_catalog.text, '/', i.indcollation::pg_catalog.text), ' ; ' order by i.indexrelid) from pg_catalog.pg_index i where i.indrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
-    (select pg_catalog.string_agg(pg_catalog.pg_get_statisticsobjdef(s.oid), ' ; ' order by s.oid) from pg_catalog.pg_statistic_ext s where s.stxrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
-    (select pg_catalog.string_agg(pg_catalog.concat(g.tgname, '/', g.tgfoid::pg_catalog.text, '/', g.tgenabled::pg_catalog.text), ' ; ' order by g.oid) from pg_catalog.pg_trigger g where g.tgrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
-    (select pg_catalog.string_agg(w.rulename::pg_catalog.text, ' ; ' order by w.oid) from pg_catalog.pg_rewrite w where w.ev_class operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
-    (select pg_catalog.string_agg(p.polname::pg_catalog.text, ' ; ' order by p.oid) from pg_catalog.pg_policy p where p.polrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states')),
-    (select pg_catalog.string_agg(pg_catalog.concat(k.conname, '/', pg_catalog.pg_get_constraintdef(k.oid)), ' ; ' order by k.oid) from pg_catalog.pg_constraint k where k.conrelid operator(pg_catalog.=) pg_catalog.to_regclass('storage.bucket_lifecycle_states'))))
-    into huella_lc_despues;
-  if huella_lc_despues is distinct from huella_lc_antes then
-    raise exception 'mercado-001: storage.bucket_lifecycle_states cambio durante mercado-001 (indices, estadisticas, disparadores, reglas, politicas o restricciones): otra sesion la toco entre las guardas y el recuento; no se crea nada; repite y mira la s14';
+  -- R4Q-03 y R4Q2-01/02 (revisor r4q): DESPUES del recuento, la guarda ENTERA otra vez contra lo acreditado (la misma
+  -- consulta: disparadores, expresiones y superficie, con las listas exactas) y la estructura de las tres tablas (herencia y
+  -- particiones incluidas). Si otra sesion cambio algo entre las guardas y el recuento (el ACCESS SHARE de
+  -- bucket_lifecycle_states no frena un CREATE INDEX, un CREATE STATISTICS ni un CREATE TABLE … INHERITS de su dueño), aborta:
+  -- no se deja aplicada. LIMITE: lo que el planificador del recuento ejecuto de esa pieza nueva corrio una vez, dentro de
+  -- esta transaccion, que se deshace; lo que no es transaccional (un nextval) no se deshace
+  execute consulta into no_acreditados, expresiones_no, superficie_no;
+  select pg_catalog.string_agg(pg_catalog.concat('storage.', e.tabla, ': ', e.problema), '; ' order by e.tabla) into estructura_despues
+    from (select c.relname::text tabla,
+           pg_catalog.concat_ws(', ',
+             case when c.relkind operator(pg_catalog.<>) 'r' then pg_catalog.concat('relkind=', c.relkind::text) end,
+             case when c.relispartition then 'es una particion de otra tabla' end,
+             case when c.relam is distinct from (select a.oid from pg_catalog.pg_am a where a.amname operator(pg_catalog.=) 'heap') then pg_catalog.concat('metodo de acceso=', coalesce((select a.amname::text from pg_catalog.pg_am a where a.oid operator(pg_catalog.=) c.relam), '-')) end,
+             case when exists (select 1 from pg_catalog.pg_inherits i where i.inhrelid operator(pg_catalog.=) c.oid) then pg_catalog.concat('hereda de ', (select pg_catalog.string_agg(i.inhparent::pg_catalog.regclass::text, ', ') from pg_catalog.pg_inherits i where i.inhrelid operator(pg_catalog.=) c.oid), ' (pg_inherits)') end,
+             case when exists (select 1 from pg_catalog.pg_inherits i where i.inhparent operator(pg_catalog.=) c.oid) then pg_catalog.concat('heredan de ella: ', (select pg_catalog.string_agg(i.inhrelid::pg_catalog.regclass::text, ', ') from pg_catalog.pg_inherits i where i.inhparent operator(pg_catalog.=) c.oid), ' (pg_inherits)') end) problema
+      from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('storage.objects'), pg_catalog.to_regclass('storage.bucket_lifecycle_states')]::pg_catalog.oid[])) e
+   where e.problema operator(pg_catalog.<>) '';
+  if coalesce(no_acreditados, expresiones_no, superficie_no, estructura_despues) is not null then
+    raise exception 'mercado-001: Storage cambio durante mercado-001 (otra sesion, entre las guardas y el recuento): %; no se crea nada; repite y mira la s14',
+      pg_catalog.concat_ws('; ', no_acreditados, expresiones_no, superficie_no, estructura_despues);
   end if;
 
   -- CAPA 2: sonda con un centinela que se deshace
@@ -1230,7 +1232,7 @@ select 'superficie', p.tabla || ' · ' || p.objeto, p.difiere from sp_problemas 
 end $m$;
 
 select seccion, detalle from (
-  select 1 o, 'bucket' seccion, b.id || ' · public=' || b.public || ' · file_size_limit=' || coalesce(b.file_size_limit::text, '-')
+  select 1 o, 'bucket' seccion, b.id || ' · public=' || b.public::text || ' · file_size_limit=' || coalesce(b.file_size_limit::text, '-')
          || ' · allowed_mime_types=' || coalesce(b.allowed_mime_types::text, '-') detalle
     from storage.buckets b where b.id = 'mercado'
   union all
@@ -1239,7 +1241,7 @@ select seccion, detalle from (
          || ' · lifecycle_configuration=' || coalesce(j ->> 'lifecycle_configuration', 'NULL') || ' · lifecycle_configuration_generation=' || coalesce(j ->> 'lifecycle_configuration_generation', 'NULL')
     from (select to_jsonb(b) j from storage.buckets b where b.id = 'mercado') y
   union all
-  select 2, 'rls', 'storage.objects · rls=' || c.relrowsecurity from pg_class c where c.oid = 'storage.objects'::regclass
+  select 2, 'rls', 'storage.objects · rls=' || c.relrowsecurity::text from pg_catalog.pg_class c where c.oid operator(pg_catalog.=) pg_catalog.to_regclass('storage.objects')::pg_catalog.oid
   union all
   select 3, 'politicas de storage.objects', count(*)::text || ' (todas reconocidas: si no, no se habria llegado aqui)' from pg_policies p where p.schemaname = 'storage' and p.tablename = 'objects'
   union all

@@ -7,6 +7,13 @@
 -- ¿que hay publicado?). Se pega como postgres en el editor SQL de Supabase.
 --
 -- NO cambia nada: UNA sola SELECT, sin escrituras ni EXECUTE. Nada que editar.
+-- Revisor r4q, ronda 2: va dentro de BEGIN READ ONLY … ROLLBACK con el search_path
+-- fijado a pg_catalog, pg_temp (los operadores que quedan sin calificar resuelven en
+-- pg_catalog: antes, con el del editor, uno de coincidencia exacta de public se
+-- ejecutaba) y con la guarda de la s16h («pegala ENTERA»). LIMITE: la consulta lee
+-- filas de storage.buckets y storage.objects, asi que el planificador evalua las
+-- expresiones de sus indices y estadisticas aunque la superficie diga PARAR; con
+-- READ ONLY, una pieza ajena que escriba falla, pero una que no escriba corre.
 -- Ensayada dentro de una transaccion READ ONLY (pruebas/mercado-001-
 -- bucket.mjs). Acaba en «FIN | s14 | consulta».
 --
@@ -121,7 +128,17 @@
 --                 los hubiera, objetos del protocolo anterior del cerrojo
 --                 (v1/_cerrojo.json, v1/_congelado)
 -- ============================================================================
+begin read only;
+-- revisor r4q, ronda 2: lo primero, el search_path de pg_catalog: ningun operador ni funcion de otro esquema (public)
+-- puede sustituir a los del sistema en esta consulta, aunque alguno quede sin calificar
+set local search_path = pg_catalog, pg_temp;
 with recursive
+-- la guarda (como la s16h): falla cerrada si no estamos dentro de la transaccion READ ONLY de arriba (si el editor
+-- ejecutara cada orden por separado, el SET LOCAL no valdria). El texto depende de un valor de ejecucion (si fuera
+-- constante, PostgreSQL lo convertiria al planificar y la guarda saltaria siempre); operadores y conversion calificados
+guarda as (select case when pg_catalog.current_setting('transaction_read_only') OPERATOR(pg_catalog.=) 'on' then true
+                       else ('s14: pegala ENTERA, con su BEGIN READ ONLY, su SET LOCAL y su ROLLBACK (transaction_read_only='
+                             OPERATOR(pg_catalog.||) pg_catalog.current_setting('transaction_read_only') OPERATOR(pg_catalog.||) ')')::pg_catalog.bool end ok),
 -- >>> clasificador (identico en sql/mercado-001-bucket.sql y sql/consultas/s14-mercado-storage.sql)
 -- E2R2-01 (Astra, CTO 14-oct): el texto de una politica no dice que operador
 -- ejecuta: «bucket_id = 'x'::text» puede ser un «=» de otro esquema si el
@@ -998,7 +1015,7 @@ select seccion, objeto, detalle from (
          case when coalesce((select r.rolsuper or r.rolbypassrls from pg_catalog.pg_roles r where r.rolname operator(pg_catalog.=) current_user), false) then 'superusuario o BYPASSRLS: mercado-001 lo exige (y no evalua las politicas de storage.buckets)'
               else 'ni superusuario ni BYPASSRLS: mercado-001 abortaria (lo exige antes del INSERT)' end
   union all
-  select 2, 1, 'contexto', 'lista blanca', case when c.problemas = '' then 'acreditada: search_path empieza por pg_catalog; ningun operador = ajeno que acepte texto; texteq; bucket_id text con la colacion por defecto'
+  select 2, 1, 'contexto', 'lista blanca', case when c.problemas = '' then 'acreditada: search_path empieza por pg_catalog; no existe ningun operador = de otro esquema que acepte texto (los de esta consulta resuelven en pg_catalog: search_path fijado); texteq; bucket_id text con la colacion por defecto'
                                                   else 'NO ACREDITADO: ' || c.problemas || ': mercado-001 abortaria' end from ctx c
   union all
   -- E2R3-02: catalogos calificados (una tabla temporal pg_trigger no los sombrea)
@@ -1108,4 +1125,5 @@ select seccion, objeto, detalle from (
   select 4, 1, 'mercado', 'fuera de v1/', count(*)::text from m where m.name !~ '^v1/' having count(*) > 0
   union all
   select 5, 1, 'FIN', 's14', 'consulta'
-) x order by o, objeto collate "C", s, detalle;
+) x where (select g.ok from guarda g) order by o, objeto collate "C", s, detalle;
+rollback;

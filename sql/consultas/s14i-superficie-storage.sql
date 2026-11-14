@@ -22,8 +22,12 @@
 --                  los internos, sin el oid del nombre), reglas y politicas
 --   7 resumen      cuantos objetos de la superficie no son del sistema
 --
--- NO cambia nada: una transaccion READ ONLY (BEGIN READ ONLY … ROLLBACK, como
--- la s14e) con el search_path fijado a pg_catalog, pg_temp (ningun operador ni
+-- NO cambia nada: una transaccion READ ONLY (BEGIN READ ONLY … ROLLBACK, como la
+-- s14e del ciclo de vida, revisiones-suite/2026-10-31-corte-simulador/sql/
+-- s14e-lifecycle-storage.sql, que dio filas en el editor el 12-nov, y la s16h; la
+-- s14e-internos del repo no lo lleva), con la guarda de la s16h (si el editor
+-- ejecutara cada orden por separado, falla cerrada: «pegala ENTERA»), con el
+-- search_path fijado a pg_catalog, pg_temp (ningun operador ni
 -- funcion de public puede sustituir a los del sistema) y UNA sola SELECT, sin
 -- escrituras ni EXECUTE; ademas, todos sus operadores van calificados
 -- (OPERATOR(pg_catalog.…)). Solo catalogo. Ensayada
@@ -32,7 +36,13 @@
 -- ============================================================================
 begin read only;
 set local search_path = pg_catalog, pg_temp;
-with rel as (
+with -- la guarda (como la s16h): falla cerrada si no estamos dentro de la transaccion READ ONLY de arriba (si el editor
+-- ejecutara cada orden por separado, el SET LOCAL no valdria). El texto depende de un valor de ejecucion (si fuera
+-- constante, PostgreSQL lo convertiria al planificar y la guarda saltaria siempre); operadores y conversion calificados
+guarda as (select case when pg_catalog.current_setting('transaction_read_only') OPERATOR(pg_catalog.=) 'on' then true
+                       else ('s14i: pegala ENTERA, con su BEGIN READ ONLY, su SET LOCAL y su ROLLBACK (transaction_read_only='
+                             OPERATOR(pg_catalog.||) pg_catalog.current_setting('transaction_read_only') OPERATOR(pg_catalog.||) ')')::pg_catalog.bool end ok),
+rel as (
   select c.oid, c.relname::pg_catalog.text tabla, c.relkind, c.relispartition, c.relam, c.relowner, c.relrowsecurity, c.relforcerowsecurity
     from pg_catalog.pg_class c
    where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('storage.objects'), pg_catalog.to_regclass('storage.bucket_lifecycle_states'),
@@ -134,5 +144,5 @@ select seccion, objeto, detalle from (
            ' · estadisticas extendidas: ', (select pg_catalog.count(*) from est)::pg_catalog.text)
   union all
   select 9, '', 0, 'FIN', 's14i', 'consulta'
-) x order by o, k collate "C", s, objeto collate "C", detalle collate "C";
+) x where (select g.ok from guarda g) order by o, k collate "C", s, objeto collate "C", detalle collate "C";
 rollback;
