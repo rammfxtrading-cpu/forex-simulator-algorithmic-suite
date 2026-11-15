@@ -38,7 +38,7 @@ export function creaDoble(esc) {
     if (api === e.claves.publicable && bearer === e.claves.jwt) return 'authenticated'
     return 'desconocido'
   }
-  const puede = (rol, op) => rol === 'servidor' ? ['lee', 'lee-autenticado', 'lista', 'sube', 'borra', 'bucket.get', 'bucket.post', 'buckets'].includes(op) : (e.permite[rol] ?? []).includes(op)
+  const puede = (rol, op) => rol === 'servidor' ? ['lee', 'lee-autenticado', 'lista', 'sube', 'upsert', 'borra', 'bucket.get', 'bucket.post', 'buckets'].includes(op) : (e.permite[rol] ?? []).includes(op)
   const json = (status, body) => ({ status, body: Buffer.from(JSON.stringify(body)) })
   const listado = (prefijo, buscar = '') => {
     const p = prefijo, vistos = new Map()
@@ -121,10 +121,12 @@ export function creaDoble(esc) {
       const f = e.forzar[k] ?? e.forzar[clave]
       if (f === 'red') { q.socket.destroy(); return }
       if (f === 'aplica-y-corta') { efecto(true); q.socket.destroy(); return }
+      // aplica el efecto y responde como una denegacion: solo lo caza el oraculo de ESTADO
+      if (f === 'aplica-y-deniega') { efecto(true); responde({ status: DENEGADO.escritura.status, body: Buffer.from(JSON.stringify(DENEGADO.escritura.body)) }); return }
       if (f) { responde({ status: f.status, body: Buffer.from(typeof f.body === 'string' ? f.body : JSON.stringify(f.body ?? {})) }); return }
       responde(efecto())
       // un objeto que aparece fuera de las rutas del run (lo que solo caza el listado del bucket entero)
-      if (e.aparece && e.aparece.k === k) estado.objetos.set(e.aparece.ruta, Buffer.from('x'))
+      if (e.aparece && e.aparece.k === k) estado.objetos.set(e.aparece.enCarpeta ? decodeURIComponent(u.pathname).replace(/^\/storage\/v1\/object\/mercado\//, '').replace(/[^/]+$/, 'fantasma') : e.aparece.ruta, Buffer.from('x'))
     })
   }
   return { atiende, estado, peticiones, retenidas, cuenta: clave => peticiones.filter(p => p.clave === clave).length, suelta: () => { for (const x of retenidas.splice(0)) x.suelta() } }
