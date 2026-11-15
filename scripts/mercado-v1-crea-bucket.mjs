@@ -5,6 +5,8 @@
  *
  *   node scripts/mercado-v1-crea-bucket.mjs --proyecto produccion|rama                    SIMULACRO: 0 peticiones (codigo 1)
  *   node scripts/mercado-v1-crea-bucket.mjs --proyecto produccion|rama --crea             crea el bucket (privado) y lo comprueba
+ *   node scripts/mercado-v1-crea-bucket.mjs --proyecto produccion|rama --comprueba        F6, justo ANTES de publicar: no crea nada;
+ *                                                                                         el bucket existe, privado (forma exacta) y vacio
  *   node scripts/mercado-v1-crea-bucket.mjs --proyecto produccion|rama --sonda <objeto>   DESPUES de publicar: la sonda de lectura
  *                                                                                         sobre <objeto> (real, ya publicado) y las
  *                                                                                         de escritura de los clientes
@@ -52,7 +54,7 @@ export function argumentos(a) {
     if (vistos.has(x)) return null
     vistos.add(x)
     if (x === '--proyecto') { const v = a[++i]; if (v !== 'produccion' && v !== 'rama') return null; r.proyecto = v }
-    else if (x === '--crea' || x === '--mide') { if (r.modo !== 'simulacro') return null; r.modo = x.slice(2) }
+    else if (x === '--crea' || x === '--mide' || x === '--comprueba') { if (r.modo !== 'simulacro') return null; r.modo = x.slice(2) }
     else if (x === '--sonda') { if (r.modo !== 'simulacro') return null; const v = a[++i]; if (!OBJETO.test(v ?? '') || v.includes('..')) return null; r.modo = 'sonda'; r.objeto = v }
     else return null
   }
@@ -113,7 +115,7 @@ export function comparaForma(b, forma) {
 export async function principal(argv = process.argv.slice(2), env = process.env, home = os.homedir()) {
   if (env.CI !== undefined || env.GITHUB_ACTIONS !== undefined) { log('CI definido: este script es para una persona en su Mac. 0 peticiones'); return COD.NO_EJECUTADO }
   const arg = argumentos(argv)
-  if (!arg) { log('uso: --proyecto produccion|rama [--crea | --sonda <objeto publicado en v1/> | --mide (solo rama)]'); return COD.USO }
+  if (!arg) { log('uso: --proyecto produccion|rama [--crea | --comprueba | --sonda <objeto publicado en v1/> | --mide (solo rama)]'); return COD.USO }
   let ref
   try { ref = JSON.parse(fs.readFileSync(RUTAS.referencia, 'utf8')) } catch { para(COD.NO_CONCLUYENTE, 'lib/mercado/sonda-referencia.json ilegible') }
   const refProyecto = ref?.refs?.[arg.proyecto], cuenta = ref?.cuentaPrueba?.[arg.proyecto]
@@ -201,6 +203,7 @@ export async function principal(argv = process.argv.slice(2), env = process.env,
   if (g.status === 200) { bucket = g.json; log('BUCKET: ya estaba') }
   else {
     if (arg.modo === 'sonda') para(COD.NO_CUADRA, 'BUCKET: no existe; la sonda va DESPUES de crear y publicar')
+    if (arg.modo === 'comprueba') para(COD.NO_CUADRA, 'BUCKET: no existe; --comprueba no crea nada (F5 antes)')
     const ausente = arg.modo === 'mide' ? esAusente(g) : entradas(ref, 'bucketAusente').some(e => coincide(e, g))
     if (arg.modo === 'mide' && ausente) medida.bucketAusente = [{ status: g.status, error: g.json?.error, statusCode: g.json?.statusCode, message: g.json?.message }]
     if (!ausente) para(arg.modo === 'mide' ? COD.NO_CONCLUYENTE : COD.NO_CUADRA, `BUCKET: el GET da una respuesta que no es «no existe» de la referencia (${g.status})`)
@@ -214,11 +217,13 @@ export async function principal(argv = process.argv.slice(2), env = process.env,
   if (arg.modo === 'mide') medida.forma = Object.fromEntries(Object.entries(bucket).map(([k, v]) => [k, ['id', 'name', 'public', 'file_size_limit', 'allowed_mime_types', 'type'].includes(k) ? { valor: v } : { tipos: [tipo(v)] }]))
   else { const malos = comparaForma(bucket, ref.forma); if (malos.length) para(COD.NO_CUADRA, `FORMA: no es la lista blanca (campos: ${malos.join(', ')})`) }
   log(`FORMA: ${arg.modo === 'mide' ? 'medida' : 'exacta'} (campos: ${Object.keys(bucket).sort().join(', ')})`)
-  if (arg.modo === 'crea' || arg.modo === 'mide') {
+  if (arg.modo === 'crea' || arg.modo === 'mide' || arg.modo === 'comprueba') {
     const total = await lista('')
     if (total !== 0) para(COD.NO_CUADRA, `VACIO: el bucket tiene ${total} entrada(s) en la raiz: no se toca nada`)
     log('VACIO: 0 objetos')
   }
+  // CORTESTOR5c-01: F6 vuelve a acreditar, JUSTO ANTES de publicar y dentro de la congelacion, que el bucket sigue privado y vacio
+  if (arg.modo === 'comprueba') { log('=== LISTO PARA PUBLICAR: el bucket sigue privado (public=false, forma exacta) y vacio (codigo 0) ==='); return COD.VERDE }
   if (arg.modo === 'crea') { log('=== BUCKET LISTO: privado, con la forma exacta y vacio (codigo 0). Siguiente: el catalogo crudo (P2) y publicar ==='); return COD.VERDE }
 
   // el OBJETO de la sonda de lectura: el real publicado (--sonda); en la rama (--mide) uno de medida subido con la clave de

@@ -40,7 +40,9 @@ const salidas = []
 async function montaje({ esc = {}, ref = {}, url = `https://${REF_P}.supabase.co`, jwt = jwtDe(REF_P), muta = null, cuentaEnv = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-'))
   const repo = path.join(dir, 'r'), home = path.join(dir, 'h')
-  for (const f of COPIAS) { fs.mkdirSync(path.join(repo, path.dirname(f)), { recursive: true }); fs.copyFileSync(path.join(REPO, f), path.join(repo, f)) }
+  // PRUEBA_FUENTE=<raiz de otro arbol>: los mismos casos contra otros scripts (contraprueba sobre el ancla anterior; nunca en la tanda)
+  const FUENTE = process.env.PRUEBA_FUENTE || REPO
+  for (const f of COPIAS) { fs.mkdirSync(path.join(repo, path.dirname(f)), { recursive: true }); fs.copyFileSync(path.join(FUENTE, f), path.join(repo, f)) }
   fs.writeFileSync(path.join(repo, 'lib/mercado/sonda-referencia.json'), JSON.stringify({ ...REF, ...ref }, null, 2))
   if (muta) { const f = path.join(repo, muta.f), t = fs.readFileSync(f, 'utf8'), n = t.replace(muta.de, muta.a); if (n === t) throw new Error('el mutante no aplica: ' + muta.nombre); fs.writeFileSync(f, n) }
   fs.mkdirSync(home)
@@ -66,7 +68,7 @@ titulo('uso, CI, simulacro y referencia pendiente: 0 peticiones')
 {
   const m = await montaje()
   for (const a of [['--proyecto', 'produccion', '--otro'], ['--crea'], ['--proyecto', 'produccion', '--mide'], ['--proyecto', 'produccion', '--crea', '--crea'], ['--proyecto', 'produccion', '--ejecuta'], ['--proyecto', 'produccion', '--reconcilia'],
-    ['--proyecto', 'produccion', '--sonda'], ['--proyecto', 'produccion', '--sonda', 'v1/_sonda-r5-x/anon-sube'], ['--proyecto', 'produccion', '--sonda', 'v1/../x'], ['--proyecto', 'produccion', '--sonda', 'constructor'], ['--proyecto', 'produccion', '--sonda', 'v1/constructor/../__proto__'], ['--proyecto', 'produccion', '--crea', '--sonda', OBJ]]) {
+    ['--proyecto', 'produccion', '--sonda'], ['--proyecto', 'produccion', '--sonda', 'v1/_sonda-r5-x/anon-sube'], ['--proyecto', 'produccion', '--sonda', 'v1/../x'], ['--proyecto', 'produccion', '--sonda', 'constructor'], ['--proyecto', 'produccion', '--sonda', 'v1/constructor/../__proto__'], ['--proyecto', 'produccion', '--crea', '--sonda', OBJ], ['--proyecto', 'produccion', '--comprueba', '--crea']]) {
     const r = await m.corre(a)
     oraculo(`CB-USO ${a.join(' ')}`, 'codigo 4', r.codigo === 4, ultimaLinea(r.salida))
   }
@@ -103,6 +105,27 @@ for (const [id, desc, esc, cod, re] of [
 ]) {
   const m = await montaje({ esc }); const r = await m.corre(CREA)
   oraculo(id, desc, r.codigo === cod && re.test(r.salida) && escriturasServidor(m.doble) === 0 && (!esc.objetos || m.doble.estado.objetos.get('v1/ajeno')?.toString() === 'ajeno'), ultimaLinea(r.salida)); await m.cierra()
+}
+
+// ───────────────────────── --comprueba (F6, CORTESTOR5c-01): justo antes de publicar, sin crear nada
+titulo('--comprueba: el bucket sigue privado y vacio justo antes de publicar (CORTESTOR5c-01)')
+const COMPRUEBA = ['--proyecto', 'produccion', '--comprueba']
+for (const [id, desc, esc, cod, re] of [
+  ['CB-COMPRUEBA', 'el bucket existe, privado, exacto y vacio → LISTO PARA PUBLICAR (0), sin escribir nada', { bucket: { ...FORMA } }, 0, /LISTO PARA PUBLICAR/],
+  ['CB-COMPRUEBA-PUBLICO', 'el bucket se ha vuelto publico → 2 por FORMA', { bucket: { ...FORMA, public: true } }, 2, /FORMA: no es la lista blanca \(campos: public\)/],
+  ['CB-COMPRUEBA-SIN-BUCKET', 'sin bucket → 2 y NO lo crea', {}, 2, /no crea nada/],
+  ['CB-COMPRUEBA-NO-VACIO', 'el bucket tiene objetos → 2 sin tocarlos', { bucket: { ...FORMA }, objetos: { 'v1/ajeno': 'x' } }, 2, /VACIO/],
+]) {
+  const m = await montaje({ esc }); const r = await m.corre(COMPRUEBA)
+  oraculo(id, desc, r.codigo === cod && re.test(r.salida) && m.doble.cuenta('servidor.bucket.post') === 0 && escriturasServidor(m.doble) === 0, ultimaLinea(r.salida)); await m.cierra()
+}
+{ // la VENTANA de Astra: F5 verde, un cambio administrativo a publico, y F6 (--comprueba) lo caza ANTES de publicar
+  const m = await montaje()
+  const f5 = await m.corre(CREA)
+  m.doble.estado.bucket.public = true
+  const f6 = await m.corre(COMPRUEBA)
+  oraculo('CB-VENTANA-F5-F6', 'F5 da 0; el bucket se vuelve publico entre F5 y F6; F6 (--comprueba) da 2 ANTES de publicar', f5.codigo === 0 && f6.codigo === 2 && /campos: public/.test(f6.salida), `${ultimaLinea(f5.salida)} | ${ultimaLinea(f6.salida)}`)
+  await m.cierra()
 }
 
 // ───────────────────────── vinculo, login y controles
@@ -205,6 +228,7 @@ for (const [nombre, de, a, o, args, bien] of [
   ['sin comprobar el objeto real en el FIN', 'if (!fin.existe || sha(fin.cuerpo) !== huellaReal) para(', 'if (false) para(', { esc: { ...PUBLICADO, aparece: { k: 'anon.borra#1', ruta: OBJ } } }, SONDA, r => r.codigo === 2],
   ['sin comprobar el prefijo en el FIN', 'if (await lista(prefijo) !== 0) para(', 'if (false) para(', { esc: { ...PUBLICADO, aparece: { k: 'authenticated.upsert#1', enCarpeta: true } } }, SONDA, r => r.codigo === 2],
   ['sin la guarda de refs iguales', "if (ref.refs?.produccion && ref.refs.produccion === ref.refs?.rama) para(", 'if (false) para(', { ref: { refs: { produccion: REF_P, rama: REF_P } } }, CREA, r => r.codigo === 3],
+  ['--comprueba no mira la forma', "else { const malos = comparaForma(bucket, ref.forma); if (malos.length) para(", "else { const malos = arg.modo === 'comprueba' ? [] : comparaForma(bucket, ref.forma); if (malos.length) para(", { esc: { bucket: { ...FORMA, public: true } } }, ['--proyecto', 'produccion', '--comprueba'], r => r.codigo === 2],
   ['sin la LIMPIEZA MANUAL', 'if (e instanceof Para && escribio) log(', 'if (false) log(', { esc: { ...PUBLICADO, permite: { anon: ['sube'] } } }, SONDA, r => /LIMPIEZA MANUAL/.test(r.salida)],
 ]) {
   const m = await montaje({ ...o, muta: { f: S, de, a, nombre } })
