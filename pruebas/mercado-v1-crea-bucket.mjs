@@ -14,6 +14,7 @@ import path from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { titulo, ver, oraculo, fin, REPO } from './lib.mjs'
 import { creaDoble, sirve, FORMA } from './storage-api-falsa.mjs'
+import { huellaDe } from '../lib/mercado/catalogo-r5.mjs'
 
 const sha = b => createHash('sha256').update(b).digest('hex')
 const hex = n => randomBytes(n).toString('hex')
@@ -32,10 +33,26 @@ const REF = {
   forma: { id: { valor: 'mercado' }, name: { valor: 'mercado' }, public: { valor: false }, type: { valor: 'STANDARD' }, file_size_limit: { valor: 5242880 }, allowed_mime_types: { valor: null }, owner: { tipos: ['null', 'vacio'] }, created_at: { tipos: ['string'] }, updated_at: { tipos: ['string'] } },
   matriz: Object.fromEntries(['anon', 'authenticated'].flatMap(r => Object.entries(CELDAS).map(([c, [, e]]) => [`${r}.${c}`, [e]]))),
 }
-const COPIAS = ['scripts/mercado-v1-crea-bucket.mjs', 'lib/mercado/claves-publicador.mjs', 'lib/claveServidor.cjs']
+const COPIAS = ['scripts/mercado-v1-crea-bucket.mjs', 'lib/mercado/claves-publicador.mjs', 'lib/mercado/catalogo-r5.mjs', 'lib/claveServidor.cjs']
 const OBJ = 'v1/actual.json', CONTENIDO = 'puntero-publicado-' + hex(8)
 const PUBLICADO = { bucket: { ...FORMA }, objetos: { [OBJ]: CONTENIDO } }
 const salidas = []
+// un CSV del catalogo crudo de F6 (la forma de sql/mercado-r5-catalogo.sql), con su hora; politicas extra = oids de polroles
+function catalogoCsv({ hora = new Date(), politicas = [], huellaFalsa = false } = {}) {
+  const ROLES = [['anon', 10], ['authenticated', 11], ['authenticator', 12], ['supabase_storage_admin', 13], ['service_role', 14], ['postgres', 15]]
+  const crudas = [
+    { seccion: 'tabla', objeto: 'storage.objects', detalle: 'oid=100;force=false;dueno=13' }, { seccion: 'tabla', objeto: 'storage.buckets', detalle: 'oid=101;force=false;dueno=13' },
+    { seccion: 'rls', objeto: 'storage.objects', detalle: 'true' }, { seccion: 'rls', objeto: 'storage.buckets', detalle: 'true' },
+    ...ROLES.map(([n, o]) => ({ seccion: 'rol', objeto: n, detalle: `oid=${o};super=${n === 'postgres'};bypass=${n === 'service_role' || n === 'postgres'}` })),
+    ...[[10, 12], [11, 12], [14, 12]].map(([r, m]) => ({ seccion: 'arista', objeto: `${r}>${m}`, detalle: `roleid=${r};member=${m}` })),
+    { seccion: 'politica', objeto: 'storage.objects/servidor', detalle: 'cmd=*;permisiva=true;roles={14};using=abc;check=-' },
+    ...politicas.map((p, k) => ({ seccion: 'politica', objeto: `storage.objects/p${k}`, detalle: `cmd=r;permisiva=true;roles=${p};using=abc;check=-` })),
+  ]
+  const filas = [...crudas, { seccion: 'politicas-cliente', objeto: 'storage', detalle: '0' }, { seccion: 'roles-cliente', objeto: 'cierre', detalle: 'ok' },
+    { seccion: 'hora', objeto: 'transaccion', detalle: hora.toISOString().replace('T', ' ').replace('Z', '') }, { seccion: 'huella', objeto: 'catalogo', detalle: huellaFalsa ? '0'.repeat(32) : huellaDe(crudas) }, { seccion: 'FIN', objeto: 'mercado-r5-catalogo', detalle: 'solo lectura' }]
+  return ['seccion,objeto,detalle', ...filas.map(f => [f.seccion, f.objeto, f.detalle].join(','))].join('\n') + '\n'
+}
+const escribeCatalogo = (m, opciones) => { const f = path.join(m.dir, `catalogo-${hex(3)}.csv`); fs.writeFileSync(f, catalogoCsv(opciones)); return f }
 
 async function montaje({ esc = {}, ref = {}, url = `https://${REF_P}.supabase.co`, jwt = jwtDe(REF_P), muta = null, cuentaEnv = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-'))
@@ -68,7 +85,7 @@ titulo('uso, CI, simulacro y referencia pendiente: 0 peticiones')
 {
   const m = await montaje()
   for (const a of [['--proyecto', 'produccion', '--otro'], ['--crea'], ['--proyecto', 'produccion', '--mide'], ['--proyecto', 'produccion', '--crea', '--crea'], ['--proyecto', 'produccion', '--ejecuta'], ['--proyecto', 'produccion', '--reconcilia'],
-    ['--proyecto', 'produccion', '--sonda'], ['--proyecto', 'produccion', '--sonda', 'v1/_sonda-r5-x/anon-sube'], ['--proyecto', 'produccion', '--sonda', 'v1/../x'], ['--proyecto', 'produccion', '--sonda', 'constructor'], ['--proyecto', 'produccion', '--sonda', 'v1/constructor/../__proto__'], ['--proyecto', 'produccion', '--crea', '--sonda', OBJ], ['--proyecto', 'produccion', '--comprueba', '--crea']]) {
+    ['--proyecto', 'produccion', '--sonda'], ['--proyecto', 'produccion', '--sonda', 'v1/_sonda-r5-x/anon-sube'], ['--proyecto', 'produccion', '--sonda', 'v1/../x'], ['--proyecto', 'produccion', '--sonda', 'constructor'], ['--proyecto', 'produccion', '--sonda', 'v1/constructor/../__proto__'], ['--proyecto', 'produccion', '--crea', '--sonda', OBJ], ['--proyecto', 'produccion', '--comprueba', 'x.csv', '--crea']]) {
     const r = await m.corre(a)
     oraculo(`CB-USO ${a.join(' ')}`, 'codigo 4', r.codigo === 4, ultimaLinea(r.salida))
   }
@@ -109,21 +126,33 @@ for (const [id, desc, esc, cod, re] of [
 
 // ───────────────────────── --comprueba (F6, CORTESTOR5c-01): justo antes de publicar, sin crear nada
 titulo('--comprueba: el bucket sigue privado y vacio justo antes de publicar (CORTESTOR5c-01)')
-const COMPRUEBA = ['--proyecto', 'produccion', '--comprueba']
+const COMPRUEBA = cat => ['--proyecto', 'produccion', '--comprueba', cat]
+// CORTESTOR5e-01: sin el catalogo de F6 (tras F4b), o con uno viejo, del futuro o que no pasa: 2 y NINGUNA peticion
+for (const [id, desc, args] of [
+  ['CB-COMPRUEBA-SIN-CATALOGO', 'sin el CSV del catalogo de F6', m => ['--proyecto', 'produccion', '--comprueba']],
+  ['CB-COMPRUEBA-CATALOGO-NO-EXISTE', 'con una ruta que no existe', m => COMPRUEBA(path.join(m.dir, 'no-existe.csv'))],
+  ['CB-COMPRUEBA-CATALOGO-VIEJO', 'con un catalogo de hace 61 min', m => COMPRUEBA(escribeCatalogo(m, { hora: new Date(Date.now() - 61 * 60000) }))],
+  ['CB-COMPRUEBA-CATALOGO-FUTURO', 'con un catalogo de dentro de 10 min', m => COMPRUEBA(escribeCatalogo(m, { hora: new Date(Date.now() + 10 * 60000) }))],
+  ['CB-COMPRUEBA-CATALOGO-PUBLIC', 'con un catalogo que tiene una politica PUBLIC', m => COMPRUEBA(escribeCatalogo(m, { politicas: ['{0}'] }))],
+  ['CB-COMPRUEBA-CATALOGO-HUELLA', 'con un catalogo cuya huella no es la de sus filas', m => COMPRUEBA(escribeCatalogo(m, { huellaFalsa: true }))],
+]) {
+  const m = await montaje({ esc: { bucket: { ...FORMA } } }); const r = await m.corre(args(m))
+  oraculo(id, `--comprueba ${desc} → 2 y 0 peticiones`, r.codigo === 2 && /COMPRUEBA/.test(r.salida) && m.doble.peticiones.length === 0, ultimaLinea(r.salida)); await m.cierra()
+}
 for (const [id, desc, esc, cod, re] of [
   ['CB-COMPRUEBA', 'el bucket existe, privado, exacto y vacio → LISTO PARA PUBLICAR (0), sin escribir nada', { bucket: { ...FORMA } }, 0, /LISTO PARA PUBLICAR/],
   ['CB-COMPRUEBA-PUBLICO', 'el bucket se ha vuelto publico → 2 por FORMA', { bucket: { ...FORMA, public: true } }, 2, /FORMA: no es la lista blanca \(campos: public\)/],
   ['CB-COMPRUEBA-SIN-BUCKET', 'sin bucket → 2 y NO lo crea', {}, 2, /no crea nada/],
   ['CB-COMPRUEBA-NO-VACIO', 'el bucket tiene objetos → 2 sin tocarlos', { bucket: { ...FORMA }, objetos: { 'v1/ajeno': 'x' } }, 2, /VACIO/],
 ]) {
-  const m = await montaje({ esc }); const r = await m.corre(COMPRUEBA)
+  const m = await montaje({ esc }); const r = await m.corre(COMPRUEBA(escribeCatalogo(m)))
   oraculo(id, desc, r.codigo === cod && re.test(r.salida) && m.doble.cuenta('servidor.bucket.post') === 0 && escriturasServidor(m.doble) === 0, ultimaLinea(r.salida)); await m.cierra()
 }
 { // la VENTANA de Astra: F5 verde, un cambio administrativo a publico, y F6 (--comprueba) lo caza ANTES de publicar
   const m = await montaje()
   const f5 = await m.corre(CREA)
   m.doble.estado.bucket.public = true
-  const f6 = await m.corre(COMPRUEBA)
+  const f6 = await m.corre(COMPRUEBA(escribeCatalogo(m)))
   oraculo('CB-VENTANA-F5-F6', 'F5 da 0; el bucket se vuelve publico entre F5 y F6; F6 (--comprueba) da 2 ANTES de publicar', f5.codigo === 0 && f6.codigo === 2 && /campos: public/.test(f6.salida), `${ultimaLinea(f5.salida)} | ${ultimaLinea(f6.salida)}`)
   await m.cierra()
 }
@@ -228,11 +257,14 @@ for (const [nombre, de, a, o, args, bien] of [
   ['sin comprobar el objeto real en el FIN', 'if (!fin.existe || sha(fin.cuerpo) !== huellaReal) para(', 'if (false) para(', { esc: { ...PUBLICADO, aparece: { k: 'anon.borra#1', ruta: OBJ } } }, SONDA, r => r.codigo === 2],
   ['sin comprobar el prefijo en el FIN', 'if (await lista(prefijo) !== 0) para(', 'if (false) para(', { esc: { ...PUBLICADO, aparece: { k: 'authenticated.upsert#1', enCarpeta: true } } }, SONDA, r => r.codigo === 2],
   ['sin la guarda de refs iguales', "if (ref.refs?.produccion && ref.refs.produccion === ref.refs?.rama) para(", 'if (false) para(', { ref: { refs: { produccion: REF_P, rama: REF_P } } }, CREA, r => r.codigo === 3],
-  ['--comprueba no mira la forma', "else { const malos = comparaForma(bucket, ref.forma); if (malos.length) para(", "else { const malos = arg.modo === 'comprueba' ? [] : comparaForma(bucket, ref.forma); if (malos.length) para(", { esc: { bucket: { ...FORMA, public: true } } }, ['--proyecto', 'produccion', '--comprueba'], r => r.codigo === 2],
+  ['--comprueba no mira la forma', "else { const malos = comparaForma(bucket, ref.forma); if (malos.length) para(", "else { const malos = arg.modo === 'comprueba' ? [] : comparaForma(bucket, ref.forma); if (malos.length) para(", { esc: { bucket: { ...FORMA, public: true } } }, null, r => r.codigo === 2],
+  ['--comprueba sin mirar la edad del catalogo', 'if (edadMin > VIGENCIA_CATALOGO_MIN) para(', 'if (false) para(', { esc: { bucket: { ...FORMA } } }, 'viejo', r => r.codigo === 2],
+  ['--comprueba sin exigir el catalogo', "if (!arg.catalogo) para(", 'if (false) para(', { esc: { bucket: { ...FORMA } } }, ['--proyecto', 'produccion', '--comprueba'], r => r.codigo === 2 && /falta el CSV/.test(r.salida)],
   ['sin la LIMPIEZA MANUAL', 'if (e instanceof Para && escribio) log(', 'if (false) log(', { esc: { ...PUBLICADO, permite: { anon: ['sube'] } } }, SONDA, r => /LIMPIEZA MANUAL/.test(r.salida)],
 ]) {
-  const m = await montaje({ ...o, muta: { f: S, de, a, nombre } })
-  const r = await m.corre(args)
+  let m
+  try { m = await montaje({ ...o, muta: { f: S, de, a, nombre } }) } catch (e) { if (process.env.PRUEBA_FUENTE && /no aplica/.test(e.message)) { ver(`(contraprueba: el mutante «${nombre}» no existe en el ancla)`, true); continue } throw e }
+  const r = await m.corre(args === null ? COMPRUEBA(escribeCatalogo(m)) : args === 'viejo' ? COMPRUEBA(escribeCatalogo(m, { hora: new Date(Date.now() - 61 * 60000) })) : args)
   ver(`mutante «${nombre}»: sale en ROJO`, !bien(r), ultimaLinea(r.salida))
   await m.cierra()
 }

@@ -5,7 +5,10 @@
  *
  *   node scripts/mercado-v1-crea-bucket.mjs --proyecto produccion|rama                    SIMULACRO: 0 peticiones (codigo 1)
  *   node scripts/mercado-v1-crea-bucket.mjs --proyecto produccion|rama --crea             crea el bucket (privado) y lo comprueba
- *   node scripts/mercado-v1-crea-bucket.mjs --proyecto produccion|rama --comprueba        F6, justo ANTES de publicar: no crea nada;
+ *   node scripts/mercado-v1-crea-bucket.mjs --proyecto produccion|rama --comprueba <catalogo.csv>
+ *                                                                                         F6b, justo ANTES de publicar: no crea nada;
+ *                                                                                         exige el CSV del catalogo crudo de F6 (tras
+ *                                                                                         F4b), valido y RECIENTE (≤ 60 min); despues,
  *                                                                                         el bucket existe, privado (forma exacta) y vacio
  *   node scripts/mercado-v1-crea-bucket.mjs --proyecto produccion|rama --sonda <objeto>   DESPUES de publicar: la sonda de lectura
  *                                                                                         sobre <objeto> (real, ya publicado) y las
@@ -28,6 +31,7 @@ import path from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { leeClaves } from '../lib/mercado/claves-publicador.mjs'
+import { filasDeCsv, evalua } from '../lib/mercado/catalogo-r5.mjs'
 import claveServidor from '../lib/claveServidor.cjs'
 const { getClaveServidor, hayClaveServidor } = claveServidor
 
@@ -36,6 +40,8 @@ export const RUTAS = { script: fileURLToPath(import.meta.url), referencia: path.
 export const BUCKET = 'mercado'
 export const LIMITE = 5242880
 export const COD = { VERDE: 0, NO_EJECUTADO: 1, NO_CUADRA: 2, NO_CONCLUYENTE: 3, USO: 4 }
+// CORTESTOR5e-01: el catalogo de F6 que exige --comprueba tiene, como mucho, esta edad (y no esta en el futuro: margen de reloj)
+export const VIGENCIA_CATALOGO_MIN = 60, MARGEN_RELOJ_MIN = 5
 const sha = b => createHash('sha256').update(b).digest('hex')
 const VISIBLE = /^[\x21-\x7E]+$/
 // un objeto REAL publicado: ruta bajo v1/, sin «..», sin el prefijo de las sondas
@@ -47,14 +53,16 @@ const log = (...a) => console.log(...a)
 
 // ───────────────────────────── argumentos (CORTESTOR5b-02: ninguna clave de fuera se busca sin hasOwn)
 export function argumentos(a) {
-  const r = { proyecto: null, modo: 'simulacro', objeto: null }
+  const r = { proyecto: null, modo: 'simulacro', objeto: null, catalogo: null }
   const vistos = new Set()
   for (let i = 0; i < a.length; i++) {
     const x = a[i]
     if (vistos.has(x)) return null
     vistos.add(x)
     if (x === '--proyecto') { const v = a[++i]; if (v !== 'produccion' && v !== 'rama') return null; r.proyecto = v }
-    else if (x === '--crea' || x === '--mide' || x === '--comprueba') { if (r.modo !== 'simulacro') return null; r.modo = x.slice(2) }
+    else if (x === '--crea' || x === '--mide') { if (r.modo !== 'simulacro') return null; r.modo = x.slice(2) }
+    // --comprueba <catalogo.csv>: sin el CSV, el rechazo (2, sin peticiones) lo da principal()
+    else if (x === '--comprueba') { if (r.modo !== 'simulacro') return null; r.modo = 'comprueba'; if (a[i + 1] !== undefined && !a[i + 1].startsWith('--')) r.catalogo = a[++i] }
     else if (x === '--sonda') { if (r.modo !== 'simulacro') return null; const v = a[++i]; if (!OBJETO.test(v ?? '') || v.includes('..')) return null; r.modo = 'sonda'; r.objeto = v }
     else return null
   }
@@ -115,7 +123,7 @@ export function comparaForma(b, forma) {
 export async function principal(argv = process.argv.slice(2), env = process.env, home = os.homedir()) {
   if (env.CI !== undefined || env.GITHUB_ACTIONS !== undefined) { log('CI definido: este script es para una persona en su Mac. 0 peticiones'); return COD.NO_EJECUTADO }
   const arg = argumentos(argv)
-  if (!arg) { log('uso: --proyecto produccion|rama [--crea | --comprueba | --sonda <objeto publicado en v1/> | --mide (solo rama)]'); return COD.USO }
+  if (!arg) { log('uso: --proyecto produccion|rama [--crea | --comprueba <catalogo.csv> | --sonda <objeto publicado en v1/> | --mide (solo rama)]'); return COD.USO }
   let ref
   try { ref = JSON.parse(fs.readFileSync(RUTAS.referencia, 'utf8')) } catch { para(COD.NO_CONCLUYENTE, 'lib/mercado/sonda-referencia.json ilegible') }
   const refProyecto = ref?.refs?.[arg.proyecto], cuenta = ref?.cuentaPrueba?.[arg.proyecto]
@@ -130,6 +138,20 @@ export async function principal(argv = process.argv.slice(2), env = process.env,
   if (!/^[0-9a-f]{64}$/.test(cuenta ?? '')) para(COD.NO_CONCLUYENTE, `la huella del UUID de la cuenta de prueba de «${arg.proyecto}» no esta fijada`)
   if (arg.modo !== 'mide' && ref.estado !== 'aprobada') para(COD.NO_CONCLUYENTE, 'referencia pendiente: la matriz y la forma se miden en la rama (P0) y las aprueban CTO y Astra')
   const plazoMs = Number.isInteger(ref.plazoMs) && ref.plazoMs > 0 ? ref.plazoMs : 20000
+
+  // CORTESTOR5e-01: --comprueba solo despues de F4b → F6. Exige el CSV del catalogo crudo de F6, VALIDO (condicion y huella
+  // recalculadas desde sus filas crudas) y RECIENTE. Si no, 2 y NINGUNA peticion
+  if (arg.modo === 'comprueba') {
+    if (!arg.catalogo) para(COD.NO_CUADRA, 'COMPRUEBA: falta el CSV del catalogo crudo de F6 (F4b renovado → F6 → F6b): no se hace ninguna peticion')
+    let st; try { st = fs.lstatSync(arg.catalogo) } catch { para(COD.NO_CUADRA, 'COMPRUEBA: el CSV del catalogo de F6 no existe') }
+    if (!st.isFile() || st.size > 5 * 1024 * 1024) para(COD.NO_CUADRA, 'COMPRUEBA: el CSV del catalogo de F6 no es un fichero normal (o es demasiado grande)')
+    let e; try { e = evalua(filasDeCsv(fs.readFileSync(arg.catalogo, 'utf8'))) } catch (x) { para(COD.NO_CUADRA, `COMPRUEBA: el CSV del catalogo de F6 no se puede leer (${x.message})`) }
+    if (e.problemas.length) para(COD.NO_CUADRA, `COMPRUEBA: el catalogo de F6 no pasa (${e.problemas.join('; ')})`)
+    const edadMin = (Date.now() - e.hora.getTime()) / 60000
+    if (edadMin > VIGENCIA_CATALOGO_MIN) para(COD.NO_CUADRA, `COMPRUEBA: el catalogo de F6 tiene ${Math.round(edadMin)} min (maximo ${VIGENCIA_CATALOGO_MIN}): F4b renovado → F6 → F6b`)
+    if (edadMin < -MARGEN_RELOJ_MIN) para(COD.NO_CUADRA, 'COMPRUEBA: la hora del catalogo de F6 esta en el futuro')
+    log(`COMPRUEBA: catalogo de F6 valido, de hace ${Math.max(0, Math.round(edadMin))} min, huella ${e.huella}`)
+  }
 
   // las claves, sin imprimir ningun valor
   let claves, url
