@@ -1,6 +1,6 @@
 {
   "LEEME": "Contrato r5 del corte-storage, ronda r5c (orden 1-268), § 2. PENDIENTE: la referencia la mide P0 (--mide en la rama prueba-simulador) y la aprueban el CTO y Astra; los refs y la huella del UUID de la cuenta de prueba se fijan en P0 (rama) y F1 (produccion). Con estado distinto de «aprobada», --crea y --sonda no hacen nada (codigo 3).",
-  "estado": "pendiente",
+  "estado": "aprobada",
   "refs": {
     "produccion": null,
     "rama": "jercfqmplpgexaakdows"
