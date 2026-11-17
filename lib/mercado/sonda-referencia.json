@@ -11,7 +11,187 @@
   },
   "bucketConocido": "forex-data",
   "plazoMs": 20000,
-  "bucketAusente": null,
-  "forma": null,
-  "matriz": null
+  "bucketAusente": [
+    {
+      "status": 400,
+      "error": "Bucket not found",
+      "statusCode": "404",
+      "message": "Bucket not found"
+    }
+  ],
+  "forma": {
+    "id": {
+      "valor": "mercado"
+    },
+    "name": {
+      "valor": "mercado"
+    },
+    "owner": {
+      "tipos": [
+        "vacio"
+      ]
+    },
+    "public": {
+      "valor": false
+    },
+    "versioning_status": {
+      "tipos": [
+        "string"
+      ]
+    },
+    "file_size_limit": {
+      "valor": 5242880
+    },
+    "allowed_mime_types": {
+      "valor": null
+    },
+    "created_at": {
+      "tipos": [
+        "string"
+      ]
+    },
+    "updated_at": {
+      "tipos": [
+        "string"
+      ]
+    }
+  },
+  "matriz": {
+    "anon.1-lee-autenticado": [
+      {
+        "status": 400,
+        "error": "not_found",
+        "statusCode": "404",
+        "message": "Object not found"
+      }
+    ],
+    "anon.1-lee": [
+      {
+        "status": 400,
+        "error": "not_found",
+        "statusCode": "404",
+        "message": "Object not found"
+      }
+    ],
+    "anon.2-publico": [
+      {
+        "status": 400,
+        "error": "Bucket not found",
+        "statusCode": "404",
+        "message": "Bucket not found"
+      }
+    ],
+    "anon.3-firma": [
+      {
+        "status": 400,
+        "error": "not_found",
+        "statusCode": "404",
+        "message": "Object not found"
+      }
+    ],
+    "anon.4-lista": [
+      {
+        "status": 200,
+        "lista": true
+      }
+    ],
+    "authenticated.1-lee-autenticado": [
+      {
+        "status": 400,
+        "error": "not_found",
+        "statusCode": "404",
+        "message": "Object not found"
+      }
+    ],
+    "authenticated.1-lee": [
+      {
+        "status": 400,
+        "error": "not_found",
+        "statusCode": "404",
+        "message": "Object not found"
+      }
+    ],
+    "authenticated.2-publico": [
+      {
+        "status": 400,
+        "error": "Bucket not found",
+        "statusCode": "404",
+        "message": "Bucket not found"
+      }
+    ],
+    "authenticated.3-firma": [
+      {
+        "status": 400,
+        "error": "not_found",
+        "statusCode": "404",
+        "message": "Object not found"
+      }
+    ],
+    "authenticated.4-lista": [
+      {
+        "status": 200,
+        "lista": true
+      }
+    ],
+    "anon.5-sube": [
+      {
+        "status": 400,
+        "error": "Unauthorized",
+        "statusCode": "403",
+        "message": "new row violates row-level security policy"
+      }
+    ],
+    "anon.6-put": [
+      {
+        "status": 400,
+        "error": "Unauthorized",
+        "statusCode": "403",
+        "message": "new row violates row-level security policy"
+      }
+    ],
+    "anon.6-upsert": [
+      {
+        "status": 400,
+        "error": "Unauthorized",
+        "statusCode": "403",
+        "message": "new row violates row-level security policy"
+      }
+    ],
+    "anon.8-borra": [
+      {
+        "status": 200,
+        "lista": true
+      }
+    ],
+    "authenticated.5-sube": [
+      {
+        "status": 400,
+        "error": "Unauthorized",
+        "statusCode": "403",
+        "message": "new row violates row-level security policy"
+      }
+    ],
+    "authenticated.6-put": [
+      {
+        "status": 400,
+        "error": "Unauthorized",
+        "statusCode": "403",
+        "message": "new row violates row-level security policy"
+      }
+    ],
+    "authenticated.6-upsert": [
+      {
+        "status": 400,
+        "error": "Unauthorized",
+        "statusCode": "403",
+        "message": "new row violates row-level security policy"
+      }
+    ],
+    "authenticated.8-borra": [
+      {
+        "status": 200,
+        "lista": true
+      }
+    ]
+  }
 }
