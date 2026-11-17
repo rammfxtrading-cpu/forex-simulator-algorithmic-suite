@@ -3,11 +3,11 @@
   "estado": "pendiente",
   "refs": {
     "produccion": null,
-    "rama": null
+    "rama": "jercfqmplpgexaakdows"
   },
   "cuentaPrueba": {
     "produccion": null,
-    "rama": null
+    "rama": "b6b0ae6ee5e6d6b0f8ff640b6ea605dac2e4f8e7f2b2627a72d12ac2a7fd08cf"
   },
   "bucketConocido": "forex-data",
   "plazoMs": 20000,
