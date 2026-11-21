@@ -152,6 +152,37 @@ for (const [v1, cod, que] of [[1, 1, 'incidente'], [3, 3, 'sin terminar']]) {
   oraculo('MV1D', 'C · en el job v1 (tope 0): el publicador recibe tope 0 (no descarga nada)', /tope=0$/m.test(fs.readFileSync(path.join(dir, 'llamadas'), 'utf8').trim().split('\n').at(-1)))
 }
 
+titulo('F · FASER-01 (orden 1-297): sin_vela_siguiente solo calla con (a) ese motivo, (c) un retenido y (n) 0 o 1 dias nuevos')
+{
+  // node falso: el publicador escribe las lineas del fichero FALSO_LINEAS (salida con el formato de resumen() de publicador-v1.mjs)
+  const nf = path.join(dir, 'node-f')
+  fs.writeFileSync(nf, '#!/bin/sh\ncase "$*" in *mercado-v1-publica.mjs*) cat "$FALSO_LINEAS"; exit 0 ;; esac\nexit 0\n', { mode: 0o755 })
+  const SV = 'sin_vela_siguiente (su ultimo hueco aun no es definitivo)'
+  const avisosDe = (nombre, lineas) => {
+    const fl = path.join(dir, `lineas-${nombre}`)
+    fs.writeFileSync(fl, lineas.join('\n') + '\n')
+    const r = spawnSync('sh', [path.join(REPO, 'scripts/mercado-diario.sh'), 'v1'], { encoding: 'utf8',
+      env: { PATH: process.env.PATH, FALSO_LINEAS: fl, MERCADO_NODE: nf, MERCADO_ESPERA: 'true', MERCADO_ESTADO: path.join(dir, `ef-${nombre}`), MERCADO_TOPE_BYTES: '0' } })
+    return { status: r.status, avisos: r.stdout.split('\n').filter(l => l.startsWith('::warning')) }
+  }
+  const normal = avisosDe('normal', [`EURUSD publica v1.8 hasta 2026-11-23 (1 nuevos) · retenido 2026-11-24 ${SV}`])
+  oraculo('MV1D', 'F · caso normal: 1 dia nuevo y el de hoy esperando su vela → callado', normal.status === 0 && normal.avisos.length === 0, JSON.stringify(normal))
+  const sabado = avisosDe('sabado', [`EURUSD sin_cambios · retenido 2026-11-20 ${SV}`])
+  oraculo('MV1D', 'F · sabado: 0 nuevos (sin_cambios) y el viernes esperando su vela → callado', sabado.status === 0 && sabado.avisos.length === 0, JSON.stringify(sabado))
+  const cola = avisosDe('cola', [`EURUSD publica v1.8 hasta 2026-11-23 (2 nuevos) · retenido 2026-11-24 ${SV}`])
+  oraculo('MV1D', 'F · contraprueba de Astra: 2 dias nuevos de golpe y el ultimo sin vela siguiente → AVISA (::warning RETENIDO)',
+    cola.status === 0 && cola.avisos.length === 1 && /^::warning title=Mercado v1 RETENIDO::EURUSD 2026-11-24 \(sin_vela_siguiente: /.test(cola.avisos[0]), JSON.stringify(cola))
+  const cola5 = avisosDe('cola5', [`EURUSD publica v1.8 hasta 2026-11-23 (5 nuevos) · retenido 2026-11-24 ${SV}`, `GBPUSD publica v1.4 hasta 2026-11-23 (1 nuevos) · retenido 2026-11-24 ${SV}`])
+  oraculo('MV1D', 'F · por par: EURUSD con 5 nuevos avisa y GBPUSD con 1 nuevo, en la misma ejecucion, calla',
+    cola5.avisos.length === 1 && /RETENIDO::EURUSD 2026-11-24/.test(cola5.avisos[0]), JSON.stringify(cola5))
+  const otro = avisosDe('otro', [`EURUSD publica v1.8 hasta 2026-11-23 (1 nuevos) · retenido 2026-11-24 incompleto (100 velas)`])
+  oraculo('MV1D', 'F · otro motivo con 1 nuevo → sigue visible', otro.avisos.length === 1 && /RETENIDO::EURUSD 2026-11-24 \(incompleto: 100 velas\)/.test(otro.avisos[0]), JSON.stringify(otro))
+  const dos = avisosDe('dos', [`EURUSD publica v1.8 hasta 2026-11-23 (1 nuevos) · retenido 2026-11-24 ${SV}`, `EURUSD sin_cambios · retenido 2026-11-24 ${SV}`])
+  oraculo('MV1D', 'F · mas de un retenido del mismo par → visibles los dos', dos.avisos.length === 2 && dos.avisos.every(a => /RETENIDO::EURUSD/.test(a)), JSON.stringify(dos))
+  const raro = avisosDe('raro', [`EURUSD incidente · retenido 2026-11-24 ${SV}`])
+  oraculo('MV1D', 'F · una linea con retenido que no es «publica … (N nuevos)» ni «sin_cambios» → visible (nuevos desconocido)', raro.avisos.length === 1, JSON.stringify(raro))
+}
+
 titulo('D · el workflow (orden 1-194, H5: el v1 en su propio job)')
 {
   const y = fs.readFileSync(path.join(REPO, '.github/workflows/mercado-diario.yml'), 'utf8')

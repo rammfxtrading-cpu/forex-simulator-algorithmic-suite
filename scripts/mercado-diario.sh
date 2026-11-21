@@ -16,7 +16,8 @@
 # puntero (antes de la Fase 0) no publica nada (codigo 3): la primera publicacion es manual. Un dia que no se puede
 # publicar (hueco sin aceptar, incompleto, festivo corto…) queda RETENIDO: el publicador para en el y el rango publicado
 # de ese par termina el dia anterior; el diario lo AVISA (::warning de Actions y «⚠️ RETENIDO» en el resumen). El ultimo
-# dia de datos queda siempre a la espera de la vela siguiente (sin_vela_siguiente): eso es lo normal, no se avisa. Sin
+# dia de datos queda siempre a la espera de la vela siguiente (sin_vela_siguiente): eso es lo normal y no se avisa SOLO
+# si ese par publica 0 o 1 dias nuevos y tiene un solo retenido (FASER-01, orden 1-297); si no, se avisa. Sin
 # --anota: si hay publicaciones con huecos aceptados, el log las deja para añadirlas por commit (orden 1-193, P4).
 # ORDEN 1-194 (H5): el mercado v1 va en su PROPIO job del workflow (despues del de forex-data, con su plazo): no alarga
 # el de los nueve pares. En ese job, MERCADO_TOPE_BYTES es el de vars.MERCADO_V1_TOPE_BYTES y, sin ella, 0: el job v1 NO
@@ -123,8 +124,19 @@ case "$1" in
     cat "$log"
     bytes=$(sed -n 's/^  [A-Z]\{6\}: \([0-9]*\) bytes descargados; quedan .*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')
     : > "$EST/v1_retenidos"
-    sed -n 's/^\([A-Z]\{6\}\) [a-z_]*.* · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$/\1 \2 \3 \4/p' "$log" | while read -r par dia motivo detalle; do
-      [ "$motivo" = sin_vela_siguiente ] && continue
+    # FASER-01 (orden 1-297, regla a/c/n): el ultimo dia esperando su vela solo es normal si, en ESE par y en ESTA
+    # ejecucion, (a) el motivo es exactamente sin_vela_siguiente, (c) hay un solo retenido y (n) se publican 0 o 1 dias
+    # nuevos. Ponerse al dia de 2 o mas dias de golpe (p. ej. una noche que no corrio) queda visible. (b) no se mira aqui:
+    # lo garantiza el bucle del publicador (lib/mercado/publicador-v1.mjs l. 144-147: para en el primer dia no publicable).
+    # Cada linea sale como «PAR NUEVOS DIA MOTIVO DETALLE»; NUEVOS = ? si la linea no es «publica … (N nuevos)» ni «sin_cambios».
+    ret=$(sed -n \
+      -e 's/^\([A-Z]\{6\}\) publica v1\.[0-9]* hasta [0-9-]* (\([0-9]*\) nuevos) · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$/\1 \2 \3 \4 \5/p' -e 't' \
+      -e 's/^\([A-Z]\{6\}\) sin_cambios · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$/\1 0 \2 \3 \4/p' -e 't' \
+      -e 's/^\([A-Z]\{6\}\) [a-z_]*.* · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$/\1 ? \2 \3 \4/p' "$log")
+    printf '%s\n' "$ret" | while read -r par nuevos dia motivo detalle; do
+      [ -z "$par" ] && continue
+      cuantos=$(printf '%s\n' "$ret" | awk -v p="$par" '$1 == p' | wc -l | tr -d ' ')
+      [ "$motivo" = sin_vela_siguiente ] && [ "$cuantos" = 1 ] && { [ "$nuevos" = 0 ] || [ "$nuevos" = 1 ]; } && continue
       echo "$par $dia $motivo $detalle" >> "$EST/v1_retenidos"
       echo "::warning title=Mercado v1 RETENIDO::$par $dia ($motivo: $detalle): el rango publicado de $par termina el dia anterior"
     done
