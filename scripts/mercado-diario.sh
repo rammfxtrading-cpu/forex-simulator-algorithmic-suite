@@ -17,7 +17,8 @@
 # publicar (hueco sin aceptar, incompleto, festivo corto…) queda RETENIDO: el publicador para en el y el rango publicado
 # de ese par termina el dia anterior; el diario lo AVISA (::warning de Actions y «⚠️ RETENIDO» en el resumen). El ultimo
 # dia de datos queda siempre a la espera de la vela siguiente (sin_vela_siguiente): eso es lo normal y no se avisa SOLO
-# si ese par publica 0 o 1 dias nuevos y tiene un solo retenido (FASER-01, orden 1-297); si no, se avisa. Sin
+# si ese par publica 0 o 1 dias nuevos y tiene un solo retenido (FASER-01, orden 1-297); si no, se avisa. Una linea con
+# «retenido» de forma desconocida se avisa siempre como «⚠️ RETENIDO (forma desconocida)» (falla cerrada, orden 1-301). Sin
 # --anota: si hay publicaciones con huecos aceptados, el log las deja para añadirlas por commit (orden 1-193, P4).
 # ORDEN 1-194 (H5): el mercado v1 va en su PROPIO job del workflow (despues del de forex-data, con su plazo): no alarga
 # el de los nueve pares. En ese job, MERCADO_TOPE_BYTES es el de vars.MERCADO_V1_TOPE_BYTES y, sin ella, 0: el job v1 NO
@@ -129,10 +130,19 @@ case "$1" in
     # nuevos. Ponerse al dia de 2 o mas dias de golpe (p. ej. una noche que no corrio) queda visible. (b) no se mira aqui:
     # lo garantiza el bucle del publicador (lib/mercado/publicador-v1.mjs l. 144-147: para en el primer dia no publicable).
     # Cada linea sale como «PAR NUEVOS DIA MOTIVO DETALLE»; NUEVOS = ? si la linea no es «publica … (N nuevos)» ni «sin_cambios».
-    ret=$(sed -n \
-      -e 's/^\([A-Z]\{6\}\) publica v1\.[0-9]* hasta [0-9-]* (\([0-9]*\) nuevos) · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$/\1 \2 \3 \4 \5/p' -e 't' \
-      -e 's/^\([A-Z]\{6\}\) sin_cambios · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$/\1 0 \2 \3 \4/p' -e 't' \
-      -e 's/^\([A-Z]\{6\}\) [a-z_]*.* · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$/\1 ? \2 \3 \4/p' "$log")
+    # Las tres formas conocidas, en variables: las mismas sirven para capturar y, abajo, para saber que lineas NO casan.
+    p1='^\([A-Z]\{6\}\) publica v1\.[0-9]* hasta [0-9-]* (\([0-9]*\) nuevos) · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$'
+    p2='^\([A-Z]\{6\}\) sin_cambios · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$'
+    p3='^\([A-Z]\{6\}\) [a-z_]*.* · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$'
+    ret=$(sed -n -e "s/$p1/\\1 \\2 \\3 \\4 \\5/p" -e 't' -e "s/$p2/\\1 0 \\2 \\3 \\4/p" -e 't' -e "s/$p3/\\1 ? \\2 \\3 \\4/p" "$log")
+    # FASER-01 BAJA-1 (orden 1-301): falla CERRADA. Toda linea con «retenido» que no case con ninguna de las tres formas
+    # (motivo con digitos, CRLF, detalle partido…) se queda visible como «⚠️ RETENIDO (forma desconocida)» y nunca se
+    # calla. Los patrones NO se ensanchan.
+    : > "$EST/v1_desconocidos"
+    sed -n -e "/$p1/d" -e "/$p2/d" -e "/$p3/d" -e '/retenido/p' "$log" | tr -d '\r' | while IFS= read -r linea; do
+      echo "$linea" >> "$EST/v1_desconocidos"
+      echo "::warning title=Mercado v1 RETENIDO::(forma desconocida) $linea"
+    done
     printf '%s\n' "$ret" | while read -r par nuevos dia motivo detalle; do
       [ -z "$par" ] && continue
       cuantos=$(printf '%s\n' "$ret" | awk -v p="$par" '$1 == p' | wc -l | tr -d ' ')
@@ -164,6 +174,9 @@ case "$1" in
       fi
       if [ -s "$EST/v1_retenidos" ]; then
         while read -r par dia motivo detalle; do echo "    ⚠️ RETENIDO $par $dia ($motivo: $detalle): su rango publicado termina el dia anterior"; done < "$EST/v1_retenidos"
+      fi
+      if [ -s "$EST/v1_desconocidos" ]; then
+        while IFS= read -r linea; do echo "    ⚠️ RETENIDO (forma desconocida): $linea"; done < "$EST/v1_desconocidos"
       fi
     fi
     echo "=== codigo $final ==="

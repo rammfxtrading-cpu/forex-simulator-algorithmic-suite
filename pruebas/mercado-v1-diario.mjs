@@ -183,6 +183,32 @@ titulo('F · FASER-01 (orden 1-297): sin_vela_siguiente solo calla con (a) ese m
   oraculo('MV1D', 'F · una linea con retenido que no es «publica … (N nuevos)» ni «sin_cambios» → visible (nuevos desconocido)', raro.avisos.length === 1, JSON.stringify(raro))
 }
 
+titulo('G · FASER-01 BAJA-1 (orden 1-301): la captura de RETENIDO falla CERRADA (forma desconocida → visible, nunca callada)')
+{
+  const nf = path.join(dir, 'node-g')
+  fs.writeFileSync(nf, '#!/bin/sh\ncase "$*" in *mercado-v1-publica.mjs*) cat "$FALSO_LINEAS"; exit 0 ;; esac\nexit 0\n', { mode: 0o755 })
+  const SV = 'sin_vela_siguiente (su ultimo hueco aun no es definitivo)'
+  const NORMAL = `GBPUSD publica v1.4 hasta 2026-11-23 (1 nuevos) · retenido 2026-11-24 ${SV}`
+  const correG = (nombre, texto) => {
+    const fl = path.join(dir, `lineas-g-${nombre}`), est = path.join(dir, `eg-${nombre}`)
+    fs.writeFileSync(fl, texto)
+    const env = { PATH: process.env.PATH, FALSO_LINEAS: fl, MERCADO_NODE: nf, MERCADO_ESPERA: 'true', MERCADO_ESTADO: est, MERCADO_TOPE_BYTES: '0' }
+    const v = spawnSync('sh', [path.join(REPO, 'scripts/mercado-diario.sh'), 'v1'], { encoding: 'utf8', env })
+    const r = spawnSync('sh', [path.join(REPO, 'scripts/mercado-diario.sh'), 'resumen-v1'], { encoding: 'utf8', env })
+    return { status: v.status, avisos: v.stdout.split('\n').filter(l => l.startsWith('::warning')), resumen: r.stdout.split('\n').filter(l => /RETENIDO/.test(l)) }
+  }
+  // forma 1 de Astra: motivo con digitos (no casa con [a-z_]*), junto a una linea normal de otro par
+  const dig = correG('digitos', [`EURUSD publica v1.8 hasta 2026-11-23 (1 nuevos) · retenido 2026-11-24 hueco2 (detalle)`, NORMAL].join('\n') + '\n')
+  oraculo('MV1D', 'G · motivo con digitos → «::warning … (forma desconocida)» y «⚠️ RETENIDO (forma desconocida)» en el resumen; la linea normal de GBPUSD sigue callada',
+    dig.status === 0 && dig.avisos.length === 1 && /^::warning title=Mercado v1 RETENIDO::\(forma desconocida\) EURUSD publica .* hueco2 \(detalle\)$/.test(dig.avisos[0])
+    && dig.resumen.length === 1 && /^    ⚠️ RETENIDO \(forma desconocida\): EURUSD publica .* hueco2 \(detalle\)$/.test(dig.resumen[0]), JSON.stringify(dig))
+  // forma 2 de Astra: CRLF (el $ no casa por el \r final); el aviso sale sin el \r
+  const crlf = correG('crlf', [`EURUSD publica v1.8 hasta 2026-11-23 (1 nuevos) · retenido 2026-11-24 ${SV}`, NORMAL].join('\r\n') + '\r\n')
+  oraculo('MV1D', 'G · CRLF → las dos lineas visibles como forma desconocida (nunca callado), sin \\r en el aviso',
+    crlf.status === 0 && crlf.avisos.length === 2 && crlf.avisos.every(a => /^::warning title=Mercado v1 RETENIDO::\(forma desconocida\) [A-Z]{6} publica .*\)$/.test(a))
+    && crlf.resumen.length === 2 && crlf.resumen.every(l => /^    ⚠️ RETENIDO \(forma desconocida\): /.test(l) && !l.includes('\r')), JSON.stringify(crlf))
+}
+
 titulo('D · el workflow (orden 1-194, H5: el v1 en su propio job)')
 {
   const y = fs.readFileSync(path.join(REPO, '.github/workflows/mercado-diario.yml'), 'utf8')
