@@ -56,6 +56,61 @@ touch "$EST/pares"
 case "$TOPE" in ''|*[!0-9]*) [ -n "$TOPE" ] && { echo "MERCADO_TOPE_BYTES no valido: un entero de bytes"; exit 4; } ;; esac
 case "$PAUSA" in ''|*[!0-9]*) echo "PAUSA_ENTRE_PARES_S no valido: un entero de segundos"; exit 4 ;; esac
 
+# AVISOS DEL RESUMEN (CTO 2-256: opcion (a), aceptar el retraso CON vigilancia).
+# Solo LEE los logs de esta ejecucion: no cambia como se baja ni el codigo de
+# salida. Avisa de dos cosas, por par:
+#   · MAS de AVISO_DIAS_LABORABLES (3) dias laborables sin avanzar: el N de la
+#     linea «ultima AAAA-MM-DD (retraso: N dia(s) de mercado)» que escribe
+#     actualizar-diario.js (lun-vie entre la ultima vela y AYER) en el ultimo
+#     intento del par (el reintento si lo hubo). Sin esa linea (no empezado,
+#     tope, sin tiempo) se dice «retraso sin medir», que no es un aviso;
+#   · CUALQUIER HTTP 403 o 429 del proveedor en sus intentos («· intento i/n ·
+#     HTTP 403 ·», el log de lib/mercado/descarga.mjs), y el corte por 429.
+# Cada aviso sale en el log y, en Actions, como anotacion ::warning:: y en el
+# resumen del job (GITHUB_STEP_SUMMARY).
+AVISO_DIAS="${AVISO_DIAS_LABORABLES:-3}"
+http_de() {   # http_de PAR CODIGO → cuantos intentos del par recibieron ese HTTP
+  n=0
+  for f in "$EST/log_$1_paso" "$EST/log_$1_reintento"; do
+    [ -f "$f" ] || continue
+    k=$(grep -c "· intento [0-9]*/[0-9]* · HTTP $2 ·" "$f")
+    n=$((n + ${k:-0}))
+  done
+  echo "$n"
+}
+avisa() {
+  echo "  ⚠️ AVISO $1"
+  [ "${GITHUB_ACTIONS:-}" = true ] && echo "::warning title=Mercado diario::$1"
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "- ⚠️ $1" >> "$GITHUB_STEP_SUMMARY"
+  hubo_aviso=1
+}
+avisos() {   # avisos CODIGO_FINAL (solo para el titulo del resumen del job)
+  codigo_final=$1; hubo_aviso=0
+  case "$AVISO_DIAS" in ''|*[!0-9]*) echo "  AVISO_DIAS_LABORABLES no valido ($AVISO_DIAS): se usa 3"; AVISO_DIAS=3 ;; esac
+  echo "  --- Avisos (mas de $AVISO_DIAS dias laborables sin avanzar, o HTTP 403/429) ---"
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "### Mercado diario: avisos (codigo $codigo_final)" >> "$GITHUB_STEP_SUMMARY"
+  for par in $PARES; do
+    ult=""
+    for f in "$EST/log_${par}_reintento" "$EST/log_${par}_paso"; do [ -f "$f" ] && { ult=$f; break; }; done
+    medida=""
+    [ -n "$ult" ] && medida=$(sed -n 's/.* ultima \([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\) (retraso: \([0-9][0-9]*\) dia.*/\1 \2/p' "$ult" | tail -n 1)
+    if [ -z "$medida" ]; then
+      echo "  $par: retraso sin medir hoy (no es un aviso)"
+    else
+      set -- $medida
+      [ "$2" -gt "$AVISO_DIAS" ] && avisa "$par: ultima vela $1, $2 dias laborables sin avanzar (mas de $AVISO_DIAS)"
+    fi
+    for h in 403 429; do
+      c=$(http_de "$par" "$h")
+      [ "$c" -gt 0 ] && avisa "$par: el proveedor respondio HTTP $h en $c intento(s)"
+    done
+  done
+  [ -f "$EST/corte" ] && avisa "corte por HTTP 429: $(cat "$EST/corte")"
+  [ $hubo_aviso = 0 ] && echo "  ninguno"
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ $hubo_aviso = 0 ] && echo "- ninguno" >> "$GITHUB_STEP_SUMMARY"
+  return 0
+}
+
 consumido() { awk '$3 ~ /^[0-9]+$/ { s += $3 } END { print s + 0 }' "$EST/pares"; }
 hubo_par() { awk '$2 ~ /^[0-9]+$/ { n++ } END { exit n ? 0 : 1 }' "$EST/pares"; }
 
@@ -211,6 +266,7 @@ case "$1" in
     elif [ $hay3 = 1 ]; then final=3
     elif [ $hay2 = 1 ]; then final=2
     fi
+    avisos "$final"
     echo "=== codigo $final ==="
     exit $final
     ;;
