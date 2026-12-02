@@ -2,7 +2,7 @@
 // las ordenes (lib/mercado/orden-v1.mjs) y corre ordenPublica con dependencias falsas, apuntando TODO lo que llega al
 // almacen y al cerrojo (el registro: las peticiones) y las esperas. Se puede correr con el codigo del ancla (e15f63d) y con
 // el nuevo: con --proyecto produccion o sin --proyecto, el registro tiene que ser el mismo byte a byte. Datos inventados.
-//   escenario(O, { falla, args, intentos })
+//   escenario(O, { falla, args, conProyecto, fallosCerrojo })
 //     falla: null | { op: 'lee' | 'sube', ruta: RegExp, veces: n (Infinity: siempre), ficha }  el almacen lanza un 429
 //            como el real (scripts/mercado-v1-dependencias.mjs almacenDe): errorPropio «leer <ruta>: StorageApiError
 //            HTTP 429» con http429 = ficha
@@ -26,7 +26,7 @@ const DATOS = { EURUSD: velas('2026-03-01', '2026-03-06', [['2026-03-03T10:01Z',
 export const FICHA = { error: 'too_many_connections', message: 'Too many connections', retryAfter: null }
 export const ID = '0a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d'
 
-export async function escenario(O, { falla = null, args = [], conProyecto = true } = {}) {
+export async function escenario(O, { falla = null, args = [], conProyecto = true, fallosCerrojo = {} } = {}) {
   const o = new Map(), registro = [], esperas = []
   const veces = new Map()
   const lanza = (op, ruta) => {
@@ -40,7 +40,7 @@ export async function escenario(O, { falla = null, args = [], conProyecto = true
     async borra(r) { registro.push(['borra', r]); o.delete(r) },
     async lista(p) { registro.push(['lista', p]); return [...o].filter(([k]) => k.startsWith(p)).map(([ruta, b]) => ({ ruta, bytes: b.length })) },
   }
-  const cer = cerrojoEnMemoria({ registro })
+  const cer = cerrojoEnMemoria({ registro, fallos: fallosCerrojo })
   const deps = {
     leeCopia: async (base, par) => DATOS[par], descarga: async par => DATOS[par],
     almacen: () => alm, cerrojo: () => cer,

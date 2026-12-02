@@ -36,14 +36,16 @@ export function claves() {
   return { url: env.NEXT_PUBLIC_SUPABASE_URL.trim(), key: getClaveServidor(env) }
 }
 // 1-321: el fetch del cliente apunta la ficha del ultimo 429 (cuerpo y Retry-After, saneados)
-const r429 = registro429()
+export const r429 = registro429()
+// el fetch del cliente de Storage (exportado para la prueba: en la tanda, supabase-js es un doble)
+export const fetchDelCliente = base => r429.envuelve(L.fetchConLimite(base, F.LIMITES.grandeMs))
 let cliente = null
 function sb() {
   if (cliente) return cliente
   let c
   try { c = claves() } catch (e) { throw saneado('claves de Supabase', e) }
   if (!c.url || !c.key) throw errorPropio('faltan NEXT_PUBLIC_SUPABASE_URL o la clave de servidor (lib/claveServidor.cjs)')
-  cliente = createClient(c.url, c.key, { global: { fetch: r429.envuelve(L.fetchConLimite((...a) => globalThis.fetch(...a), F.LIMITES.grandeMs)) } })
+  cliente = createClient(c.url, c.key, { global: { fetch: fetchDelCliente((...a) => globalThis.fetch(...a)) } })
   return cliente
 }
 
