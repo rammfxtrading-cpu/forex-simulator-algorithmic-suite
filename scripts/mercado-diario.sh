@@ -62,8 +62,9 @@ case "$PAUSA" in ''|*[!0-9]*) echo "PAUSA_ENTRE_PARES_S no valido: un entero de 
 #   · MAS de AVISO_DIAS_LABORABLES (3) dias laborables sin avanzar: el N de la
 #     linea «ultima AAAA-MM-DD (retraso: N dia(s) de mercado)» que escribe
 #     actualizar-diario.js (lun-vie entre la ultima vela y AYER) en el ultimo
-#     intento del par (el reintento si lo hubo). Sin esa linea (no empezado,
-#     tope, sin tiempo) se dice «retraso sin medir», que no es un aviso;
+#     intento del par que la tenga (el reintento si lo hubo y la trae; si no,
+#     la del paso: los datos no retroceden). Sin esa linea en ninguno (no
+#     empezado, tope, sin tiempo) se dice «retraso sin medir», que no es aviso;
 #   · CUALQUIER HTTP 403 o 429 del proveedor en sus intentos («· intento i/n ·
 #     HTTP 403 ·», el log de lib/mercado/descarga.mjs), y el corte por 429.
 # Cada aviso sale en el log y, en Actions, como anotacion ::warning:: y en el
@@ -90,10 +91,12 @@ avisos() {   # avisos CODIGO_FINAL (solo para el titulo del resumen del job)
   echo "  --- Avisos (mas de $AVISO_DIAS dias laborables sin avanzar, o HTTP 403/429) ---"
   [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "### Mercado diario: avisos (codigo $codigo_final)" >> "$GITHUB_STEP_SUMMARY"
   for par in $PARES; do
-    ult=""
-    for f in "$EST/log_${par}_reintento" "$EST/log_${par}_paso"; do [ -f "$f" ] && { ult=$f; break; }; done
     medida=""
-    [ -n "$ult" ] && medida=$(sed -n 's/.* ultima \([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\) (retraso: \([0-9][0-9]*\) dia.*/\1 \2/p' "$ult" | tail -n 1)
+    for f in "$EST/log_${par}_reintento" "$EST/log_${par}_paso"; do
+      [ -f "$f" ] || continue
+      medida=$(sed -n 's/.* ultima \([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\) (retraso: \([0-9][0-9]*\) dia.*/\1 \2/p' "$f" | tail -n 1)
+      [ -n "$medida" ] && break
+    done
     if [ -z "$medida" ]; then
       echo "  $par: retraso sin medir hoy (no es un aviso)"
     else

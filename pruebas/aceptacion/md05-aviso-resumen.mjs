@@ -35,7 +35,10 @@ echo "  Transferencia (objetos anuales leidos del bucket): 1 descarga(s), 0 byte
 c=$(cat "$f.c" 2>/dev/null); exit \${c:-0}
 `
 const retraso = (par, dia, n) => `  ${par.padEnd(8)} ${n <= 2 ? '✓' : '⚠️'} ultima ${dia} (retraso: ${n} dia(s) de mercado)`
-const intento = (par, dia, i, h) => `    ${par} ${dia} · intento ${i}/3 · HTTP ${h} · 0 bytes · servidor · 120 ms`
+// los dos formatos reales de lib/mercado/descarga.mjs: el del 429 (limite del proveedor) y el de los demas
+const intento = (par, dia, i, h) => h === 429
+  ? `    ${par} ${dia} · intento ${i}/3 · HTTP 429 · 0 bytes · limite del proveedor · sin Retry-After · 120 ms`
+  : `    ${par} ${dia} · intento ${i}/3 · HTTP ${h} · 0 bytes · servidor · 120 ms`
 const normal = par => [{ c: 0, l: [retraso(par, '2026-12-01', 0)] }]
 
 function corre(guion, { env: extra = {}, resumen = true } = {}) {
@@ -74,6 +77,8 @@ oraculo('MD05', '3 dias (el limite) NO avisa: solo un aviso, el de EURUSD', !!b 
 oraculo('MD05', 'el aviso no cambia el codigo: el resumen sale con 0 (el codigo lo da actualizar-diario.js)', !!b && b.final === 0, b ? `final ${b.final}` : '')
 const b2 = hayScript ? corre({ EURUSD: [{ c: 2, l: [retraso('EURUSD', '2026-11-24', 5)] }, { c: 0, l: [retraso('EURUSD', '2026-12-01', 0)] }] }) : null
 oraculo('MD05', 'con reintento manda su linea: 5 dias en el paso y 0 en el reintento → sin aviso de retraso', hay(b2) && b2.avisos.length === 0, sin(b2))
+const b5 = hayScript ? corre({ EURUSD: [{ c: 2, l: [retraso('EURUSD', '2026-11-24', 5)] }, { c: 4, l: ['  Fatal: sin estado de los datos'] }] }) : null
+oraculo('MD05', 'reintento SIN linea de retraso: vale la del paso (5 dias → aviso), no «sin medir» (revision interna R1)', !!b5 && b5.avisos.some(l => /EURUSD.*2026-11-24.*5 dias/.test(l)) && !/EURUSD: retraso sin medir/.test(b5.bloque), sin(b5))
 const b3 = hayScript ? corre({ USDJPY: [{ c: 0, l: [retraso('USDJPY', '2026-11-20', 7)] }] }, { env: { AVISO_DIAS_LABORABLES: '7' } }) : null
 oraculo('MD05', 'el umbral se configura (AVISO_DIAS_LABORABLES=7: 7 dias no avisan)', hay(b3) && b3.avisos.length === 0, sin(b3))
 const b4 = hayScript ? corre({ USDJPY: [{ c: 0, l: [retraso('USDJPY', '2026-11-25', 4)] }] }, { env: { AVISO_DIAS_LABORABLES: 'tres' } }) : null
