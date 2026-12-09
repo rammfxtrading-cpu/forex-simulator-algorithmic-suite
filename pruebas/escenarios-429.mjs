@@ -3,7 +3,7 @@
 // almacen y al cerrojo (el registro: las peticiones) y las esperas. Se puede correr con el codigo del ancla (e15f63d) y con
 // el nuevo: con --proyecto produccion o sin --proyecto, el registro tiene que ser el mismo byte a byte. Datos inventados.
 //   escenario(O, { falla, args, conProyecto, fallosCerrojo })
-//     falla: null | { op: 'lee' | 'sube', ruta: RegExp, veces: n (Infinity: siempre), ficha }  el almacen lanza un 429
+//     falla: null | { op: 'lee' | 'sube', ruta: RegExp, veces: n (Infinity: siempre), desde: k (la k-esima vez, por defecto 1), ficha, no429 }  el almacen lanza un 429
 //            como el real (scripts/mercado-v1-dependencias.mjs almacenDe): errorPropio «leer <ruta>: StorageApiError
 //            HTTP 429» con http429 = ficha
 //   → { codigo, lineas, registro, esperas, lecturasDe(ruta) }
@@ -32,7 +32,12 @@ export async function escenario(O, { falla = null, args = [], conProyecto = true
   const lanza = (op, ruta) => {
     if (!falla || falla.op !== op || !falla.ruta.test(ruta)) return
     const n = (veces.get(ruta) ?? 0) + 1; veces.set(ruta, n)
-    if (n <= falla.veces) throw Object.assign(errorPropio(`${op === 'lee' ? 'leer' : 'subir'} ${ruta}: StorageApiError HTTP 429`), { http429: falla.ficha ?? FICHA })
+    const desde = falla.desde ?? 1
+    if (n < desde || n >= desde + falla.veces) return
+    const que = `${op === 'lee' ? 'leer' : 'subir'} ${ruta}`
+    // r3 (B3-02): un error que NO es un 429 (p. ej. un 500), sin ficha: el camino de siempre, tambien en la rama
+    if (falla.no429) throw errorPropio(`${que}: StorageApiError HTTP 500`)
+    throw Object.assign(errorPropio(`${que}: StorageApiError HTTP 429`), { http429: falla.ficha ?? FICHA })
   }
   const alm = {
     async lee(r) { registro.push(['lee', r]); lanza('lee', r); const b = o.get(r); return b == null ? null : Buffer.from(b) },

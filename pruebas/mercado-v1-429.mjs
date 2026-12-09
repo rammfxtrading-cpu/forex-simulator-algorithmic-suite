@@ -7,6 +7,7 @@
  * 2 · Cada 429 se apunta siempre: error (lista cerrada), message (solo con forma de frase segura) y Retry-After.
  * 3 · Espera acotada solo en la rama y solo en la RELECTURA de un trozo: 429 una vez → publica; 429 siempre → 3 esperas
  *     (2+4+8 s) y PARA; la subida nunca se repite; un Retry-After de mas de 15 s no se espera.
+ *     El tope (3 esperas, 30 s) es POR TROZO (B3-03, revisor r3). Un error que no es 429 nunca se espera (B3-02).
  * 4 · --proyecto rama comprueba, sin peticiones, que la URL de las claves es la de la rama; si no, codigo 4 y nada.
  * 5 · El fetch del cliente recoge el cuerpo y Retry-After del 429 (storage-js los pierde) y el almacen real los pega a
  *     su error: con supabase-js de verdad y un fetch falso (sin red).
@@ -29,6 +30,11 @@ const ANCLA = {
   releeSiempre: [3, 10, '8659091572a4827d', '013d5788d1ac3510'],
   subeUna: [3, 9, 'c820753cb86083a3', 'd1f114426d6fb645'],
   punteroUna: [3, 1, 'a2421fadb79b5055', '9679564512d445c7'],
+  // r3 (medido igual, con e15f63d, 9-dic): B3-02 un error que no es 429 en la relectura; B3-01 el 429 en el puntero
+  // DESPUES de la subida (su subida y su relectura): el camino INCIERTO
+  releeNo429: [3, 10, '8659091572a4827d', 'cd7f5d84dd7bfee6'],
+  punteroSube: [3, 21, 'da9213a4f43a4ca8', 'e2af8a75d67ce963'],
+  punteroRelee: [3, 22, '4df1f60456a49c1f', '2a4f1a0c10d69c8a'],
 }
 const CASOS = {
   sinFallo: null,
@@ -36,13 +42,17 @@ const CASOS = {
   releeSiempre: { op: 'lee', ruta: TERCERO, veces: Infinity },
   subeUna: { op: 'sube', ruta: TERCERO, veces: 1 },
   punteroUna: { op: 'lee', ruta: /^v1\/actual\.json$/, veces: 1 },
+  releeNo429: { op: 'lee', ruta: TERCERO, veces: 1, no429: true },
+  punteroSube: { op: 'sube', ruta: /^v1\/actual\.json$/, veces: 1 },
+  punteroRelee: { op: 'lee', ruta: /^v1\/actual\.json$/, veces: 1, desde: 3 },
 }
 for (const args of [[], ['--proyecto', 'produccion']]) {
   for (const [k, falla] of Object.entries(CASOS)) {
     const r = await escenario(O, { falla, args })
     const m = [r.codigo, r.registro.length, h(r.registro), h(sin429(r.lineas))]
     oraculo('R429', `${args.join(' ') || 'sin --proyecto'} · ${k}: el mismo registro y las mismas lineas que el ancla, y ninguna espera`, JSON.stringify(m) === JSON.stringify(ANCLA[k]) && r.esperas.length === 0, `${JSON.stringify(m)} frente a ${JSON.stringify(ANCLA[k])}; esperas ${r.esperas.length}`)
-    if (falla) oraculo('R429', `${args.join(' ') || 'sin --proyecto'} · ${k}: el 429 se apunta UNA vez, con su ficha`, r.lineas.filter(l => /^429/.test(l)).length === 1 && r.lineas.some(l => l.includes('error too_many_connections · message Too many connections · Retry-After sin cabecera')), r.lineas.filter(l => /^429/.test(l)).join(' | '))
+    if (falla?.no429) oraculo('R429', `${args.join(' ') || 'sin --proyecto'} · ${k}: un error que no es 429 no deja ninguna linea «429»`, !r.lineas.some(l => /^429/.test(l)), r.lineas.filter(l => /^429/.test(l)).join(' | '))
+    else if (falla) oraculo('R429', `${args.join(' ') || 'sin --proyecto'} · ${k}: el 429 se apunta UNA vez, con su ficha`, r.lineas.filter(l => /^429/.test(l)).length === 1 && r.lineas.some(l => l.includes('error too_many_connections · message Too many connections · Retry-After sin cabecera')), r.lineas.filter(l => /^429/.test(l)).join(' | '))
   }
 }
 const sinFlag = await escenario(O, { falla: CASOS.releeUna, args: [] })
@@ -83,6 +93,19 @@ for (const [k, ruta] of [['manifiesto', /\/manifiestos\//], ['puntero', /^v1\/ac
   oraculo('R429', `rama, 429 en la lectura del ${k}: no se espera (solo la relectura del trozo; T-01, revisor r1) y las peticiones son las de produccion`, rr.esperas.length === 0 && rr.codigo !== 0 && h(rr.registro) === h(ra.registro), `esperas ${rr.esperas.length}, codigo ${rr.codigo}`)
 }
 
+// r3 (revisor r3)
+const sinRama = l => sin429(l).filter(x => !/^--proyecto rama:/.test(x))
+const rN = await escenario(O, { falla: CASOS.releeNo429, args: ['--proyecto', 'rama'] })
+oraculo('R429', 'B3-02: rama, un error que NO es 429 (500) en la relectura: ni espera ni reintento; registro y lineas del ancla', rN.codigo === 3 && rN.esperas.length === 0 && h(rN.registro) === ANCLA.releeNo429[2] && h(sinRama(rN.lineas)) === ANCLA.releeNo429[3], `codigo ${rN.codigo}, esperas ${rN.esperas.length}`)
+for (const k of ['punteroSube', 'punteroRelee']) {
+  const rr = await escenario(O, { falla: CASOS[k], args: ['--proyecto', 'rama'] })
+  oraculo('R429', `B3-01: rama, ${k} (INCIERTO): codigo 3, ninguna espera, el registro del ancla y el 429 apuntado UNA vez con su ficha`, rr.codigo === 3 && rr.esperas.length === 0 && h(rr.registro) === ANCLA[k][2] && rr.lineas.filter(l => /^429/.test(l)).length === 1 && rr.lineas.some(l => /^429: error too_many_connections · message Too many connections · Retry-After sin cabecera$/.test(l)), rr.lineas.filter(l => /^429/.test(l)).join(' | '))
+}
+// B3-03: el tope es POR TROZO (decision pendiente del CTO si lo quiere por ejecucion); la linea de la rama lo dice
+const TROZOS = /^v1\/(EURUSD|GBPUSD)\/2026\/\d\d\/\d\d\.[0-9a-f]{64}\.bin\.br$/
+const rT = await escenario(O, { falla: { op: 'lee', ruta: TROZOS, veces: 1, desde: 1 }, args: ['--proyecto', 'rama'] })
+oraculo('R429', 'B3-03: rama, 429 una vez en CADA trozo (6): una espera de 2 s por trozo, publica, y la linea dice «por trozo»', rT.codigo === 0 && JSON.stringify(rT.esperas) === JSON.stringify(Array(6).fill(2000)) && rT.lineas.some(l => /^--proyecto rama: .*30 s en total por trozo; despues, PARA$/.test(l)), `codigo ${rT.codigo}, esperas ${JSON.stringify(rT.esperas)}`)
+
 titulo('3 · --proyecto: uso y comprobacion de la URL')
 const sinP = await escenario(O, { falla: null, args: ['--proyecto', 'rama'], conProyecto: false })
 oraculo('R429', 'si compruebaProyecto falla: codigo 4 y NINGUNA peticion', sinP.codigo === 4 && sinP.registro.length === 0, `codigo ${sinP.codigo}, ${sinP.registro.length} peticiones`)
@@ -110,6 +133,12 @@ oraculo('R429', 'B2-03 (r2): un Retry-After de 7 cifras o con decimales es ilegi
 oraculo('R429', 'cuerpo no JSON, sin cuerpo y sin Retry-After', /^cuerpo no JSON [0-9a-f]{16}$/.test(H.ficha429({ cuerpo: '<html>' }).error) && H.ficha429({}).error === 'sin cuerpo' && H.ficha429({}).retryAfter === null)
 oraculo('R429', 'Retry-After como fecha HTTP: segundos hasta esa fecha', H.retryAfterDe('Wed, 02 Dec 2026 10:00:07 GMT', Date.parse('2026-12-02T10:00:00Z')) === 7)
 oraculo('R429', 'la tabla de esperas: 2, 4, 8 s y nada mas; tope total de 30 s; Retry-After ilegible: no se espera (B2-03, r2)', H.esperaRama({}, 1, 0) === 2000 && H.esperaRama({}, 3, 6000) === 8000 && H.esperaRama({}, 4, 0) === null && H.esperaRama({}, 3, 25000) === null && H.esperaRama({ retryAfter: 'ilegible' }, 1, 0) === null)
+// r3 (revisor r3)
+const malosR3 = ['connect to db-pooler.internal:6543 refused', 'user ramon at host db.example.com', 'key ABCDEFGHIJKLMNO PQRSTUVWXYZ0123', 'secret a1b2c3d4e5f6a7b.c8d9e0f1a2b3c4d', 'mail ramon(at)gmail.com', 'mail ramon@gmail.com', 'password incorrecta', 'ABCDEFGHIJKLMNOTooManyRequestsPQRSTUVWXYZABCD']
+oraculo('R429', 'B3-04: host, puerto, direccion, palabra de credencial, clave partida o un codigo pegado entre dos trozos: nunca tal cual', malosR3.every(m => H.mensajeDe(m).startsWith('(ajeno) ')), malosR3.map(H.mensajeDe).join(' | '))
+oraculo('R429', 'B3-06: un Retry-After con forma de fecha que no es la HTTP es ilegible', ['2026-12-10', '10 Dec 2026', 'Wed, 2 Dec 2026 10:00:07 GMT'].every(v => H.retryAfterDe(v) === 'ilegible'))
+oraculo('R429', 'B3-07: una fecha HTTP ya pasada da 0 s, nunca negativo', H.retryAfterDe('Wed, 02 Dec 2026 10:00:00 GMT', Date.parse('2026-12-02T10:00:05Z')) === 0)
+oraculo('R429', 'B3-08: un 429 con el cuerpo vacio es «sin cuerpo», no la huella del vacio', H.ficha429({ cuerpo: '' }).error === 'sin cuerpo')
 
 titulo('5 · el fetch recoge el 429 y el almacen real lo pega a su error (supabase-js, sin red)')
 const respuestas = []
