@@ -46,9 +46,16 @@ const CASOS = {
   punteroSube: { op: 'sube', ruta: /^v1\/actual\.json$/, veces: 1 },
   punteroRelee: { op: 'lee', ruta: /^v1\/actual\.json$/, veces: 1, desde: 3 },
 }
+// B4-02 (revisor r4): «ninguna espera» no es solo la espera falsa (deps.duerme): en produccion no se programa NINGUN
+// temporizador (medido: el ancla e15f63d tampoco programa ninguno en estos escenarios, 9-dic)
+const temporizadores = []
+const conReloj = async f => { const st = globalThis.setTimeout, si = globalThis.setInterval; temporizadores.length = 0
+  globalThis.setTimeout = (g, ms, ...a) => { temporizadores.push(ms); return st(g, ms, ...a) }; globalThis.setInterval = (g, ms, ...a) => { temporizadores.push(ms); return si(g, ms, ...a) }
+  try { return await f() } finally { globalThis.setTimeout = st; globalThis.setInterval = si } }
 for (const args of [[], ['--proyecto', 'produccion']]) {
   for (const [k, falla] of Object.entries(CASOS)) {
-    const r = await escenario(O, { falla, args })
+    const r = await conReloj(() => escenario(O, { falla, args }))
+    oraculo('R429', `${args.join(' ') || 'sin --proyecto'} · ${k}: ningun temporizador (B4-02)`, temporizadores.length === 0, JSON.stringify(temporizadores))
     const m = [r.codigo, r.registro.length, h(r.registro), h(sin429(r.lineas))]
     oraculo('R429', `${args.join(' ') || 'sin --proyecto'} · ${k}: el mismo registro y las mismas lineas que el ancla, y ninguna espera`, JSON.stringify(m) === JSON.stringify(ANCLA[k]) && r.esperas.length === 0, `${JSON.stringify(m)} frente a ${JSON.stringify(ANCLA[k])}; esperas ${r.esperas.length}`)
     if (falla?.no429) oraculo('R429', `${args.join(' ') || 'sin --proyecto'} · ${k}: un error que no es 429 no deja ninguna linea «429»`, !r.lineas.some(l => /^429/.test(l)), r.lineas.filter(l => /^429/.test(l)).join(' | '))
@@ -114,7 +121,9 @@ for (const a of [['--proyecto', 'otro'], ['--proyecto'], ['--proyecto', 'rama', 
   oraculo('R429', `«${a.join(' ')}»: uso (codigo 4), ninguna peticion`, r.codigo === 4 && r.registro.length === 0, `codigo ${r.codigo}`)
 }
 const simul = await O.ordenPublica(['--base', '/copia', '--proyecto', 'rama'], {})
-oraculo('R429', '--proyecto sin --publica: uso (codigo 4)', simul.codigo === 4)
+oraculo('R429', '--proyecto sin --publica: uso (codigo 4), con la linea que menciona --proyecto', simul.codigo === 4 && simul.lineas.some(l => /\[--proyecto produccion\|rama\]$/.test(l)))
+const usoMal = await O.ordenPublica(['--base', '/copia', '--pares', 'XXX'], {})
+oraculo('R429', 'B4-03 (r4): sin --proyecto, la linea de uso es la de e15f63d, byte a byte', usoMal.codigo === 4 && usoMal.lineas[0] === 'Uso: node scripts/mercado-v1-publica.mjs --base DIR | --descarga-autorizada | --cache-diario [--pares EURUSD,GBPUSD] [--informe RUTA] [--vigente] [--publica [--anota] [--incremental]]', usoMal.lineas[0])
 const REF = { refs: { produccion: 'aaaaaaaaaaaaaaaaaaaa', rama: 'bbbbbbbbbbbbbbbbbbbb' } }
 const tira = f => { try { f(); return null } catch (e) { return e.message } }
 oraculo('R429', 'la URL de la rama vale para rama (con o sin / final)', tira(() => D.compruebaProyectoDe('https://bbbbbbbbbbbbbbbbbbbb.supabase.co/', 'rama', REF)) === null)
@@ -136,6 +145,7 @@ oraculo('R429', 'la tabla de esperas: 2, 4, 8 s y nada mas; tope total de 30 s; 
 // r3 (revisor r3)
 const malosR3 = ['connect to db-pooler.internal:6543 refused', 'user ramon at host db.example.com', 'key ABCDEFGHIJKLMNO PQRSTUVWXYZ0123', 'secret a1b2c3d4e5f6a7b.c8d9e0f1a2b3c4d', 'mail ramon(at)gmail.com', 'mail ramon@gmail.com', 'password incorrecta', 'ABCDEFGHIJKLMNOTooManyRequestsPQRSTUVWXYZABCD']
 oraculo('R429', 'B3-04: host, puerto, direccion, palabra de credencial, clave partida o un codigo pegado entre dos trozos: nunca tal cual', malosR3.every(m => H.mensajeDe(m).startsWith('(ajeno) ')), malosR3.map(H.mensajeDe).join(' | '))
+oraculo('R429', 'B4-06 (r4): «HTTP 429 Too Many Requests» sale tal cual; un prefijo con _ y cifras (ghp_abcdef123) no', H.mensajeDe('HTTP 429 Too Many Requests') === 'HTTP 429 Too Many Requests' && H.mensajeDe('ghp_abcdef123 limited').startsWith('(ajeno) ') && H.mensajeDe('see http://x').startsWith('(ajeno) '))
 oraculo('R429', 'B3-06: un Retry-After con forma de fecha que no es la HTTP es ilegible', ['2026-12-10', '10 Dec 2026', 'Wed, 2 Dec 2026 10:00:07 GMT'].every(v => H.retryAfterDe(v) === 'ilegible'))
 oraculo('R429', 'B3-07: una fecha HTTP ya pasada da 0 s, nunca negativo', H.retryAfterDe('Wed, 02 Dec 2026 10:00:00 GMT', Date.parse('2026-12-02T10:00:05Z')) === 0)
 oraculo('R429', 'B3-08: un 429 con el cuerpo vacio es «sin cuerpo», no la huella del vacio', H.ficha429({ cuerpo: '' }).error === 'sin cuerpo')
@@ -164,6 +174,15 @@ respuestas.push(json(429, { statusCode: '429', error: 'SlowDown', message: 'Slow
 const e5 = (await corre(() => alm.sube('v1/w.bin.br', Buffer.from('x')))).e
 oraculo('R429', 'la subida con 429 tambien lleva su ficha (para el log; no se repite)', e5?.http429?.error === 'SlowDown', JSON.stringify(e5?.http429))
 oraculo('R429', 'toma() vacia el registro: no queda ficha para el error siguiente', reg.toma() === null && respuestas.length === 0)
+// B4-01 (revisor r4): cuerpos que no son JSON, vacios o que se rompen al leerlos: el registro no puede cambiar el error
+// que da storage-js (el mismo mensaje que en e15f63d) y el 429 se sigue reconociendo
+const roto = status => () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"statusCode":"4')); c.error(new Error('cortado')) } }), { status })
+for (const [que, resp, estado, es429] of [['500 en HTML', () => new Response('<html>proxy</html>', { status: 500, headers: { 'content-type': 'text/html' } }), 500, false], ['502 sin cuerpo', () => new Response(null, { status: 502 }), 502, false], ['429 sin cuerpo', () => new Response(null, { status: 429 }), 429, true], ['500 cortado a medias', roto(500), 500, false], ['429 cortado a medias', roto(429), 429, true]]) {
+  respuestas.push(resp)
+  const e = (await corre(() => alm.lee('v1/r.bin.br'))).e
+  oraculo('R429', `B4-01: ${que}: «leer …: StorageApiError HTTP ${estado}», como en el ancla${es429 ? ', y con ficha' : ', sin ficha'}`, e?.propio === true && e.message === `leer v1/r.bin.br: StorageApiError HTTP ${estado}` && (es429 ? e.http429 != null : e.http429 === undefined), `${e?.message} ${JSON.stringify(e?.http429)}`)
+}
+oraculo('R429', 'B4-01: despues, el registro queda vacio', reg.toma() === null && respuestas.length === 0)
 // B1-02 (revisor r1): un 429 de otra peticion (el cerrojo comparte el cliente) no se pega al error siguiente de Storage
 const reg2 = H.registro429(), env2 = reg2.envuelve(fetchFalso)
 respuestas.push(json(429, { code: 'PGRST000', message: 'cerrojo' }, { 'retry-after': '1' }))
