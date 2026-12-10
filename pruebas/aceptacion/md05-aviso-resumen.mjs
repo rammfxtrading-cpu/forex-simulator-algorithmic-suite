@@ -97,10 +97,29 @@ oraculo('MD05', 'un 403 que NO es un intento al proveedor (otra linea del log) n
 const e = hayScript ? corre({ USDCHF: [{ c: 2, corte: true, l: [intento('USDCHF', '2026-12-01', 1, 429)] }] }) : null
 oraculo('MD05', '429 con corte: aviso del 429 de USDCHF y aviso del corte', !!e && e.avisos.some(l => /USDCHF.*HTTP 429 en 1 intento/.test(l)) && e.avisos.some(l => /corte por HTTP 429/.test(l)), sin(e))
 oraculo('MD05', 'con el corte, el codigo sigue siendo el de antes (2)', !!e && e.final === 2, e ? `final ${e.final}` : '')
+// F1M-03 (ronda interna de la mezcla, 1-326): el aviso del corte lleva lo que apunto el sh (el par), y el 403 no toca el codigo
+oraculo('MD05', 'F1M-03b: el aviso del corte dice donde se corto (USDCHF)', !!e && e.avisos.some(l => /corte por HTTP 429: .*USDCHF/.test(l)), sin(e))
+const dSin403 = hayScript ? corre({ AUDUSD: [{ c: 2, l: [intento('AUDUSD', '2026-12-01', 1, 503), retraso('AUDUSD', '2026-11-30', 1)] }, { c: 0, l: [intento('AUDUSD', '2026-12-01', 1, 503), retraso('AUDUSD', '2026-12-01', 0)] }], USDCAD: [{ c: 2, l: [intento('USDCAD', '2026-12-01', 1, 503), intento('USDCAD', '2026-12-01', 2, 503), retraso('USDCAD', '2026-11-30', 1)] }] }) : null
+oraculo('MD05', 'F1M-03a: con 403 el codigo final es el mismo que con 503 en su lugar', !!d && !!dSin403 && d.final === dSin403.final, d && dSin403 ? `con 403 ${d.final} · con 503 ${dSin403.final}` : '')
 
 titulo('5 · en Actions: anotacion y resumen del job')
 const f = hayScript ? corre({ EURUSD: [{ c: 0, l: [retraso('EURUSD', '2026-11-25', 4)] }] }, { env: { GITHUB_ACTIONS: 'true', GITHUB_STEP_SUMMARY: '$SUMARIO' } }) : null
 oraculo('MD05', 'cada aviso sale tambien como ::warning title=Mercado diario::', !!f && /^::warning title=Mercado diario::EURUSD: ultima vela 2026-11-25, 4 dias/m.test(f.salida), '')
 oraculo('MD05', 'y en el resumen del job (GITHUB_STEP_SUMMARY), con el codigo', !!f && /Mercado diario: avisos \(codigo 0\)/.test(f.sumario ?? '') && /EURUSD: ultima vela 2026-11-25/.test(f.sumario ?? ''), f?.sumario ?? '(sin sumario)')
 oraculo('MD05', 'fuera de Actions no hay anotaciones', hay(b) && !/::warning/.test(b.salida), '')
+const ACT = { GITHUB_ACTIONS: 'true', GITHUB_STEP_SUMMARY: '$SUMARIO' }
+const g = hayScript ? corre({}, { env: ACT }) : null
+oraculo('MD05', 'F1M-03c: en Actions sin avisos, el resumen del job dice «- ninguno» y no hay ::warning', !!g && /Mercado diario: avisos \(codigo 0\)\n- ninguno/.test(g.sumario ?? '') && !/::warning/.test(g.salida), g?.sumario ?? '(sin sumario)')
+const h = hayScript ? corre({ USDCHF: [{ c: 2, corte: true, l: [intento('USDCHF', '2026-12-01', 1, 429)] }] }, { env: ACT }) : null
+oraculo('MD05', 'F1M-03d: el titulo del resumen del job lleva el codigo real (2 con el corte)', !!h && /Mercado diario: avisos \(codigo 2\)/.test(h.sumario ?? '') && h.final === 2, h?.sumario ?? '(sin sumario)')
+
+titulo('6 · el aviso, atado al script REAL (F1M-01 y F1M-02, ronda interna de la mezcla 1-326)')
+// el guion falso de arriba imita la linea; aqui se exige que el actualizar-diario.js real la escriba IGUAL
+// y que el umbral del sh sea su MAX_DIAS_MERCADO_RETRASO (si uno cambia y el otro no, md05 en rojo)
+const real = fs.readFileSync(REPO + 'scripts/actualizar-diario.js', 'utf8')
+oraculo('MD05', 'F1M-01: actualizar-diario.js escribe «${P} ✓|⚠️ ultima <fecha> (retraso: <N> dia(s) de mercado)», la forma que lee el sh', real.includes('console.log(`  ${P} ${ok ? \'✓\' : \'⚠️\'} ultima ${ult.toISOString().slice(0,10)} (retraso: ${retraso} dia(s) de mercado)'), '')
+oraculo('MD05', 'F1M-01: el guion falso imita esa forma (dos espacios, el par a 8, la marca, la fecha y N)', retraso('EURUSD', '2026-12-01', 3) === '  EURUSD   ⚠️ ultima 2026-12-01 (retraso: 3 dia(s) de mercado)', JSON.stringify(retraso('EURUSD', '2026-12-01', 3)))
+const max = (real.match(/const MAX_DIAS_MERCADO_RETRASO = (\d+)/) ?? [])[1]
+const umbral = hayScript ? (fs.readFileSync(SCRIPT, 'utf8').match(/AVISO_DIAS="\$\{AVISO_DIAS_LABORABLES:-(\d+)\}"/) ?? [])[1] : null
+oraculo('MD05', 'F1M-02: el umbral por defecto del aviso es MAX_DIAS_MERCADO_RETRASO de actualizar-diario.js', !!max && max === umbral, `MAX ${max} · aviso ${umbral}`)
 fin()
