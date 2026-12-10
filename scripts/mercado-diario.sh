@@ -59,7 +59,8 @@ case "$PAUSA" in ''|*[!0-9]*) echo "PAUSA_ENTRE_PARES_S no valido: un entero de 
 # AVISOS DEL RESUMEN (CTO 2-256: opcion (a), aceptar el retraso CON vigilancia).
 # Solo LEE los logs de esta ejecucion: no cambia como se baja ni el codigo de
 # salida. Avisa de dos cosas, por par:
-#   · MAS de AVISO_DIAS_LABORABLES (3) dias laborables sin avanzar: el N de la
+#   · MAS de AVISO_DIAS_LABORABLES (2; CTO 2-258: el mismo umbral que el «descolgado»
+#     de actualizar-diario.js, MAX_DIAS_MERCADO_RETRASO) dias laborables sin avanzar: el N de la
 #     linea «ultima AAAA-MM-DD (retraso: N dia(s) de mercado)» que escribe
 #     actualizar-diario.js (lun-vie entre la ultima vela y AYER) en el ultimo
 #     intento del par que la tenga (el reintento si lo hubo y la trae; si no,
@@ -69,7 +70,7 @@ case "$PAUSA" in ''|*[!0-9]*) echo "PAUSA_ENTRE_PARES_S no valido: un entero de 
 #     HTTP 403 ·», el log de lib/mercado/descarga.mjs), y el corte por 429.
 # Cada aviso sale en el log y, en Actions, como anotacion ::warning:: y en el
 # resumen del job (GITHUB_STEP_SUMMARY).
-AVISO_DIAS="${AVISO_DIAS_LABORABLES:-3}"
+AVISO_DIAS="${AVISO_DIAS_LABORABLES:-2}"
 http_de() {   # http_de PAR CODIGO → cuantos intentos del par recibieron ese HTTP
   n=0
   for f in "$EST/log_$1_paso" "$EST/log_$1_reintento"; do
@@ -87,7 +88,7 @@ avisa() {
 }
 avisos() {   # avisos CODIGO_FINAL (solo para el titulo del resumen del job)
   codigo_final=$1; hubo_aviso=0
-  case "$AVISO_DIAS" in ''|*[!0-9]*) echo "  AVISO_DIAS_LABORABLES no valido ($AVISO_DIAS): se usa 3"; AVISO_DIAS=3 ;; esac
+  case "$AVISO_DIAS" in ''|*[!0-9]*) echo "  AVISO_DIAS_LABORABLES no valido ($AVISO_DIAS): se usa 2"; AVISO_DIAS=2 ;; esac
   echo "  --- Avisos (mas de $AVISO_DIAS dias laborables sin avanzar, o HTTP 403/429) ---"
   [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "### Mercado diario: avisos (codigo $codigo_final)" >> "$GITHUB_STEP_SUMMARY"
   for par in $PARES; do

@@ -3,7 +3,7 @@
  *
  * Opcion (a) para el 503 del proveedor: aceptar el retraso CON vigilancia. El
  * resumen de scripts/mercado-diario.sh avisa, por par, de:
- *   · mas de 3 dias laborables sin avanzar (la linea «ultima AAAA-MM-DD
+ *   · mas de 2 dias laborables sin avanzar (CTO 2-258; la linea «ultima AAAA-MM-DD
  *     (retraso: N dia(s) de mercado)» de actualizar-diario.js, del ultimo
  *     intento del par);
  *   · cualquier HTTP 403 o 429 del proveedor («· intento i/n · HTTP 403 ·»,
@@ -70,10 +70,10 @@ const a = hayScript ? corre({}) : null
 oraculo('MD05', 'nueve pares al dia: un bloque de avisos con «ninguno» y ningun aviso', !!a && a.bloque.includes('ninguno') && a.avisos.length === 0, sin(a))
 oraculo('MD05', 'el resumen sigue saliendo con 0 y su ultima linea sigue siendo «=== codigo 0 ===»', !!a && a.final === 0 && a.salida.trim().endsWith('=== codigo 0 ==='), a ? `final ${a.final}` : '')
 
-titulo('2 · mas de 3 dias laborables sin avanzar')
-const b = hayScript ? corre({ EURUSD: [{ c: 0, l: [retraso('EURUSD', '2026-11-25', 4)] }], GBPUSD: [{ c: 0, l: [retraso('GBPUSD', '2026-11-26', 3)] }] }) : null
-oraculo('MD05', '4 dias: aviso para EURUSD con la fecha y los dias', !!b && b.avisos.some(l => /EURUSD.*2026-11-25.*4 dias laborables/.test(l)), sin(b))
-oraculo('MD05', '3 dias (el limite) NO avisa: solo un aviso, el de EURUSD', !!b && b.avisos.length === 1 && !b.avisos.some(l => l.includes('GBPUSD')), sin(b))
+titulo('2 · mas de 2 dias laborables sin avanzar (CTO 2-258)')
+const b = hayScript ? corre({ EURUSD: [{ c: 0, l: [retraso('EURUSD', '2026-11-26', 3)] }], GBPUSD: [{ c: 0, l: [retraso('GBPUSD', '2026-11-27', 2)] }] }) : null
+oraculo('MD05', '3 dias: aviso para EURUSD con la fecha y los dias', !!b && b.avisos.some(l => /EURUSD.*2026-11-26.*3 dias laborables/.test(l)), sin(b))
+oraculo('MD05', '2 dias (el limite, como el «descolgado») NO avisa: solo un aviso, el de EURUSD', !!b && b.avisos.length === 1 && !b.avisos.some(l => l.includes('GBPUSD')), sin(b))
 oraculo('MD05', 'el aviso no cambia el codigo: el resumen sale con 0 (el codigo lo da actualizar-diario.js)', !!b && b.final === 0, b ? `final ${b.final}` : '')
 const b2 = hayScript ? corre({ EURUSD: [{ c: 2, l: [retraso('EURUSD', '2026-11-24', 5)] }, { c: 0, l: [retraso('EURUSD', '2026-12-01', 0)] }] }) : null
 oraculo('MD05', 'con reintento manda su linea: 5 dias en el paso y 0 en el reintento → sin aviso de retraso', hay(b2) && b2.avisos.length === 0, sin(b2))
@@ -81,8 +81,8 @@ const b5 = hayScript ? corre({ EURUSD: [{ c: 2, l: [retraso('EURUSD', '2026-11-2
 oraculo('MD05', 'reintento SIN linea de retraso: vale la del paso (5 dias → aviso), no «sin medir» (revision interna R1)', !!b5 && b5.avisos.some(l => /EURUSD.*2026-11-24.*5 dias/.test(l)) && !/EURUSD: retraso sin medir/.test(b5.bloque), sin(b5))
 const b3 = hayScript ? corre({ USDJPY: [{ c: 0, l: [retraso('USDJPY', '2026-11-20', 7)] }] }, { env: { AVISO_DIAS_LABORABLES: '7' } }) : null
 oraculo('MD05', 'el umbral se configura (AVISO_DIAS_LABORABLES=7: 7 dias no avisan)', hay(b3) && b3.avisos.length === 0, sin(b3))
-const b4 = hayScript ? corre({ USDJPY: [{ c: 0, l: [retraso('USDJPY', '2026-11-25', 4)] }] }, { env: { AVISO_DIAS_LABORABLES: 'tres' } }) : null
-oraculo('MD05', 'un umbral no valido se dice y se usa 3 (4 dias avisan); los pasos no se paran', !!b4 && /no valido/.test(b4.salida) && b4.avisos.length === 1 && b4.pasos.every(c => c === 0), sin(b4))
+const b4 = hayScript ? corre({ USDJPY: [{ c: 0, l: [retraso('USDJPY', '2026-11-26', 3)] }] }, { env: { AVISO_DIAS_LABORABLES: 'dos' } }) : null
+oraculo('MD05', 'un umbral no valido se dice y se usa 2 (3 dias avisan); los pasos no se paran', !!b4 && /no valido/.test(b4.salida) && b4.avisos.length === 1 && b4.pasos.every(c => c === 0), sin(b4))
 
 titulo('3 · sin linea de retraso: «sin medir», no es aviso')
 const c = hayScript ? corre({ NZDUSD: [{ c: 3, l: ['  NZDUSD   — sin comprobar (sin tiempo)', '  NZDUSD 2026-12-01: ✓ completo · 1380 velas · ultima 23:59'] }] }) : null
