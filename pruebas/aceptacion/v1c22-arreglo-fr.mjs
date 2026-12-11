@@ -25,7 +25,7 @@ import { montajeV1, L, conUidDelMontaje } from '../montaje-v1.mjs'
 import { cerrojoEnMemoria } from '../cerrojo-falso.mjs'
 const AV = await importa('lib/sim/v1/avance.js').catch(() => null)
 const CO = await importa('lib/servidor/comando.mjs').catch(() => null)
-const N = 18
+const N = 19
 if (!AV?.creaAvance || !CO?.ordenComando) { for (let i = 0; i < N; i++) oraculo('V1C22', `caso ${i}: sin lib/sim/v1/avance.js ni lib/servidor/comando.mjs no se puede`, false, 'no esta'); fin() }
 if (!hayPostgres()) { ver('PostgreSQL 17 local: NO hay', false); fin() }
 const C = await importa('lib/sim/v1/cliente.js')
@@ -64,7 +64,7 @@ const CONTEXTO = []
 for (let t = U('2024-12-30T00:00:00Z'); t < U('2025-01-04T00:00:00Z'); t += 60) if (!minutoCerrado(t)) CONTEXTO.push(t)
 const SESION = velasDe('EURUSD').map(v => v.time)
 const TIEMPOS = [...CONTEXTO, ...SESION]
-const web = () => { const o = new Map(); return { getItem: k => (o.has(k) ? o.get(k) : null), setItem: (k, v) => o.set(k, String(v)), removeItem: k => o.delete(k) } }
+const web = (de = null) => { const o = new Map(de?._o ?? []); return { _o: o, getItem: k => (o.has(k) ? o.get(k) : null), setItem: (k, v) => o.set(k, String(v)), removeItem: k => o.delete(k) } }
 const AL = u(1)
 let nId = 170000
 
@@ -102,13 +102,15 @@ try {
     }
     ver(`control (${d}): sesion creada`, (await CR.ordenCrear({ actor: AL, cuerpo: { session_id: sid, command_id: u(++nId), epoca: 1, name: 'S', pair: 'EUR/USD', timeframe: 'M1', date_from: '2025-01-06', date_to: '2025-12-31', capital: '100000', challenge_type: null }, puertos: pCrear })).http === 201)
     const uno = q => pg.uno(d, q)
-    async function pestana({ sinToma = false } = {}) {
+    // duplicaDe: una pestaña DUPLICADA de otra (Chrome copia su sessionStorage: el mismo cliente_id y el testigo de entonces)
+    async function pestana({ sinToma = false, duplicaDe = null } = {}) {
       if (sinToma) fallosToma.push(1)
-      const c = C.creaCliente({ sessionId: sid, usuario: AL, epoca: 1, llama, local: web(), sesion: web(), nuevoId: () => u(++nId), plazoMs: 30000, espera429Ms: 5 })
+      const almSesion = web(duplicaDe?.almSesion ?? null)
+      const c = C.creaCliente({ sessionId: sid, usuario: AL, epoca: 1, llama, local: web(), sesion: almSesion, nuevoId: () => u(++nId), plazoMs: 30000, espera429Ms: 5 })
       const t = await c.toma(); await c.leeEstado()
       const animadas = []
       const av = AV.creaAvance({ cliente: c, tiempos: () => TIEMPOS, inicio: () => M0, alAnimar: async velas => { animadas.push(...velas) } })
-      return { c, av, animadas, toma: t }
+      return { c, av, animadas, toma: t, almSesion }
     }
     // la pestaña quieta mas de 60 s: el permiso de la sesion, caducado en la base (la tabla y el sobre de la fila)
     const caduca = () => uno(`update public.sim_arrendamientos set hasta = clock_timestamp() - interval '1 second' where session_id = ${L(sid)};
@@ -216,6 +218,21 @@ try {
   oraculo('V1C22', 'B · pestaña quieta y la toma de A1 sin respuesta: incierto, con la orden en la cola (no usar_aqui)', rB6.conclusion === 'incierto' && z1.c.pendientes().length === 1, tx({ c: rB6.conclusion, cola: z1.c.pendientes().length }))
   const rB6b = await z1.av.play({ lote: 3, hasta: m(5) })
   oraculo('V1C22', 'B · y el siguiente Play reenvia esa orden (toma y misma clave) y llega al minuto 5', rB6b.conclusion === 'llegado' && cursorDe(z1.c.estado) === m(5) && z1.c.pendientes().length === 0, tx({ c: rB6b.conclusion, cursor: min(cursorDe(z1.c.estado)) }))
+
+  // ronda 4: una pestaña DUPLICADA (mismo cliente_id, sessionStorage copiado) toma el permiso al abrirse; la original, con el
+  // permiso vigente en la fila, recibe de la RPC el 409 sin_arrendamiento (testigo pisado), que NO es el adelantado: usar_aqui
+  // como en 2edafaf, sin volver a tomar; las dos no se quitan el permiso en cada orden
+  const sB7 = await base('p17b7', u(1717)), o1 = await sB7.pestana()
+  await o1.av.irA(m(2)); sB7.uno('update public.sim_alumnos set siguiente_avance_desde = null')
+  const o2 = await sB7.pestana({ duplicaDe: o1 })
+  ver('control: la duplicada comparte cliente_id y tomo el permiso (testigo nuevo)', o2.toma.ok && o2.c.clienteId === o1.c.clienteId && o2.c.testigo() !== o1.c.testigo())
+  const nB7 = sB7.vistos.length
+  const rB7 = await o1.av.play({ lote: 3, hasta: m(5) })
+  const vB7 = sB7.vistos.slice(nB7)
+  const rB7b = await o2.av.play({ lote: 3, hasta: m(5) })
+  oraculo('V1C22', 'B · pestaña duplicada: la original recibe usar_aqui sin volver a tomar el permiso, y la duplicada sigue escribiendo (llega al minuto 5)',
+    rB7.conclusion === 'usar_aqui' && vB7.every(v => v.ruta !== '/api/sim/tomar') && rB7b.conclusion === 'llegado' && cursorDe(o2.c.estado) === m(5),
+    tx({ original: rB7.conclusion, vistos: vB7.map(v => `${v.ruta} ${v.http}`), duplicada: rB7b.conclusion }))
 
   titulo('C · P2 (FR-02): las lecturas de un comando en frio, a la vez')
   const LAT = 370
