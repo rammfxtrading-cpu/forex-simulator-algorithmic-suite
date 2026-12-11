@@ -25,7 +25,7 @@ import { montajeV1, L, conUidDelMontaje } from '../montaje-v1.mjs'
 import { cerrojoEnMemoria } from '../cerrojo-falso.mjs'
 const AV = await importa('lib/sim/v1/avance.js').catch(() => null)
 const CO = await importa('lib/servidor/comando.mjs').catch(() => null)
-const N = 15
+const N = 18
 if (!AV?.creaAvance || !CO?.ordenComando) { for (let i = 0; i < N; i++) oraculo('V1C22', `caso ${i}: sin lib/sim/v1/avance.js ni lib/servidor/comando.mjs no se puede`, false, 'no esta'); fin() }
 if (!hayPostgres()) { ver('PostgreSQL 17 local: NO hay', false); fin() }
 const C = await importa('lib/sim/v1/cliente.js')
@@ -85,12 +85,14 @@ try {
     const puertos = { almacen, cache: ME.creaCache(), rpc: pg.rpc(d), parDeId: pg.parDeId(d), leeSesion, hayRecibo, ahora: () => Date.now() }
     const pCrear = { ...puertos, ahora: () => Date.parse('2026-10-14T10:00:00Z') }
     const orden = { '/api/sim/tomar': TO.ordenTomar, '/api/sim/comando': CO.ordenComando, '/api/sim/estado': ES.ordenEstado }
-    const vistos = [], fallos = []
+    const vistos = [], fallos = [], fallosToma = []
     // tope de la prueba: contra 2edafaf el primer Play de una sesion nueva no acaba (cada lote se confirma sin mover el cursor y
     // el Play pide otro); pasados 40 comandos, el transporte falla (incierto) y el caso sale en rojo en vez de colgarse
     async function llama(ruta, { cuerpo }) {
       if (ruta === '/api/sim/comando' && vistos.filter(v => v.ruta === ruta).length >= 40) { vistos.push({ ruta, tope: true }); throw new Error('tope de la prueba: 40 comandos') }
       const l0 = almacen.lecturas, t0 = Date.now()
+      // una toma que no llega (red, plazo): sin respuesta
+      if (ruta === '/api/sim/tomar' && fallosToma.length) { fallosToma.shift(); vistos.push({ ruta, http: null, perdida: true }); throw new Error('red: la toma no llego') }
       // una respuesta perdida tras llegar al servidor (el comando se confirma; el cliente no se entera)
       if (ruta === '/api/sim/comando' && fallos.length && fallos[0].pierde === 'despues') { fallos.shift(); const p = await orden[ruta]({ actor: AL, cuerpo, puertos }); vistos.push({ ruta, command_id: cuerpo.command_id, cliente_id: cuerpo.cliente_id, tipo: cuerpo.tipo, http: p.http, perdida: true }); throw new Error('red: la respuesta se perdio') }
       const r = await orden[ruta]({ actor: AL, cuerpo, puertos })
@@ -100,7 +102,8 @@ try {
     }
     ver(`control (${d}): sesion creada`, (await CR.ordenCrear({ actor: AL, cuerpo: { session_id: sid, command_id: u(++nId), epoca: 1, name: 'S', pair: 'EUR/USD', timeframe: 'M1', date_from: '2025-01-06', date_to: '2025-12-31', capital: '100000', challenge_type: null }, puertos: pCrear })).http === 201)
     const uno = q => pg.uno(d, q)
-    async function pestana() {
+    async function pestana({ sinToma = false } = {}) {
+      if (sinToma) fallosToma.push(1)
       const c = C.creaCliente({ sessionId: sid, usuario: AL, epoca: 1, llama, local: web(), sesion: web(), nuevoId: () => u(++nId), plazoMs: 30000, espera429Ms: 5 })
       const t = await c.toma(); await c.leeEstado()
       const animadas = []
@@ -110,7 +113,7 @@ try {
     // la pestaña quieta mas de 60 s: el permiso de la sesion, caducado en la base (la tabla y el sobre de la fila)
     const caduca = () => uno(`update public.sim_arrendamientos set hasta = clock_timestamp() - interval '1 second' where session_id = ${L(sid)};
       update public.sim_sessions set escritor = jsonb_set(escritor, '{hasta}', to_jsonb(clock_timestamp() - interval '1 second')) where id = ${L(sid)}`)
-    return { almacen, vistos, fallos, uno, pestana, caduca, leeSesion: () => leeSesion(sid), puertos }
+    return { almacen, vistos, fallos, fallosToma, uno, pestana, caduca, leeSesion: () => leeSesion(sid), puertos }
   }
   const cursorDe = e => e?.estado?.reloj?.cursor ?? null
   const min = x => (x == null ? null : (x - M0) / 60)
@@ -198,6 +201,21 @@ try {
   const rB4 = await w1.av.play({ lote: 3, hasta: m(5) })
   oraculo('V1C22', 'B · pestaña quieta y acceso revocado: sin_acceso (403) y la cola vacia, nunca usar_aqui',
     rB4.conclusion === 'sin_acceso' && rB4.http === 403 && w1.c.pendientes().length === 0 && cursorDe(w1.c.estado) === m(2), tx({ c: rB4.conclusion, http: rB4.http, cola: w1.c.pendientes().length }))
+
+  // ronda 3: la toma al abrir falla (sin respuesta): la pestaña no tiene testigo; el primer Play la toma (sin forzar) y llega,
+  // en vez de quedarse en usar_aqui hasta recargar (fallo anterior al arreglo)
+  const sB5 = await base('p17b5', u(1715)), y1 = await sB5.pestana({ sinToma: true })
+  ver('control: la toma al abrir no llego y la pestaña no tiene testigo', y1.toma.ok === false && !y1.c.testigo())
+  const rB5 = await y1.av.play({ lote: 3, hasta: m(3) })
+  oraculo('V1C22', 'B · sin testigo (la toma al abrir fallo), el primer Play toma el permiso sin forzar y llega', rB5.conclusion === 'llegado' && cursorDe(y1.c.estado) === m(3) && !!y1.c.testigo(), tx({ c: rB5.conclusion, motivo: rB5.motivo ?? null, cursor: min(cursorDe(y1.c.estado)) }))
+  // ronda 3: la pestaña quieta, y la toma de A1 sin respuesta: la orden se queda en la cola como incierta (no usar_aqui)
+  const sB6 = await base('p17b6', u(1716)), z1 = await sB6.pestana()
+  await z1.av.irA(m(2)); sB6.uno('update public.sim_alumnos set siguiente_avance_desde = null')
+  sB6.caduca(); sB6.fallosToma.push(1)
+  const rB6 = await z1.av.play({ lote: 3, hasta: m(5) })
+  oraculo('V1C22', 'B · pestaña quieta y la toma de A1 sin respuesta: incierto, con la orden en la cola (no usar_aqui)', rB6.conclusion === 'incierto' && z1.c.pendientes().length === 1, tx({ c: rB6.conclusion, cola: z1.c.pendientes().length }))
+  const rB6b = await z1.av.play({ lote: 3, hasta: m(5) })
+  oraculo('V1C22', 'B · y el siguiente Play reenvia esa orden (toma y misma clave) y llega al minuto 5', rB6b.conclusion === 'llegado' && cursorDe(z1.c.estado) === m(5) && z1.c.pendientes().length === 0, tx({ c: rB6b.conclusion, cursor: min(cursorDe(z1.c.estado)) }))
 
   titulo('C · P2 (FR-02): las lecturas de un comando en frio, a la vez')
   const LAT = 370
