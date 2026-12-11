@@ -131,7 +131,7 @@ async function evaluaReto(doble, u) {
 // de pages/api/candles.js); velasColgadas (años): esas peticiones no se responden nunca (la red que no contesta); red: async
 // (cdp, on) al final de la preparacion (p. ej. Debugger y Network para el initiator de cada peticion)
 // ruta y listo (orden 1-193, P7): otra pagina (p. ej. /dashboard) u otra señal de «lista» (la pagina que NO abre el grafico)
-export async function abreSesion(app, { doble = dobleSupabase(), tope = 240000, velas = velasSemana(), latApi = 0, reto = false, api = null, velasCaidas = [], velasColgadas = [], red = null,
+export async function abreSesion(app, { doble = dobleSupabase(), tope = 240000, velas = velasSemana(), latApi = 0, reto = false, api = null, velasCaidas = [], velasColgadas = [], red = null, retrasaPropio = null,
   ruta = `/session/${SESION}`, listo = `!!(window.__chartMap?.current?.['EUR/USD']?.plugin && window.__chartMap.current['EUR/USD'].series)`, antesPagina = null } = {}) {
   const fuera = []
   const sesionAuth = { access_token: 'tok-a', refresh_token: 'ref-a', token_type: 'bearer', expires_in: 360000, expires_at: Math.floor(Date.now() / 1000) + 360000,
@@ -165,7 +165,9 @@ export async function abreSesion(app, { doble = dobleSupabase(), tope = 240000, 
           if (reto && u.pathname === '/api/challenge/status') return llena(requestId, 200, await evaluaReto(doble, u))
           return llena(requestId, 200, {})
         }
-        if (u.origin === app.url) return cdp('Fetch.continueRequest', { requestId })
+        // orden 1-329 (fr04): retrasaPropio(u) → ms: retrasar a proposito un recurso de la propia app (p. ej. el chunk de
+        // lightweight-charts, para forzar que la configuracion llegue antes que el grafico)
+        if (u.origin === app.url) { const ms = retrasaPropio ? retrasaPropio(u) : 0; if (ms) await espera(ms); return cdp('Fetch.continueRequest', { requestId }) }
         if (u.origin === SUPA) { const r = await doble.responde(request); return llena(requestId, r.estado, r.cuerpo, [{ name: 'content-range', value: '0-0/*' }]) }
         fuera.push(request.url); return cdp('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' })
       })
