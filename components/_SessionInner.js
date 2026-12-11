@@ -432,6 +432,11 @@ export default function SessionPage({ idDeLaPagina }){
     if (!chartConfigLoaded || !activePair) return
     applyChartConfig(chartMap, activePair, chartConfig)
   }, [chartConfigLoaded, chartConfig, activePair])
+  // ORDEN 1-329 (FR-04): la configuracion ya cargada, para el grafico que se monta DESPUES (el montaje espera al import de
+  // lightweight-charts): antes, si la configuracion llegaba primero, el efecto de arriba no encontraba grafico y las velas se
+  // quedaban en el azul y blanco del montaje hasta el siguiente cambio
+  const chartConfigRef=useRef(null)
+  chartConfigRef.current=chartConfigLoaded?chartConfig:null
 
 
   // Save session drawings to Supabase
@@ -882,6 +887,8 @@ export default function SessionPage({ idDeLaPagina }){
     })
     ro.observe(el)
     chartMap.current[pair]={chart,series,prevCount:0,ro}
+    // ORDEN 1-329 (FR-04): con la configuracion ya cargada, sus colores desde el primer pintado
+    if(chartConfigRef.current) applyChartConfig(chartMap, pair, chartConfigRef.current)
 
     chart.timeScale().subscribeVisibleLogicalRangeChange(()=>{
       const _cr=chartMap.current[pair]
