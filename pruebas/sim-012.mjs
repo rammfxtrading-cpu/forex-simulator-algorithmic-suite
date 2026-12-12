@@ -15,6 +15,9 @@
  *       minutos y paso con 1 vela; el servidor (Node) calcula segundo_plano hasta 2.400 minutos y lo declara
  *   D · idempotente; a medias (la columna sin el cuerpo), para sin tocar nada (S012-01, entera y sin bloques; V012-01 la vuelta)
  *   E · la vuelta atras: el catalogo EXACTO de antes, idempotente, y segundo_plano vuelve a ser un avance mas
+ *   F · el tope, parametrizado (addenda 18:35): public.sim_tope_segundo_plano() con su ACL; Node = la 012; subirlo a 5.000
+ *       con sql/sim-012-tope-N.sql sin tocar sim_comando (4.000 pasan, 5.001 no; idempotente; sin la 012, T012-01; con el
+ *       hueco, T012-HUECO); la vuelta atras de la 012 con el tope subido; y bajarlo a 2.400 deja el catalogo de la 012
  */
 import { anclados } from './mercado-ancla.mjs'
 import { readFileSync } from 'node:fs'
@@ -34,8 +37,8 @@ titulo('A · los .sql generados y el cuerpo')
 for (const [f, t] of [[G.FICHEROS.migracion, G.migracion], [G.FICHEROS.vuelta, G.vuelta]])
   oraculo('SIM012', `A · ${f}: identico al generado`, (() => { try { return lee(f) === t } catch { return false } })())
 {
-  const c = CCv.CC.comprueba(G.migracion), v = CCv.CC.comprueba(G.vuelta)
-  oraculo('SIM012', 'A · dos bloques v15 tal cual y ORIGEN antes de cada escritura (2 y 2); los tres ⟦HUECO s-contexto v15⟧', c.ok && c.n === 2 && c.origenes === 2 && v.ok && v.n === 2 && v.origenes === 2 && CCv.conHuecos(G.migracion) && CCv.conHuecos(G.vuelta), tx({ c, v }))
+  const c = CCv.CC.comprueba(G.migracion), v = CCv.CC.comprueba(G.vuelta), t = CCv.CC.comprueba(G.subeTope(5000))
+  oraculo('SIM012', 'A · dos bloques v15 tal cual y ORIGEN antes de cada escritura (4, 3 y, en el del tope, 1); los tres ⟦HUECO s-contexto v15⟧', c.ok && c.n === 2 && c.origenes === 4 && v.ok && v.n === 2 && v.origenes === 3 && t.ok && t.n === 2 && t.origenes === 1 && CCv.conHuecos(G.migracion) && CCv.conHuecos(G.vuelta) && CCv.conHuecos(G.subeTope(5000)), tx({ c, v, t }))
   // al caracter: el de sim-006 (el aplicado; lo acredita pruebas/sim-006.mjs, sha 1bc4f560…) y, deshaciendo los cuatro cambios, el mismo
   let atras = G.CUERPO_012
   for (const [a, b] of [...G.CAMBIOS].reverse()) atras = atras.split(b).length === 2 ? atras.replace(b, a) : null
@@ -139,7 +142,7 @@ try {
   const m1 = copiaDe('t12m')
   const cambia = CCv.cambiaEntre(REF.partida, REF.destino)
   console.log(`  cambia (montaje): ${JSON.stringify(cambia)}`)
-  oraculo('SIM012', 'A · en el montaje, la sim-012 cambia SOLO sim_comando y sim_alumnos', cambia.length > 0 && cambia.every(k => /sim_comando|sim_alumnos|^dependencias$/.test(k)) && cambia.some(k => /fn:public\.sim_comando/.test(k)) && cambia.some(k => /sim_alumnos/.test(k)), tx(cambia))
+  oraculo('SIM012', 'A · en el montaje, la sim-012 cambia SOLO sim_comando, sim_alumnos y crea sim_tope_segundo_plano()', cambia.length > 0 && cambia.every(k => /sim_comando|sim_alumnos|sim_tope_segundo_plano|^dependencias$/.test(k)) && cambia.some(k => /fn:public\.sim_comando/.test(k)) && cambia.some(k => /sim_alumnos/.test(k)) && cambia.some(k => /sim_tope_segundo_plano/.test(k)), tx(cambia))
   b.sinTasa()
   ver('control: un goto real para tener cursor (con sim-006)', (await b.ordena(AL, { tipo: 'avanzar', hasta: m(5), motivo: 'goto' })).http === 200)
   b.sinTasa()
@@ -161,9 +164,20 @@ try {
   }
   const a1 = aplica(b.d)
   oraculo('SIM012', 'A · aplicada entera (v15, con la huella del montaje): el informe acaba en FIN | sim-012 aplicada', a1.ok && finDe(a1) === 'FIN|sim-012 aplicada (segundo_plano: 2.400 min y 1 s)', a1.ok ? a1.out.split('\n').slice(-3).join(' / ') : errDe(a1).slice(0, 200))
-  oraculo('SIM012', 'A · la base queda EXACTAMENTE en la huella de destino, con el cuerpo nuevo (d03e14a7…) y la columna', CCv.cambiaEntre(huella(b.d), H[b.d].destino).length === 0 && b.uno(shaCuerpo) === G.SHA.c012 && b.foto().split(' | ')[1] === G.COLS_012.split(',').map(c => c + ':-').join(','),
+  oraculo('SIM012', `A · la base queda EXACTAMENTE en la huella de destino, con el cuerpo nuevo (${G.SHA.c012.slice(0, 8)}…) y la columna`, CCv.cambiaEntre(huella(b.d), H[b.d].destino).length === 0 && b.uno(shaCuerpo) === G.SHA.c012 && b.foto().split(' | ')[1] === G.COLS_012.split(',').map(c => c + ':-').join(','),
     CCv.cambiaEntre(huella(b.d), H[b.d].destino).join(', ') + ' · ' + b.foto().split(' | ')[1])
   const despues = b.foto()
+  {
+    const fq = `select p.prosrc || ' vol=' || p.provolatile::text || ' def=' || p.prosecdef || ' cfg=' || coalesce(array_to_string(p.proconfig, ','), '-') || ' ret=' || p.prorettype::regtype
+      || ' dueno=' || (p.proowner = (select proowner from pg_proc where oid = '${FIRMA}'::regprocedure)) || ' anon=' || has_function_privilege('anon', p.oid, 'EXECUTE')
+      || ' auth=' || has_function_privilege('authenticated', p.oid, 'EXECUTE') || ' public=' || exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0)
+      from pg_proc p where p.oid = to_regprocedure('${G.FN_TOPE}')`
+    const f = b.uno(fq)
+    oraculo('SIM012', 'A · sim_tope_segundo_plano(): «SELECT 2400::integer», STABLE, INVOKER, search_path vacio, integer, del dueño de sim_comando, sin EXECUTE de anon, authenticated ni PUBLIC',
+      f === 'SELECT 2400::integer vol=s def=false cfg=search_path="" ret=integer dueno=true anon=false auth=false public=false', f)
+    const TO = await importa('lib/sim/v1/topes.mjs')
+    oraculo('SIM012', 'A · el tope de Node (TOPE_AVANCE.segundo_plano) es el de la 012 (2.400)', TO.TOPE_AVANCE?.segundo_plano === G.TOPE_MINUTOS && G.TOPE_MINUTOS === 2400, String(TO.TOPE_AVANCE?.segundo_plano))
+  }
 
   titulo('B · segundo_plano: 2.400 minutos y 1 s')
   await espera(1100)
@@ -236,11 +250,57 @@ try {
   const vm0 = deshaz(m1.d, CCv.sinBloques(VUELTA0))
   oraculo('SIM012', 'D · la vuelta atras sobre esa base tambien para («V012-01») sin tocar nada', !vm0.ok && /^V012-01: /.test(errDe(vm0)) && m1.foto() === fm, errDe(vm0).slice(0, 160))
 
+  titulo('F · el tope, parametrizado: subirlo sin rehacer la 012')
+  {
+    const refTope = (db, n, sufijo) => {
+      const c = `${db}_${sufijo}`, r = pg.pg.psql(`create database ${c} template ${db}`, 'postgres')
+      if (!r.ok) throw new Error(`copia ${c}: ${r.err}`)
+      const partida = huella(c), x = pg.comoEjecutor(c, CCv.sinBloques(G.subeTope(n)))
+      if (!x.ok) throw new Error('tope sin bloques en la copia: ' + x.err.slice(0, 300))
+      return { partida, destino: huella(c) }
+    }
+    const T5 = G.subeTope(5000)
+    const fTope = () => b.uno(`select prosrc || ' ' || coalesce(proacl::text, '-') || ' ' || proowner::regrole from pg_proc where oid = to_regprocedure('${G.FN_TOPE}')`)
+    const antesT = fTope()
+    const th = pg.comoEjecutor(b.d, T5)
+    oraculo('SIM012', 'F · sql/sim-012-tope-N.sql tal cual (con el ⟦HUECO s-contexto v15⟧): «T012-HUECO: …» y nada', !th.ok && /^T012-HUECO: /.test(errDe(th)) && b.foto() === despues, errDe(th).slice(0, 160))
+    const sinDoce = pg.comoEjecutor(m1.d, CCv.sinBloques(T5))
+    oraculo('SIM012', 'F · sobre una base sin la 012 (la de a medias): «T012-01: la sim-012 no esta aplicada …» y nada', !sinDoce.ok && /^T012-01: /.test(errDe(sinDoce)) && m1.foto() === fm, errDe(sinDoce).slice(0, 160))
+    const H5 = refTope(b.d, 5000, 't5')
+    const t1 = pg.comoEjecutor(b.d, CCv.rellena(T5, H5))
+    const fd = b.foto()
+    oraculo('SIM012', 'F · subido a 5.000 (v15, con la huella): FIN, sim_comando con el MISMO cuerpo de la 012, y la funcion con el nuevo cuerpo y la MISMA ACL y dueño',
+      t1.ok && finDe(t1) === 'FIN|tope de segundo_plano: 5000 minutos' && b.uno(shaCuerpo) === G.SHA.c012 && fTope() === antesT.replace('SELECT 2400::integer', 'SELECT 5000::integer')
+      && CCv.cambiaEntre(huella(b.d), H5.destino).length === 0 && CCv.cambiaEntre(H5.partida, H5.destino).every(k => /sim_tope_segundo_plano|^dependencias$/.test(k)),
+      t1.ok ? `${finDe(t1)} · ${fTope()} · cambia ${JSON.stringify(CCv.cambiaEntre(H5.partida, H5.destino))}` : errDe(t1).slice(0, 200))
+    await espera(1100)
+    b.sinTasa()
+    const sF = await b.argsQuieto(AL, 'segundo_plano')
+    const rF = b.rafaga([conRes(sF, { minutos: 5001 })(701), conRes(sF, { minutos: 4000 })(702)])
+    oraculo('SIM012', 'F · con el tope a 5.000: 5.001 declarados, 422 «sim-012: … 5000 minutos» con tope 5000; 4.000 pasan (con 2.400 no pasaban)',
+      rF[0]?.http === 422 && rF[0].tope === 5000 && /como mucho a 5000 minutos/.test(rF[0].mensaje ?? '') && rF[1]?.http === 200, tx(rF.map(x => fx(x) + ' ' + (x.mensaje ?? ''))))
+    const t2 = pg.comoEjecutor(b.d, CCv.rellena(T5, { partida: H5.destino, destino: H5.destino }))
+    oraculo('SIM012', 'F · idempotente: otra vez, «ya tiene ese tope», el mismo FIN y el mismo catalogo', t2.ok && finDe(t2) === finDe(t1) && b.foto() === fd, t2.ok ? 'igual' : errDe(t2).slice(0, 200))
+    // la vuelta atras de la 012 con el tope subido (en una copia): el catalogo de antes de la 012
+    const cv = `${b.d}_vt`, rc = pg.pg.psql(`create database ${cv} template ${b.d}`, 'postgres')
+    if (!rc.ok) throw new Error(`copia ${cv}: ${rc.err}`)
+    const vt = pg.comoEjecutor(cv, CCv.sinBloques(VUELTA0))
+    oraculo('SIM012', 'F · la vuelta atras de la 012 con el tope a 5.000: FIN y el catalogo EXACTO de antes de la 012 (sin la funcion)',
+      vt.ok && finDe(vt) === 'FIN|sim-012 deshecha (sim_comando de sim-006; sin segundo_plano_desde ni su tope)' && pg.uno(cv, FOTO) === antes && pg.uno(cv, `select to_regprocedure('${G.FN_TOPE}') is null`) === 't',
+      vt.ok ? finDe(vt) : errDe(vt).slice(0, 200))
+    // y bajarlo a 2.400: el catalogo y la huella de la 012 recien aplicada
+    const H2 = refTope(b.d, 2400, 't2')
+    const t3 = pg.comoEjecutor(b.d, CCv.rellena(G.subeTope(2400), H2))
+    oraculo('SIM012', 'F · bajarlo a 2.400 (el mismo fichero con el tope de antes): el catalogo EXACTO de la 012 recien aplicada',
+      t3.ok && b.foto() === despues && fTope() === antesT && CCv.cambiaEntre(huella(b.d), H[b.d].destino).length === 0, t3.ok ? CCv.cambiaEntre(huella(b.d), H[b.d].destino).join(', ') : errDe(t3).slice(0, 200))
+    oraculo('SIM012', 'F · el generador rechaza un tope que no es entero positivo', [0, -1, 2.5, NaN, 100001].every(n => { try { G.subeTope(n); return false } catch { return true } }))
+  }
+
   titulo('E · la vuelta atras')
   const vh = deshaz(b.d, VUELTA0)
   oraculo('SIM012', 'E · tal cual (con el ⟦HUECO s-contexto v15⟧): para con «V012-HUECO: …» y no toca nada', !vh.ok && /^V012-HUECO: /.test(errDe(vh)) && b.foto() === despues, errDe(vh).slice(0, 160))
   const v1 = deshaz(b.d)
-  oraculo('SIM012', 'E · deshecha: FIN | sim-012 deshecha', v1.ok && finDe(v1) === 'FIN|sim-012 deshecha (sim_comando de sim-006; sin segundo_plano_desde)', v1.ok ? v1.out.split('\n').slice(-3).join(' / ') : errDe(v1).slice(0, 200))
+  oraculo('SIM012', 'E · deshecha: FIN | sim-012 deshecha', v1.ok && finDe(v1) === 'FIN|sim-012 deshecha (sim_comando de sim-006; sin segundo_plano_desde ni su tope)', v1.ok ? v1.out.split('\n').slice(-3).join(' / ') : errDe(v1).slice(0, 200))
   oraculo('SIM012', 'E · el catalogo EXACTO de antes (cuerpo de sim-006, ACL, dueño, atributos, columnas, ACL y RLS de la tabla, las demas sim_*) y la huella de partida',
     b.foto() === antes && CCv.cambiaEntre(huella(b.d), H[b.d].partida).length === 0, CCv.cambiaEntre(huella(b.d), H[b.d].partida).join(', '))
   const v2 = deshaz(b.d)

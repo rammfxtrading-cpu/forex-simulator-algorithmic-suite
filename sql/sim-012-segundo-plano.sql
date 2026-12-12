@@ -4,13 +4,16 @@
 -- (lib/sim/v1/pantalla.js) y el servidor confirma POR DETRAS, cada ~2 s, hasta el minuto visible. Con los topes de sim-006 no
 -- llega a ∞ (play: 100 min por comando; goto: 2.400 min, 5 s entre avances) y el Play se pausaria solo: Ramon fijo el 23-oct
 -- que el Play no se para nunca.
--- QUE HACE (nada mas: ni otras tablas, ni politicas, ni permisos):
+-- QUE HACE (nada mas: ni otras tablas, ni politicas, ni permisos salvo los de su funcion nueva):
 --   1 · sim_alumnos + segundo_plano_desde timestamptz (NULL: aun ninguno). Sin defecto, sin ACL de columna; la tabla, igual.
 --   2 · sim_comando (CREATE OR REPLACE; misma firma, dueño, ACL, SECURITY DEFINER, search_path vacio): un avanzar con motivo
 --       «segundo_plano»: resumen.minutos entre 0 y 2.400 (si no, 422 avance_demasiado_grande «sim-012: …»); 1 s desde el
 --       anterior segundo_plano del alumno (si no, 429 demasiados_segundo_plano con reintentar_en_ms), sin mirar los 5 s;
 --       al confirmarse, segundo_plano_desde = ahora y siguiente_avance_desde = ahora + 5 s. paso, play, goto y checkpoint:
 --       EXACTAMENTE como con sim-006. Un reintento con la misma clave devuelve su recibo antes de la barrera.
+--   3 · public.sim_tope_segundo_plano() (nueva): el tope, «SELECT 2400::integer» (SQL, STABLE, INVOKER, search_path vacio;
+--       REVOKE ALL de PUBLIC, anon y authenticated; la llama sim_comando, que es SECURITY DEFINER de su mismo dueño). Subirlo
+--       sin rehacer la 012: sql/sim-012-tope-N.sql (node pruebas/genera-sim-012.mjs --tope N), que solo cambia ese cuerpo.
 --   El cuerpo nuevo es el de sim-006 con SOLO cuatro cambios (pruebas/sim-012.mjs lo comprueba al caracter).
 -- CONTEXTO COMPLETO (canonica v15): BLOQUE en la guarda y en la comprobacion final; ORIGEN antes de cada escritura;
 -- CC_PARTIDA/CC_DESTINO/CC_CAMBIA con el ⟦HUECO s-contexto v15⟧ (S012-HUECO). Atomica, idempotente; errores S012-NN.
@@ -242,7 +245,7 @@ DECLARE
       v_sobre jsonb; v_digest text; v_al jsonb; v_padre uuid; v_s public.sim_sessions; v_r public.sim_recibos;
       v_a public.sim_arrendamientos; v_t timestamptz; v_eventos jsonb; v_trades jsonb; v_proy jsonb; v_clase text;
       v_n integer; v_cambia boolean; v_version bigint; v_base bigint; v_seqs jsonb; v_hasta timestamptz;
-      v_avance boolean; v_paso boolean; v_ventana timestamptz; v_pasos integer; v_segundo boolean; v_sp timestamptz;
+      v_avance boolean; v_paso boolean; v_ventana timestamptz; v_pasos integer; v_segundo boolean; v_sp timestamptz; v_tope integer;
     BEGIN
       IF p_actor IS NULL OR p_session_id IS NULL OR p_command_id IS NULL OR p_tipo IS NULL OR p_sobre IS NULL
          OR p_epoca IS NULL OR p_version_esperada IS NULL OR p_resultado IS NULL THEN
@@ -377,12 +380,14 @@ DECLARE
         END IF;
       ELSIF v_segundo THEN
         -- sim-012 (orden 1-335): su tope de TAMAÑO, declarado por lib/servidor/comando.mjs en resumen.minutos (los minutos de
-        -- mercado, el mismo tope que un tramo del goto: 2400); mas, o sin declarar, rechazo puro sin efectos
+        -- mercado), el de public.sim_tope_segundo_plano() (addenda 18:35: se sube sin rehacer la 012); mas, o sin declarar,
+        -- rechazo puro sin efectos
+        v_tope := public.sim_tope_segundo_plano();
         IF jsonb_typeof(p_resultado->'resumen'->'minutos') IS DISTINCT FROM 'number'
-           OR (p_resultado->'resumen'->>'minutos')::numeric NOT BETWEEN 0 AND 2400 THEN
+           OR (p_resultado->'resumen'->>'minutos')::numeric NOT BETWEEN 0 AND v_tope THEN
           RETURN public.sim_error(422, 'avance_demasiado_grande', jsonb_build_object(
-            'mensaje', 'sim-012: un avance segundo_plano llega como mucho a 2400 minutos de mercado',
-            'tope', 2400, 'unidad', 'minutos', 'minutos', p_resultado->'resumen'->'minutos'));
+            'mensaje', format('sim-012: un avance segundo_plano llega como mucho a %s minutos de mercado', v_tope),
+            'tope', v_tope, 'unidad', 'minutos', 'minutos', p_resultado->'resumen'->'minutos'));
         END IF;
         -- y su barrera: 1 s entre dos segundo_plano del alumno (no mira los 5 s del goto ni cuenta en la ventana de pasos)
         SELECT a.segundo_plano_desde INTO v_sp FROM public.sim_alumnos a WHERE a.user_id = p_actor;
@@ -463,10 +468,14 @@ DECLARE
                                 'trades', v_n, 'hasta', v_hasta);
     END $c$;
   SHA_006 constant pg_catalog.text := '1bc4f5605ec58d4439e00775982f237fd69dd766696b09564121759dfc57bf97';
-  SHA_012 constant pg_catalog.text := 'd03e14a7c9ce30c5b83febf7ac2b4014681d665e0d8b46b5ca75b61d27bab986';
+  SHA_012 constant pg_catalog.text := '723ec2ae7847e8d685d97e1979e6fce277737bf03c03cb5cffbe68d0dc8fdd4d';
   COLS_006 constant pg_catalog.text := 'user_id:uuid:true:-,siguiente_avance_desde:timestamp with time zone:false:-,creado:timestamp with time zone:true:now(),pasos_ventana_desde:timestamp with time zone:false:-,pasos_en_ventana:integer:true:0';
   COLS_012 constant pg_catalog.text := 'user_id:uuid:true:-,siguiente_avance_desde:timestamp with time zone:false:-,creado:timestamp with time zone:true:now(),pasos_ventana_desde:timestamp with time zone:false:-,pasos_en_ventana:integer:true:0,segundo_plano_desde:timestamp with time zone:false:-';
+  CUERPO_TOPE constant pg_catalog.text := 'SELECT 2400::integer';
+  RE_TOPE constant pg_catalog.text := '^SELECT [1-9][0-9]*::integer$';
   v_oid pg_catalog.oid;
+  v_fn pg_catalog.oid;
+  v_ftope pg_catalog.text;
   v_src pg_catalog.text;
   v_acl pg_catalog.text;
   v_dueno pg_catalog.oid;
@@ -491,17 +500,19 @@ BEGIN
     RAISE EXCEPTION 'S012-00: falta public.sim_comando o public.sim_alumnos (¿sim-003, sim-004b y sim-006 aplicadas?). Nada aplicado';
   END IF;
   -- 01 · en que estado esta (lo demas lo decide el contexto completo)
+  v_fn := pg_catalog.to_regprocedure('public.sim_tope_segundo_plano()');
+  SELECT p.prosrc INTO v_ftope FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) v_fn;
   SELECT p.prosrc, COALESCE(p.proacl::pg_catalog.text, '-'), p.proowner INTO v_src, v_acl, v_dueno FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) v_oid;
   SELECT pg_catalog.string_agg(a.attname OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) pg_catalog.format_type(a.atttypid, a.atttypmod) OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) a.attnotnull OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) COALESCE(pg_catalog.pg_get_expr(d.adbin, d.adrelid), '-'), ',' ORDER BY a.attnum)
     INTO v_tcols
     FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid OPERATOR(pg_catalog.=) a.attrelid AND d.adnum OPERATOR(pg_catalog.=) a.attnum
    WHERE a.attrelid OPERATOR(pg_catalog.=) 'public.sim_alumnos'::pg_catalog.regclass AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped;
   SELECT COALESCE(c.relacl::pg_catalog.text, '-') INTO v_tacl FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) 'public.sim_alumnos'::pg_catalog.regclass;
-  IF v_src OPERATOR(pg_catalog.=) CUERPO_006 AND v_tcols OPERATOR(pg_catalog.=) COLS_006 THEN estado := 'partida';
-  ELSIF v_src OPERATOR(pg_catalog.=) CUERPO_012 AND v_tcols OPERATOR(pg_catalog.=) COLS_012 THEN estado := 'destino';
+  IF v_src OPERATOR(pg_catalog.=) CUERPO_006 AND v_tcols OPERATOR(pg_catalog.=) COLS_006 AND v_fn IS NULL THEN estado := 'partida';
+  ELSIF v_src OPERATOR(pg_catalog.=) CUERPO_012 AND v_tcols OPERATOR(pg_catalog.=) COLS_012 AND v_ftope OPERATOR(pg_catalog.~) RE_TOPE THEN estado := 'destino';
   ELSE
-    RAISE EXCEPTION 'S012-01: ni partida ni destino (cuerpo de sim_comando sha256 %…; columnas de sim_alumnos: %). Nada cambiado; avisar al CTO',
-      pg_catalog.left(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_src, 'UTF8')), 'hex'), 16), v_tcols;
+    RAISE EXCEPTION 'S012-01: ni partida ni destino (cuerpo de sim_comando sha256 %…; columnas de sim_alumnos: %; public.sim_tope_segundo_plano(): %). Nada cambiado; avisar al CTO',
+      pg_catalog.left(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_src, 'UTF8')), 'hex'), 16), v_tcols, COALESCE(v_ftope, 'no esta');
   END IF;
   -- 02 · el contexto completo, ANTES del «ya estaba hecho»
   CC_ESPERADA := CASE estado WHEN 'destino' THEN CC_DESTINO ELSE CC_PARTIDA END;
@@ -1808,11 +1819,25 @@ BEGIN
   IF pg_catalog.current_setting('session_replication_role') OPERATOR(pg_catalog.<>) 'origin' THEN RAISE EXCEPTION '%-CC: session_replication_role=% justo antes de escribir. Nada cambiado; avisar al CTO', CC_PREFIJO, pg_catalog.current_setting('session_replication_role'); END IF;  -- ⟦origen v15⟧
     ALTER TABLE public.sim_alumnos ADD COLUMN segundo_plano_desde timestamptz;
   IF pg_catalog.current_setting('session_replication_role') OPERATOR(pg_catalog.<>) 'origin' THEN RAISE EXCEPTION '%-CC: session_replication_role=% justo antes de escribir. Nada cambiado; avisar al CTO', CC_PREFIJO, pg_catalog.current_setting('session_replication_role'); END IF;  -- ⟦origen v15⟧
+    EXECUTE pg_catalog.format('CREATE FUNCTION public.sim_tope_segundo_plano() RETURNS integer LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '''' AS %L', CUERPO_TOPE);
+  IF pg_catalog.current_setting('session_replication_role') OPERATOR(pg_catalog.<>) 'origin' THEN RAISE EXCEPTION '%-CC: session_replication_role=% justo antes de escribir. Nada cambiado; avisar al CTO', CC_PREFIJO, pg_catalog.current_setting('session_replication_role'); END IF;  -- ⟦origen v15⟧
+    REVOKE ALL ON FUNCTION public.sim_tope_segundo_plano() FROM PUBLIC, anon, authenticated;
+  IF pg_catalog.current_setting('session_replication_role') OPERATOR(pg_catalog.<>) 'origin' THEN RAISE EXCEPTION '%-CC: session_replication_role=% justo antes de escribir. Nada cambiado; avisar al CTO', CC_PREFIJO, pg_catalog.current_setting('session_replication_role'); END IF;  -- ⟦origen v15⟧
     EXECUTE pg_catalog.format('CREATE OR REPLACE FUNCTION public.sim_comando(p_actor uuid, p_session_id uuid, p_command_id uuid, p_tipo text, p_sobre text, '
                    'p_epoca integer, p_version_esperada bigint, p_cliente_id text, p_testigo text, p_resultado jsonb) '
                    'RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = '''' AS %L', CUERPO_012);
   END IF;
   -- 04 · la comprobacion final, y el contexto completo del destino
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure('public.sim_tope_segundo_plano()')
+                  AND p.prosrc OPERATOR(pg_catalog.~) RE_TOPE AND NOT p.prosecdef AND p.provolatile OPERATOR(pg_catalog.=) 's'
+                  AND p.proconfig OPERATOR(pg_catalog.=) ARRAY['search_path=""']::pg_catalog.text[]
+                  AND p.prorettype OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype
+                  AND p.prolang OPERATOR(pg_catalog.=) (SELECT l.oid FROM pg_catalog.pg_language l WHERE l.lanname OPERATOR(pg_catalog.=) 'sql')
+                  AND p.proowner OPERATOR(pg_catalog.=) v_dueno AND pg_catalog.has_function_privilege(v_dueno, p.oid, 'EXECUTE')
+                  AND NOT pg_catalog.has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                  AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a WHERE a.grantee OPERATOR(pg_catalog.=) 0)) THEN
+    RAISE EXCEPTION 'S012-04: public.sim_tope_segundo_plano() no tiene la definicion prevista (SQL, STABLE, INVOKER, search_path vacio, integer, «SELECT N::integer», dueño el de sim_comando, sin EXECUTE de PUBLIC/anon/authenticated). Nada aplicado';
+  END IF;
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) v_oid AND p.prosrc OPERATOR(pg_catalog.=) CUERPO_012 AND p.prosecdef
                   AND p.provolatile OPERATOR(pg_catalog.=) 'v' AND p.proconfig OPERATOR(pg_catalog.=) ARRAY['search_path=""']::pg_catalog.text[]
                   AND p.prorettype OPERATOR(pg_catalog.=) 'pg_catalog.jsonb'::pg_catalog.regtype
@@ -3151,6 +3176,8 @@ select 'funcion' seccion, pg_catalog.format('%s · cuerpo sha256=%s · security_
 union all
 select 'columnas', (select pg_catalog.string_agg(a.attname, ',' order by a.attnum) from pg_catalog.pg_attribute a
          where a.attrelid OPERATOR(pg_catalog.=) 'public.sim_alumnos'::pg_catalog.regclass and a.attnum OPERATOR(pg_catalog.>) 0 and not a.attisdropped)
+union all
+select 'tope', coalesce((select p.prosrc from pg_catalog.pg_proc p where p.oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure('public.sim_tope_segundo_plano()')), 'sin public.sim_tope_segundo_plano()')
 union all
 select 'FIN', 'sim-012 aplicada (segundo_plano: 2.400 min y 1 s)'
 ) x order by x.seccion OPERATOR(pg_catalog.=) 'FIN', x.seccion, x.detalle;

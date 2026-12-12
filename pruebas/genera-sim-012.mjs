@@ -12,6 +12,13 @@
 //     el checkpoint conservan EXACTAMENTE su limite (429 si hubo un avance del alumno en los ultimos 5 s); paso y play, el suyo
 //     (sim-006: 10 por segundo, 1 vela / 100 min). El motivo nuevo no sirve para saltarse ninguno: no toca la ventana de pasos
 //     ni la de goto, y un reintento con la misma clave devuelve su recibo antes de la barrera (como sim-006).
+// EL TOPE, PARAMETRIZADO (addenda 18:35 de la 1-335: «deja la 012 parametrizada para poder subir el tope sin rehacerla»):
+// sim_comando no lleva el numero; lo lee de public.sim_tope_segundo_plano() (SQL, STABLE, INVOKER, search_path vacio, sin
+// EXECUTE para PUBLIC/anon/authenticated; su dueño, el de sim_comando, que es quien la llama). La 012 la crea con
+// TOPE_MINUTOS; subirlo (o bajarlo) es `node pruebas/genera-sim-012.mjs --tope N` → sql/sim-012-tope-N.sql: SOLO
+// reemplaza el cuerpo de esa funcion (mismo dueño y ACL), con su guarda y el contexto completo; sim_comando no se toca. El
+// lado Node va aparte: TOPE_AVANCE.segundo_plano (lib/sim/v1/topes.mjs) y el presupuesto LIMITES.ms; pruebas/sim-012.mjs
+// comprueba que el de Node es el de la base de la 012.
 // El cuerpo nuevo es el de sim-006 con SOLO los cambios de CAMBIOS (anclados: cada uno aparece UNA vez); pruebas/sim-012.mjs
 // lo comprueba al caracter. La canonica v15 (pruebas/contexto-v15.mjs): BLOQUE y ORIGEN tal cual; CC_PARTIDA/DESTINO/CAMBIA
 // con el ⟦HUECO s-contexto v15⟧. NO editar los .sql a mano.
@@ -27,6 +34,12 @@ const sha = t => createHash('sha256').update(t, 'utf8').digest('hex')
 export const FICHEROS = { migracion: 'sql/sim-012-segundo-plano.sql', vuelta: 'sql/sim-012-vuelta-atras.sql' }
 export const FIRMA = 'public.sim_comando(uuid,uuid,uuid,text,text,integer,bigint,text,text,jsonb)'
 export const TOPE_MINUTOS = 2400
+export const FN_TOPE = 'public.sim_tope_segundo_plano()'
+export const CUERPO_TOPE = n => {
+  if (!Number.isInteger(n) || n < 1 || n > 100000) throw new Error(`genera-sim-012: tope invalido: ${n}`)
+  return `SELECT ${n}::integer`
+}
+const RE_TOPE = '^SELECT [1-9][0-9]*::integer$'
 export const COLS_006 = 'user_id:uuid:true:-,siguiente_avance_desde:timestamp with time zone:false:-,creado:timestamp with time zone:true:now(),pasos_ventana_desde:timestamp with time zone:false:-,pasos_en_ventana:integer:true:0'
 export const COLS_012 = COLS_006 + ',segundo_plano_desde:timestamp with time zone:false:-'
 
@@ -40,7 +53,7 @@ export const CUERPO_006 = S006.slice(i006 + DECL.length, S006.indexOf('$c$;', i0
 export const CAMBIOS = [
   // las variables
   ['      v_avance boolean; v_paso boolean; v_ventana timestamptz; v_pasos integer;\n',
-   '      v_avance boolean; v_paso boolean; v_ventana timestamptz; v_pasos integer; v_segundo boolean; v_sp timestamptz;\n'],
+   '      v_avance boolean; v_paso boolean; v_ventana timestamptz; v_pasos integer; v_segundo boolean; v_sp timestamptz; v_tope integer;\n'],
   // el motivo
   ["      v_paso := coalesce(p_tipo = 'avanzar' AND v_sobre->'payload'->>'motivo' IN ('paso', 'play'), false);\n",
    "      v_paso := coalesce(p_tipo = 'avanzar' AND v_sobre->'payload'->>'motivo' IN ('paso', 'play'), false);\n" +
@@ -50,12 +63,14 @@ export const CAMBIOS = [
   ["      ELSIF v_avance AND (v_al->>'siguiente_avance_desde')::timestamptz > v_t THEN\n        RETURN public.sim_error(429, 'demasiados_avances');\n      END IF;\n",
    "      ELSIF v_segundo THEN\n" +
    "        -- sim-012 (orden 1-335): su tope de TAMAÑO, declarado por lib/servidor/comando.mjs en resumen.minutos (los minutos de\n" +
-   `        -- mercado, el mismo tope que un tramo del goto: ${TOPE_MINUTOS}); mas, o sin declarar, rechazo puro sin efectos\n` +
+   "        -- mercado), el de public.sim_tope_segundo_plano() (addenda 18:35: se sube sin rehacer la 012); mas, o sin declarar,\n" +
+   "        -- rechazo puro sin efectos\n" +
+   "        v_tope := public.sim_tope_segundo_plano();\n" +
    "        IF jsonb_typeof(p_resultado->'resumen'->'minutos') IS DISTINCT FROM 'number'\n" +
-   `           OR (p_resultado->'resumen'->>'minutos')::numeric NOT BETWEEN 0 AND ${TOPE_MINUTOS} THEN\n` +
+   "           OR (p_resultado->'resumen'->>'minutos')::numeric NOT BETWEEN 0 AND v_tope THEN\n" +
    "          RETURN public.sim_error(422, 'avance_demasiado_grande', jsonb_build_object(\n" +
-   `            'mensaje', 'sim-012: un avance segundo_plano llega como mucho a ${TOPE_MINUTOS} minutos de mercado',\n` +
-   `            'tope', ${TOPE_MINUTOS}, 'unidad', 'minutos', 'minutos', p_resultado->'resumen'->'minutos'));\n` +
+   "            'mensaje', format('sim-012: un avance segundo_plano llega como mucho a %s minutos de mercado', v_tope),\n" +
+   "            'tope', v_tope, 'unidad', 'minutos', 'minutos', p_resultado->'resumen'->'minutos'));\n" +
    "        END IF;\n" +
    "        -- y su barrera: 1 s entre dos segundo_plano del alumno (no mira los 5 s del goto ni cuenta en la ventana de pasos)\n" +
    "        SELECT a.segundo_plano_desde INTO v_sp FROM public.sim_alumnos a WHERE a.user_id = p_actor;\n" +
@@ -101,7 +116,11 @@ ${CCv.HUECOS.partida}${CCv.HUECOS.destino}${CCv.HUECOS.cambia}  CC_ESPERADA pg_c
   SHA_012 constant pg_catalog.text := '${SHA.c012}';
   COLS_006 constant pg_catalog.text := '${COLS_006}';
   COLS_012 constant pg_catalog.text := '${COLS_012}';
+  CUERPO_TOPE constant pg_catalog.text := '${CUERPO_TOPE(TOPE_MINUTOS)}';
+  RE_TOPE constant pg_catalog.text := '${RE_TOPE}';
   v_oid pg_catalog.oid;
+  v_fn pg_catalog.oid;
+  v_ftope pg_catalog.text;
   v_src pg_catalog.text;
   v_acl pg_catalog.text;
   v_dueno pg_catalog.oid;
@@ -126,21 +145,39 @@ const GUARDA = prefijo => `  -- 00 · la guarda: el contexto de resolucion, lo p
     RAISE EXCEPTION '${prefijo}-00: falta public.sim_comando o public.sim_alumnos (¿sim-003, sim-004b y sim-006 aplicadas?). Nada aplicado';
   END IF;`
 
-const MIRA = `  SELECT p.prosrc, COALESCE(p.proacl::pg_catalog.text, '-'), p.proowner INTO v_src, v_acl, v_dueno FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) v_oid;
+const MIRA = `  v_fn := pg_catalog.to_regprocedure('${FN_TOPE}');
+  SELECT p.prosrc INTO v_ftope FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) v_fn;
+  SELECT p.prosrc, COALESCE(p.proacl::pg_catalog.text, '-'), p.proowner INTO v_src, v_acl, v_dueno FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) v_oid;
   ${COLS_Q}`
 // partida: el cuerpo de sim-006 y sus columnas; destino: el de sim-012 y la columna nueva; otra cosa, PARA
 const ESTADO = prefijo => `  -- 01 · en que estado esta (lo demas lo decide el contexto completo)
 ${MIRA}
   SELECT COALESCE(c.relacl::pg_catalog.text, '-') INTO v_tacl FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) 'public.sim_alumnos'::pg_catalog.regclass;
-  IF v_src OPERATOR(pg_catalog.=) CUERPO_006 AND v_tcols OPERATOR(pg_catalog.=) COLS_006 THEN estado := 'partida';
-  ELSIF v_src OPERATOR(pg_catalog.=) CUERPO_012 AND v_tcols OPERATOR(pg_catalog.=) COLS_012 THEN estado := 'destino';
+  IF v_src OPERATOR(pg_catalog.=) CUERPO_006 AND v_tcols OPERATOR(pg_catalog.=) COLS_006 AND v_fn IS NULL THEN estado := 'partida';
+  ELSIF v_src OPERATOR(pg_catalog.=) CUERPO_012 AND v_tcols OPERATOR(pg_catalog.=) COLS_012 AND v_ftope OPERATOR(pg_catalog.~) RE_TOPE THEN estado := 'destino';
   ELSE
-    RAISE EXCEPTION '${prefijo}-01: ni partida ni destino (cuerpo de sim_comando sha256 %…; columnas de sim_alumnos: %). Nada cambiado; avisar al CTO',
-      pg_catalog.left(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_src, 'UTF8')), 'hex'), 16), v_tcols;
+    RAISE EXCEPTION '${prefijo}-01: ni partida ni destino (cuerpo de sim_comando sha256 %…; columnas de sim_alumnos: %; ${FN_TOPE}: %). Nada cambiado; avisar al CTO',
+      pg_catalog.left(pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_src, 'UTF8')), 'hex'), 16), v_tcols, COALESCE(v_ftope, 'no esta');
   END IF;`
 // la comprobacion final: el cuerpo y sus atributos (definer, volatil, search_path vacio, plpgsql, devuelve jsonb, mismo dueño
 // y ACL), EXECUTE solo de service_role, las columnas, sin ACL de columna, la ACL y la RLS de la tabla iguales, nadie del cliente lee
-const COMPRUEBA = (prefijo, cuerpo, cols) => `  IF NOT EXISTS (SELECT FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) v_oid AND p.prosrc OPERATOR(pg_catalog.=) ${cuerpo} AND p.prosecdef
+// y la funcion del tope: con la 012, SQL, STABLE, INVOKER, search_path vacio, devuelve integer, cuerpo «SELECT N::integer»,
+// del dueño de sim_comando (que la puede ejecutar) y sin EXECUTE para PUBLIC, anon ni authenticated; sin la 012, no esta
+const TOPE_OK = prefijo => `  IF NOT EXISTS (SELECT FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure('${FN_TOPE}')
+                  AND p.prosrc OPERATOR(pg_catalog.~) RE_TOPE AND NOT p.prosecdef AND p.provolatile OPERATOR(pg_catalog.=) 's'
+                  AND p.proconfig OPERATOR(pg_catalog.=) ARRAY['search_path=""']::pg_catalog.text[]
+                  AND p.prorettype OPERATOR(pg_catalog.=) 'pg_catalog.int4'::pg_catalog.regtype
+                  AND p.prolang OPERATOR(pg_catalog.=) (SELECT l.oid FROM pg_catalog.pg_language l WHERE l.lanname OPERATOR(pg_catalog.=) 'sql')
+                  AND p.proowner OPERATOR(pg_catalog.=) v_dueno AND pg_catalog.has_function_privilege(v_dueno, p.oid, 'EXECUTE')
+                  AND NOT pg_catalog.has_function_privilege('anon', p.oid, 'EXECUTE') AND NOT pg_catalog.has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                  AND NOT EXISTS (SELECT FROM pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a WHERE a.grantee OPERATOR(pg_catalog.=) 0)) THEN
+    RAISE EXCEPTION '${prefijo}-04: ${FN_TOPE} no tiene la definicion prevista (SQL, STABLE, INVOKER, search_path vacio, integer, «SELECT N::integer», dueño el de sim_comando, sin EXECUTE de PUBLIC/anon/authenticated). Nada aplicado';
+  END IF;`
+const SIN_TOPE = prefijo => `  IF pg_catalog.to_regprocedure('${FN_TOPE}') IS NOT NULL THEN
+    RAISE EXCEPTION '${prefijo}-04: ${FN_TOPE} sigue ahi. Nada aplicado';
+  END IF;`
+const COMPRUEBA = (prefijo, cuerpo, cols, conTope) => `${conTope ? TOPE_OK(prefijo) : SIN_TOPE(prefijo)}
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) v_oid AND p.prosrc OPERATOR(pg_catalog.=) ${cuerpo} AND p.prosecdef
                   AND p.provolatile OPERATOR(pg_catalog.=) 'v' AND p.proconfig OPERATOR(pg_catalog.=) ARRAY['search_path=""']::pg_catalog.text[]
                   AND p.prorettype OPERATOR(pg_catalog.=) 'pg_catalog.jsonb'::pg_catalog.regtype
                   AND p.prolang OPERATOR(pg_catalog.=) (SELECT l.oid FROM pg_catalog.pg_language l WHERE l.lanname OPERATOR(pg_catalog.=) 'plpgsql')
@@ -185,6 +222,8 @@ union all
 select 'columnas', (select pg_catalog.string_agg(a.attname, ',' order by a.attnum) from pg_catalog.pg_attribute a
          where a.attrelid OPERATOR(pg_catalog.=) 'public.sim_alumnos'::pg_catalog.regclass and a.attnum OPERATOR(pg_catalog.>) 0 and not a.attisdropped)
 union all
+select 'tope', coalesce((select p.prosrc from pg_catalog.pg_proc p where p.oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure('${FN_TOPE}')), 'sin ${FN_TOPE}')
+union all
 select 'FIN', '${fin}'
 ) x order by x.seccion OPERATOR(pg_catalog.=) 'FIN', x.seccion, x.detalle;`
 
@@ -194,13 +233,16 @@ export const migracion = CABECERA('sim-012 · LA CONFIRMACION EN SEGUNDO PLANO D
   '(lib/sim/v1/pantalla.js) y el servidor confirma POR DETRAS, cada ~2 s, hasta el minuto visible. Con los topes de sim-006 no',
   'llega a ∞ (play: 100 min por comando; goto: 2.400 min, 5 s entre avances) y el Play se pausaria solo: Ramon fijo el 23-oct',
   'que el Play no se para nunca.',
-  'QUE HACE (nada mas: ni otras tablas, ni politicas, ni permisos):',
+  'QUE HACE (nada mas: ni otras tablas, ni politicas, ni permisos salvo los de su funcion nueva):',
   '  1 · sim_alumnos + segundo_plano_desde timestamptz (NULL: aun ninguno). Sin defecto, sin ACL de columna; la tabla, igual.',
   '  2 · sim_comando (CREATE OR REPLACE; misma firma, dueño, ACL, SECURITY DEFINER, search_path vacio): un avanzar con motivo',
   '      «segundo_plano»: resumen.minutos entre 0 y 2.400 (si no, 422 avance_demasiado_grande «sim-012: …»); 1 s desde el',
   '      anterior segundo_plano del alumno (si no, 429 demasiados_segundo_plano con reintentar_en_ms), sin mirar los 5 s;',
   '      al confirmarse, segundo_plano_desde = ahora y siguiente_avance_desde = ahora + 5 s. paso, play, goto y checkpoint:',
   '      EXACTAMENTE como con sim-006. Un reintento con la misma clave devuelve su recibo antes de la barrera.',
+  '  3 · public.sim_tope_segundo_plano() (nueva): el tope, «SELECT 2400::integer» (SQL, STABLE, INVOKER, search_path vacio;',
+  '      REVOKE ALL de PUBLIC, anon y authenticated; la llama sim_comando, que es SECURITY DEFINER de su mismo dueño). Subirlo',
+  '      sin rehacer la 012: sql/sim-012-tope-N.sql (node pruebas/genera-sim-012.mjs --tope N), que solo cambia ese cuerpo.',
   '  El cuerpo nuevo es el de sim-006 con SOLO cuatro cambios (pruebas/sim-012.mjs lo comprueba al caracter).',
   'CONTEXTO COMPLETO (canonica v15): BLOQUE en la guarda y en la comprobacion final; ORIGEN antes de cada escritura;',
   'CC_PARTIDA/CC_DESTINO/CC_CAMBIA con el ⟦HUECO s-contexto v15⟧ (S012-HUECO). Atomica, idempotente; errores S012-NN.',
@@ -223,10 +265,12 @@ ${CC.BLOQUE}
   ELSE
     -- 03 · la columna y el cuerpo (misma firma: dueño, ACL y atributos se quedan)
 ${O}    ALTER TABLE public.sim_alumnos ADD COLUMN segundo_plano_desde timestamptz;
+${O}    EXECUTE pg_catalog.format('CREATE FUNCTION public.sim_tope_segundo_plano() RETURNS integer LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '''' AS %L', CUERPO_TOPE);
+${O}    REVOKE ALL ON FUNCTION public.sim_tope_segundo_plano() FROM PUBLIC, anon, authenticated;
 ${O}${CREA('CUERPO_012')}
   END IF;
   -- 04 · la comprobacion final, y el contexto completo del destino
-${COMPRUEBA('S012', 'CUERPO_012', 'COLS_012')}
+${COMPRUEBA('S012', 'CUERPO_012', 'COLS_012', true)}
   CC_ESPERADA := CC_DESTINO;
 ${CC.BLOQUE}
 END
@@ -235,8 +279,8 @@ ${INFORME('sim-012 aplicada (segundo_plano: 2.400 min y 1 s)')}
 commit;
 `
 
-export const vuelta = CABECERA('sim-012 · VUELTA ATRAS: sim_comando vuelve al cuerpo de sim-006 y sim_alumnos pierde segundo_plano_desde', [
-  'Solo si esta con la definicion de la sim-012 (o ya no esta: idempotente); con otra, PARA (V012-01) y no toca nada.',
+export const vuelta = CABECERA('sim-012 · VUELTA ATRAS: sim_comando vuelve al cuerpo de sim-006, sim_alumnos pierde segundo_plano_desde y se va sim_tope_segundo_plano()', [
+  'Solo si esta con la definicion de la sim-012, con el tope que tenga (o ya no esta: idempotente); con otra, PARA (V012-01).',
   'Con el codigo del Play local en marcha, sus avances segundo_plano pasan a ser 429 demasiados_avances (sim-006 los trata como',
   'un goto): el Play se ve igual, pero no se confirma mas que cada 5 s. Se deshace ANTES que el codigo o con el OK del CTO.',
   'Contexto completo v15 CRUZADO (CC_PARTIDA = con la sim-012, CC_DESTINO = sin ella); con el hueco, V012-HUECO. Atomica.',
@@ -256,18 +300,71 @@ ${CC.BLOQUE}
     RAISE NOTICE 'V012: no esta aplicada; no se cambia nada';
   ELSE
 ${O}${CREA('CUERPO_006')}
+${O}    DROP FUNCTION public.sim_tope_segundo_plano();
 ${O}    ALTER TABLE public.sim_alumnos DROP COLUMN segundo_plano_desde;
   END IF;
-${COMPRUEBA('V012', 'CUERPO_006', 'COLS_006')}
+${COMPRUEBA('V012', 'CUERPO_006', 'COLS_006', false)}
   CC_ESPERADA := CC_DESTINO;
 ${CC.BLOQUE}
 END
 $v012$;
-${INFORME('sim-012 deshecha (sim_comando de sim-006; sin segundo_plano_desde)')}
+${INFORME('sim-012 deshecha (sim_comando de sim-006; sin segundo_plano_desde ni su tope)')}
 commit;
 `
+// SUBIR (O BAJAR) EL TOPE SIN REHACER LA 012 (addenda 18:35): solo el cuerpo de public.sim_tope_segundo_plano() (CREATE OR
+// REPLACE: mismo dueño y ACL), con la 012 aplicada (sim_comando y columnas de la 012; si no, T012-01); idempotente («ya
+// tiene ese tope»); contexto completo v15 con su hueco (T012-HUECO). Su vuelta atras es la misma con el tope anterior.
+export const FICHERO_TOPE = n => `sql/sim-012-tope-${n}.sql`
+export const subeTope = n => {
+  const nuevo = CUERPO_TOPE(n)
+  return CABECERA(`sim-012 · EL TOPE DE segundo_plano A ${n} MINUTOS (solo public.sim_tope_segundo_plano(); sim_comando no se toca) · addenda 18:35 de la 1-335`, [
+    `Cambia el cuerpo de public.sim_tope_segundo_plano() a «${nuevo}». Exige la sim-012 aplicada (T012-01 si no).`,
+    'El lado Node va aparte y ANTES de subirlo: TOPE_AVANCE.segundo_plano (lib/sim/v1/topes.mjs) y el presupuesto LIMITES.ms',
+    '(lib/servidor/calculo.mjs); si la base deja mas que Node, no pasa nada; si Node calcula mas que la base, 422.',
+    'Vuelta atras: este mismo fichero generado con el tope anterior. Contexto completo v15 (T012-HUECO, T012-CC). Atomica.',
+  ])
+  + `begin;
+set local search_path = pg_catalog, pg_temp;
+set local lock_timeout = '5s';
+DO $t012$
+${DECLARE('T012')}
+  CUERPO_NUEVO constant pg_catalog.text := '${nuevo}';
+BEGIN
+${GUARDA('T012')}
+${MIRA}
+  SELECT COALESCE(c.relacl::pg_catalog.text, '-') INTO v_tacl FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) 'public.sim_alumnos'::pg_catalog.regclass;
+  IF NOT (v_src OPERATOR(pg_catalog.=) CUERPO_012 AND v_tcols OPERATOR(pg_catalog.=) COLS_012 AND v_ftope OPERATOR(pg_catalog.~) RE_TOPE) THEN
+    RAISE EXCEPTION 'T012-01: la sim-012 no esta aplicada (o no como se genero): ${FN_TOPE} = %. Nada cambiado; avisar al CTO', COALESCE(v_ftope, 'no esta');
+  END IF;
+  estado := CASE WHEN v_ftope OPERATOR(pg_catalog.=) CUERPO_NUEVO THEN 'destino' ELSE 'partida' END;
+  CC_ESPERADA := CASE estado WHEN 'destino' THEN CC_DESTINO ELSE CC_PARTIDA END;
+${CC.BLOQUE}
+  IF estado OPERATOR(pg_catalog.=) 'destino' THEN
+    RAISE NOTICE 'T012: ya tiene ese tope; no se cambia nada';
+  ELSE
+${O}    EXECUTE pg_catalog.format('CREATE OR REPLACE FUNCTION public.sim_tope_segundo_plano() RETURNS integer LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '''' AS %L', CUERPO_NUEVO);
+  END IF;
+${COMPRUEBA('T012', 'CUERPO_012', 'COLS_012', true)}
+  IF (SELECT p.prosrc FROM pg_catalog.pg_proc p WHERE p.oid OPERATOR(pg_catalog.=) v_fn) IS DISTINCT FROM CUERPO_NUEVO THEN
+    RAISE EXCEPTION 'T012-04: el tope no quedo en ${n}. Nada aplicado';
+  END IF;
+  CC_ESPERADA := CC_DESTINO;
+${CC.BLOQUE}
+END
+$t012$;
+${INFORME(`tope de segundo_plano: ${n} minutos`)}
+commit;
+`
+}
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  writeFileSync(path.join(REPO, FICHEROS.migracion), migracion)
-  writeFileSync(path.join(REPO, FICHEROS.vuelta), vuelta)
-  console.log(`sim-012 y su vuelta atras, generadas · cuerpo 006 ${SHA.c006.slice(0, 16)}… → 012 ${SHA.c012.slice(0, 16)}…`)
+  const k = process.argv.indexOf('--tope')
+  if (k > 0) {
+    const n = Number(process.argv[k + 1])
+    writeFileSync(path.join(REPO, FICHERO_TOPE(n)), subeTope(n))
+    console.log(`${FICHERO_TOPE(n)} generada (solo el tope; NO aplicada)`)
+  } else {
+    writeFileSync(path.join(REPO, FICHEROS.migracion), migracion)
+    writeFileSync(path.join(REPO, FICHEROS.vuelta), vuelta)
+    console.log(`sim-012 y su vuelta atras, generadas · cuerpo 006 ${SHA.c006.slice(0, 16)}… → 012 ${SHA.c012.slice(0, 16)}…`)
+  }
 }
