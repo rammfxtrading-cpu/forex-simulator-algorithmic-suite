@@ -45,11 +45,18 @@ const d = 'navegador'
 pg.base(d)
 const a4 = pg.comoEjecutor(d, conUidDelMontaje(fuente('sql/sim-004b-contrato-v1.sql'))), a6 = pg.comoEjecutor(d, deEnsayo(fuente('sql/sim-006-tope-de-pasos.sql')))
 if (!a4.ok || !a6.ok) { pg.cierra(); throw new Error('sim-004b/sim-006 no se aplicaron: ' + (a4.err + a6.err).slice(0, 300)) }
+// orden 1-335 (O2): la sim-012 (el motivo segundo_plano del Play local), si esta en el arbol
+if (fs.existsSync(path.join(REPO, 'sql/sim-012-segundo-plano.sql'))) {
+  const a12 = pg.comoEjecutor(d, deEnsayo(fuente('sql/sim-012-segundo-plano.sql')))
+  if (!a12.ok) { pg.cierra(); throw new Error('sim-012 no se aplico: ' + a12.err.slice(0, 300)) }
+}
 pg.alumno(d, USUARIO)
 const uno = q => pg.uno(d, q)
 const fila = async (id = SESION) => { const t = uno(`select row_to_json(s)::text from public.sim_sessions s where id = ${L(id)}`); return t ? JSON.parse(t) : null }
 const puertos = { almacen, rpc: pg.rpc(d), parDeId: pg.parDeId(d), leeSesion: fila, ahora: () => Date.parse('2026-10-14T10:00:00Z') }
-const orden = { '/api/sim/tomar': TO.ordenTomar, '/api/sim/estado': ES.ordenEstado, '/api/sim/comando': CO.ordenComando, ...(VE ? { '/api/sim/velas': VE.ordenVelas } : {}) }
+// orden 1-334 (bloque 1): los trozos del motor para el motor del navegador
+const TZ = await importa('lib/servidor/trozos.mjs').catch(() => null)
+const orden = { '/api/sim/tomar': TO.ordenTomar, '/api/sim/estado': ES.ordenEstado, '/api/sim/comando': CO.ordenComando, ...(VE ? { '/api/sim/velas': VE.ordenVelas } : {}), ...(TZ ? { '/api/sim/trozos': TZ.ordenTrozos } : {}) }
 let n = 600000
 const nuevoId = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
 

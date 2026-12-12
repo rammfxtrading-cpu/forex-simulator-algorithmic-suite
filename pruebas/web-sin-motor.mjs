@@ -35,7 +35,7 @@ function alcanzables(entradas) {
 }
 const todos = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => { const f = path.join(dir, e.name); return e.isDirectory() ? todos(f) : [f] })
 const rel = f => path.relative(REPO, f)
-const PROHIBIDO = f => /^lib\/motor\//.test(rel(f)) || rel(f) === 'lib/servidor/calculo.mjs' || rel(f) === 'lib/sim/v1/motor-navegador.mjs'
+const PROHIBIDO = f => /^lib\/motor\//.test(rel(f)) || ['lib/servidor/calculo.mjs', 'lib/servidor/estado.mjs', 'lib/sim/v1/motor-navegador.mjs', 'lib/sim/v1/motor-ops.mjs'].includes(rel(f))
 const cadena = (vistos, f) => { const r = []; for (let x = f; x; x = vistos.get(x)) r.unshift(rel(x)); return r.join(' → ') }
 
 const entradas = [...todos(path.join(REPO, 'pages')).filter(f => !rel(f).startsWith('pages/api/')), ...todos(path.join(REPO, 'components'))].filter(f => /\.(m?js|jsx)$/.test(f))
@@ -51,7 +51,7 @@ else {
   control('CONTROL: desde el Worker el detector SI llega a lib/motor/cartera.mjs y a lib/servidor/calculo.mjs', w.has(path.join(REPO, 'lib/motor/cartera.mjs')) && w.has(path.join(REPO, 'lib/servidor/calculo.mjs')))
   const usuarios = todos(REPO).filter(f => /\.(m?js|jsx)$/.test(f) && !/node_modules|\.next|\.pruebas|\.claude|^pruebas\//.test(rel(f)) && f !== worker)
     .filter(f => [...fs.readFileSync(f, 'utf8').matchAll(IMPORTS[0])].some(m => resuelve(f, m[1]) === path.join(REPO, 'lib/sim/v1/motor-navegador.mjs')))
-  oraculo('solo el Worker importa lib/sim/v1/motor-navegador.mjs', usuarios.length === 0, usuarios.map(rel).join(', '))
+  oraculo('solo el Worker importa lib/sim/v1/motor-navegador.mjs (por motor-ops.mjs)', usuarios.every(f => rel(f) === 'lib/sim/v1/motor-ops.mjs'), usuarios.map(rel).join(', '))
   const crea = todos(path.join(REPO, 'components')).concat(todos(path.join(REPO, 'lib'))).filter(f => f !== worker && /\.(m?js|jsx)$/.test(f) && /new\s+Worker\s*\(\s*new\s+URL\s*\(\s*['"][^'"]*motor\.worker\.js['"]/.test(fs.readFileSync(f, 'utf8')))
   console.log(`    (informativo) quien crea el Worker: ${crea.map(rel).join(', ') || 'nadie aun (bloque 3)'}`)
 }

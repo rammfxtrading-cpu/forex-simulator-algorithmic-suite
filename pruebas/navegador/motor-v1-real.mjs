@@ -37,7 +37,7 @@ export async function motorV1Real({ desplazaPips = 0 } = {}) {
   await arrancado
   const llamadas = [], retenidas = []
   const trampas = { estadoCaido: false, caeTrasAbrir: false, retenerAbrir: false, pierdeAbrir: false, conflictosCancelar: 0 }
-  const RUTAS = new Set(['/api/sim/tomar', '/api/sim/estado', '/api/sim/comando', '/api/sim/velas'])   // velas: orden 1-179 (d)
+  const RUTAS = new Set(['/api/sim/tomar', '/api/sim/estado', '/api/sim/comando', '/api/sim/velas', '/api/sim/trozos'])   // velas: orden 1-179 (d); trozos: orden 1-334
   async function api(u, request) {
     const ruta = u.pathname
     if (!RUTAS.has(ruta)) return null
