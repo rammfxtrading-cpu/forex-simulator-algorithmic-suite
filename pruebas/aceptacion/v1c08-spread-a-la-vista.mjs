@@ -35,6 +35,14 @@ const { minutoCerrado } = await importa('lib/mercado/calidad.mjs')
 const CR = await importa('lib/servidor/crear.mjs'), TO = await importa('lib/servidor/tomar.mjs'), SO = await importa('lib/servidor/sobre.mjs')
 const CO = await importa('lib/servidor/comando.mjs'), ES = await importa('lib/servidor/estado.mjs')
 const VE = await importa('lib/servidor/velas.mjs')   // orden 1-179 (d): el grafico v1 pide sus velas al servidor
+// orden 1-335 (bloque 4): el Play y el Go to de v1 son LOCALES (el motor de la pagina, con fotogramas controlados:
+// pruebas/play-controlado.mjs) y el servidor confirma por detras; lo que se ve por delante de lo confirmado es el PROVISIONAL
+// del Worker (en proceso: lib/sim/v1/motor-ops.mjs, con los trozos de /api/sim/trozos). Antes de una orden, la pagina confirma
+// hasta lo visible (preparaOrden → alto); aqui, alto()
+const TZ = await importa('lib/servidor/trozos.mjs')
+const PC = await import('../play-controlado.mjs')
+await PC.cargaOps()
+const raf = PC.rafControlado()
 // orden 1-193 (P1, r4f): sim-006 en v15; aqui, sin sus bloques de contexto (como la herramienta en la rama)
 const { deEnsayoV15: deEnsayo } = await import('../montaje-v1.mjs')
 const S4B = conUidDelMontaje(fuente('sql/sim-004b-contrato-v1.sql')), S6 = deEnsayo(fuente('sql/sim-006-tope-de-pasos.sql'))
@@ -78,7 +86,7 @@ try {
   const uno = q => pg.uno(d, q)
   const leeSesion = async id => { const t = uno(`select row_to_json(s)::text from public.sim_sessions s where id = ${L(id)}`); return t ? JSON.parse(t) : null }
   const puertos = { almacen: mercado, rpc: pg.rpc(d), parDeId: pg.parDeId(d), leeSesion, ahora: () => Date.parse('2026-10-14T10:00:00Z') }
-  const orden = { '/api/sim/crear': CR.ordenCrear, '/api/sim/tomar': TO.ordenTomar, '/api/sim/comando': CO.ordenComando, '/api/sim/estado': ES.ordenEstado, '/api/sim/velas': VE.ordenVelas }
+  const orden = { '/api/sim/crear': CR.ordenCrear, '/api/sim/tomar': TO.ordenTomar, '/api/sim/comando': CO.ordenComando, '/api/sim/estado': ES.ordenEstado, '/api/sim/velas': VE.ordenVelas, '/api/sim/trozos': TZ.ordenTrozos }
   async function llamaBase(ruta, { cuerpo }) {
     const r = await orden[ruta]({ actor: AL, cuerpo, puertos })
     if (r.http === 429 && r.cuerpo?.motivo === 'demasiados_avances') uno('update public.sim_alumnos set siguiente_avance_desde = null')
@@ -95,7 +103,7 @@ try {
   async function pagina(sid) {
     process.env.NEXT_PUBLIC_SIM_V1_PANTALLA = 'encendido'
     const b = await banco({ sesion: await leeSesion(sid), userId: AL, espia, v1: { puertos: { llama, nuevoId, local: web(), almacenSesion: web(), plazoMs: 3000,
-      leeTrades: async () => filasTrades(sid).map(HOOK.deFila), buscaHija: async () => null } } })
+      leeTrades: async () => filasTrades(sid).map(HOOK.deFila), buscaHija: async () => null, creaWorker: PC.workerEnProceso, provMs: 5 } } })
     for (let k = 0; k < 50 && !b.ps()?.ready; k++) { await asienta(20); await b.repinta() }
     await b.refs.v1Ref.current?.arranca()
     await b.repinta()
@@ -109,7 +117,7 @@ try {
   const b = await pagina(S1), pv = b.refs.v1Ref.current, T1 = b.caja.valor.trading
   ver('control: la pantalla v1 montada', !!pv)
   cero()
-  await pv.avance({ engine: () => b.motor(), par: () => b.estado.activa }).irA(m(2))
+  { const av1 = pv.avance({ engine: () => b.motor(), par: () => b.estado.activa }); await av1.irA(m(2)); await av1.alto() }
   const close2 = b.motor().candles[b.motor().currentIndex]?.close
   // el OrderModal de hoy: entry = currentPrice (el close de la vela visible, el bid), como lo manda _SessionInner
   retiene = true
@@ -162,11 +170,15 @@ try {
   cero()
   // el Play con un testigo en cada vela animada: la entrada de las posiciones que se ven en ese momento
   const visto = []
-  const av = cv.avance({ engine: () => c.motor(), par: () => c.estado.activa, espera: async () => { visto.push([(c.motor().currentTime - M0) / 60, c.ps().positions.map(p => p.entry)]) } })
-  await av.irA(m(2))
+  const av = cv.avance({ engine: () => c.motor(), par: () => c.estado.activa })
+  // el testigo de cada vela animada: con el provisional al dia (lo que el alumno ve en esa vela)
+  const testigo = async () => { await PC.provisionalAlDia(av, c.motor()); visto.push([(c.motor().currentTime - M0) / 60, c.ps().positions.map(p => p.entry)]) }
+  // el Play local hasta una vela y la pausa ahi (con su confirmacion): «llegado» si lo visible y lo confirmado estan en ella
+  const playHasta = async t => { const r0 = av.play({ lote: 10 }); await raf.hasta(c.motor(), t, { cadaVela: testigo }); await av.alto(); return { conclusion: c.motor().currentTime === t && cv.cursor() === t ? 'llegado' : r0.conclusion } }
+  await av.irA(m(2)); await av.alto()
   await cv.envia(OR.comandoAbrir({ pair: 'EUR/USD', side: 'BUY_LIMIT', entry: 1.095, lots: 1, cursor: cv.cursor() }), { entry: 1.095, openTime: m(2) })
   await asentado(c)
-  const rL = await av.play({ lote: 10, hasta: m(12) })
+  const rL = await playHasta(m(12))
   await asentado(c)
   const pL = c.ps().positions[0]
   // la primera vela del Play en que se ve la posicion (la del fill: el minuto 10, o la siguiente si el testigo mira antes
@@ -181,7 +193,7 @@ try {
   await cv.envia(OR.comandoAbrir({ pair: 'EUR/USD', side: 'SELL_LIMIT', entry: 1.095, lots: 1, cursor: cv.cursor() }), { entry: 1.095, openTime: m(12) })
   await asentado(c)
   visto.length = 0
-  const rS = await av.play({ lote: 10, hasta: m(22) })
+  const rS = await playHasta(m(22))
   await asentado(c)
   const pS2 = c.ps().positions[0]
   const enFillS = visto.find(v => v[1].length > 0)

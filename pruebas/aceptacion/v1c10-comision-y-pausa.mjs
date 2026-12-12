@@ -28,6 +28,11 @@ const N = 16
 const HOOK = await importa('components/useSesionV1.js').catch(() => null)
 if (!HOOK?.default) { for (let i = 0; i < N; i++) oraculo('V1C10', `caso ${i}: sin components/useSesionV1.js no se puede`, false, 'no esta'); fin() }
 const AVA = await importa('lib/sim/v1/avance.js'), OR = await importa('lib/sim/v1/ordenes.js'), VI = await importa('lib/sim/v1/vista.js')
+// orden 1-335 (bloque 4): el Play y el Go to de v1 son LOCALES (el motor de la pagina; fotogramas controlados:
+// pruebas/play-controlado.mjs, una vela por fotograma) y el servidor confirma por detras. El Go to va seguido de alto() (lo
+// que hace la pagina antes de una orden: confirmar hasta lo visible)
+const PC = await import('../play-controlado.mjs')
+const raf = PC.rafControlado()
 const SP = await importa('components/SessionPanels.js')
 const tx = x => JSON.stringify(x, (k, v) => (typeof v === 'bigint' ? `${v}n` : v))
 
@@ -110,42 +115,37 @@ try {
     return { b, sid }
   }
   const asentado = async b => { await b.refs.v1Ref.current.cliente.recupera(); await asienta(60); await b.repinta() }
-  // el Play de la pagina (_SessionInner avanceV1) a la velocidad v; enEspera(n) se llama en la espera n-esima
-  function playDePagina(b, v, enEspera) {
-    const pv = b.refs.v1Ref.current
-    let acc = 0, n = 0
-    const espera = () => {
-      n++; enEspera?.(n)
-      acc += 1000 / Math.max(1, v); if (acc < 16) return; const ms = acc; acc = 0
-      return new Promise(r => setTimeout(r, ms))
-    }
-    const av = pv.avance({ engine: () => b.motor(), par: () => b.estado.activa, espera })
-    return { av, corre: () => av.play({ lote: AVA.loteDelPlay(v) }) }
-  }
-  // una accion del alumno en la espera K del Play (con salvaguarda: si el Play no se para solo, a mano 25 esperas despues)
+  // el Play de la pagina (_SessionInner: av.play con el lote de su velocidad) a la velocidad v (engine.speed, como
+  // handleSpeed), LOCAL: una vela por fotograma. Una accion del alumno en la vela K (sin esperarla: la pagina no la espera);
+  // salvaguarda: si el Play no se para solo, a mano 25 velas despues (tope). conclusion: 'pausado' si al final no suena
   async function duranteElPlay(b, v, K, accion) {
-    let prom = null, tope = false, visAlPulsar = null
-    const pl = playDePagina(b, v, n => {
-      if (n > K + 25 && !tope) { tope = true; pl.av.pausa() }
-      if (n === K && !prom) { visAlPulsar = b.motor().currentTime; prom = accion() }
-    })
-    const r = await pl.corre()
+    let prom = null, tope = false, visAlPulsar = null, n = 0
+    const e = b.motor(); e.speed = v
+    const av = b.refs.v1Ref.current.avance({ engine: () => b.motor(), par: () => b.estado.activa })
+    const r0 = av.play({ lote: AVA.loteDelPlay(v) })
+    await raf.hasta(e, Infinity, { cadaVela: async () => {
+      n++
+      if (n === K && !prom) { visAlPulsar = e.currentTime; prom = accion() }
+      if (n > K + 25 && !tope) { tope = true; av.pausa() }
+    } })
+    const r = { conclusion: r0?.conclusion === 'reproduciendo' && !e.isPlaying ? 'pausado' : r0?.conclusion }
     const ra = await prom
     await asentado(b)
-    return { r, ra, tope, visAlPulsar, vis: b.motor().currentTime, cur: b.refs.v1Ref.current.cursor(), reproduciendo: pl.av.reproduciendo }
+    return { r, ra, tope, visAlPulsar, vis: b.motor().currentTime, cur: b.refs.v1Ref.current.cursor(), reproduciendo: av.reproduciendo }
   }
+  const irA = async (b, t) => { const av = b.refs.v1Ref.current.avance({ engine: () => b.motor(), par: () => b.estado.activa }); await av.irA(t); await av.alto() }
   const min = t => (t == null ? null : (t - M0) / 60)
 
   titulo('K · la comision de la fila y de la posicion, la del servidor')
   const { b: b1, sid: s1 } = await pagina()
   const pv1 = b1.refs.v1Ref.current, T1 = b1.caja.valor.trading
   cero()
-  await pv1.avance({ engine: () => b1.motor(), par: () => b1.estado.activa }).irA(M0 + 60 * 5)
+  await irA(b1, M0 + 60 * 5)
   await pv1.envia(OR.comandoAbrir({ pair: 'EUR/USD', side: 'BUY', lots: 2, cursor: pv1.cursor() }), { entry: precioEn('EURUSD', M0 + 300), openTime: M0 + 300 })
   await asentado(b1)
   const pA = b1.ps().positions[0]
   oraculo('V1C10', 'K · la posicion abierta (2 lotes) lleva la comision que el motor cobro al abrir: 6 USD, del estado del servidor', pA?.comision === 6, tx(pA))
-  await pv1.avance({ engine: () => b1.motor(), par: () => b1.estado.activa }).irA(M0 + 60 * 40)
+  await irA(b1, M0 + 60 * 40)
   await T1.closePartial(pA.id, 'EUR/USD', 0.5)
   await asentado(b1)
   await T1.closePosition(pA.id, 'MANUAL', 'EUR/USD', b1.estado.precio)
@@ -200,7 +200,7 @@ try {
   titulo('P · a 15× o mas, cerrar, mover un tirador o cancelar con el Play en marcha: pausa primero y se aplica en lo que se ve')
   const { b: b2 } = await pagina()
   const pv2 = b2.refs.v1Ref.current, T2 = b2.caja.valor.trading
-  await pv2.avance({ engine: () => b2.motor(), par: () => b2.estado.activa }).irA(M0 + 60 * 5)
+  await irA(b2, M0 + 60 * 5)
   for (let i = 0; i < 3; i++) await pv2.envia(OR.comandoAbrir({ pair: 'EUR/USD', side: 'BUY', lots: 1, sl: 1.05, tp: 1.2, cursor: pv2.cursor() }), { entry: 1.1, openTime: M0 + 300 })
   await pv2.envia(OR.comandoAbrir({ pair: 'EUR/USD', side: 'BUY_LIMIT', entry: 1.05, lots: 1, sl: 1.04, tp: 1.2, cursor: pv2.cursor() }), { entry: 1.05, openTime: M0 + 300 })
   await asentado(b2)

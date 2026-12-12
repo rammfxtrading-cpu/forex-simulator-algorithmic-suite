@@ -14,7 +14,14 @@
  *       tambien pausa y nace en la vela visible
  *   S · en todo: checkSLTP, checkLimitOrders, checkChallengeBreach, rutaComun y cierreEnVela no se llaman
  * El ritmo es el de la pagina (_SessionInner avanceV1: speed velas por segundo, una espera cada ~16 ms de velas), con
- * temporizadores reales. Contra lib/servidor REAL y PostgreSQL desechable (montaje-v1 + sim-004b + sim-006). Datos
+ * temporizadores reales.
+ * ORDEN 1-335 (bloque 4; FR-07, diseño del Play local, 1-334): EL PLAY ES LOCAL (el bucle de v0 sobre el motor de la pagina;
+ * aqui, fotogramas controlados con una vela por fotograma y el tiempo real de cada vela a esa velocidad) y el servidor
+ * confirma POR DETRAS. B y C se reescriben sobre G1/G3 (la orden 1-335 lo pide): B, la pausa es EXACTA a toda velocidad
+ * (lo visible se queda en la vela en que se pauso) y lo confirmado la alcanza; el «nunca una vela por delante de lo
+ * confirmado» de antes se invierte por diseño: ahora lo visible va por delante y lo confirmado nunca la adelanta. C (G3),
+ * como antes: la orden pausa el Play y entra en la vela visible, que es la confirmada. A: el Play v1 ya no se espera (el
+ * defecto C del informe FR-07): la llamada es la misma sin el await. Contra lib/servidor REAL y PostgreSQL desechable (montaje-v1 + sim-004b + sim-006). Datos
  * inventados: EURUSD sube 0,1 pip cada minuto (cada vela se reconoce por su precio); el resto de pares, constante.
  */
 // orden 1-179 (a): el dia ancla del mercado de la prueba (crear exige las fechas dentro de lo publicado)
@@ -30,6 +37,10 @@ const HOOK = await importa('components/useSesionV1.js').catch(() => null)
 if (!HOOK?.default) { for (let i = 0; i < N; i++) oraculo('V1C09', `caso ${i}: sin components/useSesionV1.js no se puede`, false, 'no esta'); fin() }
 const AVA = await importa('lib/sim/v1/avance.js'), TO6 = await importa('lib/sim/v1/topes.mjs'), OR = await importa('lib/sim/v1/ordenes.js')
 const VEL = [1, 5, 15, 60, 500]
+const PC = await import('../play-controlado.mjs')
+const raf = PC.rafControlado()
+const dormir = ms => new Promise(r => setTimeout(r, ms))
+const hastaQue = async (f, ms) => { const t0 = Date.now(); while (!f() && Date.now() - t0 < ms) await dormir(20); return f() }
 
 titulo('A · el lote del Play por velocidad')
 {
@@ -38,7 +49,7 @@ titulo('A · el lote del Play por velocidad')
   const extremos = [0, null, 1000, 5000].map(v => AVA.loteDelPlay?.(v) ?? null)
   oraculo('V1C09', 'A · nunca menos de 1 ni mas que LOTE_PLAY_MAX (100, el tope de sim-006, sin cambiar)', TO6.LOTE_PLAY_MAX === 100 && extremos.every(l => l >= 1 && l <= TO6.LOTE_PLAY_MAX), JSON.stringify({ extremos, max: TO6.LOTE_PLAY_MAX }))
   const SI = fuente('components/_SessionInner.js')
-  oraculo('V1C09', 'A · _SessionInner: el Play v1 pide loteDelPlay(speedRef.current)', SI.includes('await av.play({lote:loteDelPlay(speedRef.current)})'))
+  oraculo('V1C09', 'A · _SessionInner: el Play v1 pide loteDelPlay(speedRef.current)', SI.includes('const r=av.play({lote:loteDelPlay(speedRef.current)})'))
 }
 if (!hayPostgres()) { ver('PostgreSQL 17 local: NO hay', false); fin() }
 const { banco, velasEnStorage } = await import('../banco-motor.mjs')
@@ -111,23 +122,23 @@ try {
     await b.repinta()
     return b
   }
-  // el Play de la pagina (_SessionInner avanceV1) a la velocidad v: speed velas por segundo, una espera cada ~16 ms de velas.
-  // trasEspera(k) se llama en la espera k-esima (la vela k ya se ve) para pausar o poner una orden en ese momento
-  function playDePagina(b, v, trasEspera) {
-    const pv = b.refs.v1Ref.current
-    let acc = 0, n = 0
-    const traza = { esperas: 0, esperasTrasPausa: 0, pausado: false, porDelante: [] }
-    const espera = () => {
-      n++; traza.esperas++
-      if (traza.pausado) traza.esperasTrasPausa++
-      const vis = b.motor().currentTime, cur = pv.cursor()
-      if (cur != null && vis > cur) traza.porDelante.push([vis, cur])
-      trasEspera?.(n, traza)
-      acc += 1000 / Math.max(1, v); if (acc < 16) return; const ms = acc; acc = 0
-      return new Promise(r => setTimeout(r, ms))
-    }
-    const av = pv.avance({ engine: () => b.motor(), par: () => b.estado.activa, espera })
-    return { av, traza, corre: () => av.play({ lote: lote(v) }) }
+  // el Play de la pagina a la velocidad v (engine.speed), LOCAL: una vela por fotograma y, entre vela y vela, el tiempo real
+  // que dura a esa velocidad (1000/v ms). enVela(k, traza, av) en la vela k-esima (ya se ve) para pausar o poner una orden.
+  // traza.porDetras: las velas en que lo confirmado iba POR DELANTE de lo visible (nunca debe pasar)
+  async function playLocal(b, v, enVela) {
+    const pv = b.refs.v1Ref.current, e = b.motor()
+    e.speed = v
+    const av = pv.avance({ engine: () => b.motor(), par: () => b.estado.activa })
+    const traza = { velas: 0, pausado: false, porDetras: [] }
+    const r0 = av.play({ lote: lote(v) })
+    await raf.hasta(e, Infinity, { cadaVela: async () => {
+      traza.velas++
+      const vis = e.currentTime, cur = pv.cursor()
+      if (cur != null && cur > vis) traza.porDetras.push([vis, cur])
+      enVela?.(traza.velas, traza, av)
+      await dormir(Math.min(1000, 1000 / v))
+    } })
+    return { av, traza, r: { conclusion: r0?.conclusion === 'reproduciendo' && !e.isPlaying ? 'pausado' : r0?.conclusion } }
   }
 
   cero()
@@ -138,28 +149,33 @@ try {
     // la pausa llega a mitad de un lote (o en la 3.ª vela a 1× y 5×); la orden, igual
     const K = { 1: 3, 5: 4, 15: 5, 60: 17, 500: 230 }[v]
     {
-    const { av, traza, corre } = playDePagina(b, v, (n, t) => { if (n === K && !t.pausado) { t.pausado = true; t.visAlPausar = b.motor().currentTime; t.curAlPausar = b.refs.v1Ref.current.cursor(); av.pausa() } })
+    const pv = b.refs.v1Ref.current
     const t0 = Date.now()
-    const r = await corre()
+    const { traza, r } = await playLocal(b, v, (n, t, av) => { if (n === K && !t.pausado) { t.pausado = true; t.visAlPausar = b.motor().currentTime; t.curAlPausar = pv.cursor(); av.pausa() } })
+    // fotogramas despues de pausar: no mueven nada (ni hacia delante ni hacia atras)
+    const quieta = b.motor().currentTime
+    for (let i = 0; i < 5; i++) raf.frame(1000 / v)
+    const movio = b.motor().currentTime !== quieta
+    // la confirmacion de la pausa (hastaLoVisible): lo confirmado alcanza lo visible
+    await hastaQue(() => pv.cursor() === b.motor().currentTime, 15000)
     await b.repinta()
-    const vis = b.motor().currentTime, cur = b.refs.v1Ref.current.cursor()
-    const datos = { v, lote: lote(v), c: r.conclusion, vis: (vis - M0) / 60, cur: (cur - M0) / 60, alPausar: traza.visAlPausar != null ? [(traza.visAlPausar - M0) / 60, (traza.curAlPausar - M0) / 60] : null, esperasTrasPausa: traza.esperasTrasPausa, porDelante: traza.porDelante.length, ms: Date.now() - t0 }
-    oraculo('V1C09', `B · ${v}×: pausado a mitad del Play, la vela visible es la confirmada (cursor), sin ninguna espera de animacion despues de pausar${v <= 5 ? ' (exacta: lote 1)' : ' (salto)'}`,
-      r.conclusion === 'pausado' && vis === cur && traza.pausado && traza.esperasTrasPausa === 0 && traza.porDelante.length === 0 && (v > 5 || (traza.visAlPausar === traza.curAlPausar && vis === traza.visAlPausar)), tx(datos))
+    const vis = b.motor().currentTime, cur = pv.cursor()
+    const datos = { v, lote: lote(v), c: r.conclusion, vis: (vis - M0) / 60, cur: (cur - M0) / 60, alPausar: traza.visAlPausar != null ? [(traza.visAlPausar - M0) / 60, (traza.curAlPausar - M0) / 60] : null, movio, porDetras: traza.porDetras.length, ms: Date.now() - t0 }
+    oraculo('V1C09', `B · ${v}×: pausar con el Play en marcha lo para EN la vela que se ve (exacta: ningun fotograma mas la mueve, ni salta atras) y lo confirmado la alcanza (cursor = visible); durante el Play, lo confirmado nunca va por delante de lo visible`,
+      r.conclusion === 'pausado' && traza.pausado && vis === traza.visAlPausar && !movio && vis === cur && traza.porDetras.length === 0, tx(datos))
     }
     {
     const pv = b.refs.v1Ref.current
     let orden = null, tope = false
-    const pl = playDePagina(b, v, n => {
-      // salvaguarda de la prueba: si el Play no se para solo, se para a mano 20 esperas despues (el oraculo lo ve)
-      if (n > K + 20 && !tope) { tope = true; pl.av.pausa() }
+    const n0 = llamadas.length
+    const { r } = await playLocal(b, v, (n, t, av) => {
+      // salvaguarda de la prueba: si el Play no se para solo, se para a mano 20 velas despues (el oraculo lo ve)
+      if (n > K + 20 && !tope) { tope = true; av.pausa() }
       if (n !== K || orden) return
       // el onConfirm del OrderModal en v1 (_SessionInner): la entrada que enseñaba (el close visible) y el cursor de ESE momento
       const e = b.motor(), close = e.candles[e.currentIndex]?.close
       orden = pv.envia(OR.comandoAbrir({ pair: 'EUR/USD', side: 'BUY', lots: 1, cursor: pv.cursor() }), { entry: close, openTime: e.currentTime })
     })
-    const n0 = llamadas.length
-    const r = await pl.corre()
     const ro = await orden
     await pv.cliente.recupera(); await asienta(40); await b.repinta()
     const e = b.motor(), vis = e.currentTime, cur = pv.cursor(), pos = b.ps().positions[0]
@@ -173,13 +189,12 @@ try {
   {
     const b = await pagina()
     let lim = null, tope = false
-    const pl = playDePagina(b, 60, n => {
-      if (n > 37 && !tope) { tope = true; pl.av.pausa() }
+    const { r } = await playLocal(b, 60, (n, t, av) => {
+      if (n > 37 && !tope) { tope = true; av.pausa() }
       if (n !== 17 || lim) return
       // el dibujo LongShort → confirmLimitOrder (useTradingActions) durante el Play
       lim = b.pendiente({ side: 'BUY_LIMIT', entry: 1.09, sl: 1.08, tp: 1.12, lots: 1 })
     })
-    const r = await pl.corre()
     await lim
     await b.refs.v1Ref.current.cliente.recupera(); await asienta(40); await b.repinta()
     const vis = b.motor().currentTime, cur = b.refs.v1Ref.current.cursor(), o = b.ps().orders[0]

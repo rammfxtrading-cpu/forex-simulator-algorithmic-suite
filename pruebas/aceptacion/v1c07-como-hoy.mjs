@@ -42,6 +42,14 @@ const { minutoCerrado } = await importa('lib/mercado/calidad.mjs')
 const CR = await importa('lib/servidor/crear.mjs'), TO = await importa('lib/servidor/tomar.mjs'), SO = await importa('lib/servidor/sobre.mjs')
 const CO = await importa('lib/servidor/comando.mjs'), ES = await importa('lib/servidor/estado.mjs'), FA = await importa('lib/servidor/fase.mjs')
 const VE = await importa('lib/servidor/velas.mjs')   // orden 1-179 (d): el grafico v1 pide sus velas al servidor
+// orden 1-335 (bloque 4): el Play de v1 es LOCAL (el motor de la pagina; fotogramas controlados, pruebas/play-controlado.mjs)
+// con el provisional del Worker (en proceso, con /api/sim/trozos) y el servidor confirma por detras. El Play para solo en la
+// vela del breach (como en produccion); «terminada»: lo confirmado tras la pausa es el final de la sesion
+const TZ = await importa('lib/servidor/trozos.mjs')
+const PC = await import('../play-controlado.mjs')
+await PC.cargaOps()
+const raf = PC.rafControlado()
+const terminadaEn = pv => { const e = pv.cliente.estado?.estado; return !!e && (e.esquema === 'reto@1' ? e.estado !== 'en_curso' : e.estado !== 'activo') }
 const ADV = (await importa('pages/api/challenge/advance.js')).default
 // orden 1-193 (P1, r4f): sim-006 en v15; aqui, sin sus bloques de contexto (como la herramienta en la rama)
 const { deEnsayoV15: deEnsayo } = await import('../montaje-v1.mjs')
@@ -96,14 +104,14 @@ try {
     const uno = q => pg.uno(d, q)
     const leeSesion = async id => { const t = uno(`select row_to_json(s)::text from public.sim_sessions s where id = ${L(id)}`); return t ? JSON.parse(t) : null }
     const puertos = { almacen: mercado, rpc: pg.rpc(d), parDeId: pg.parDeId(d), leeSesion, ahora: () => Date.parse('2026-10-14T10:00:00Z') }
-    const orden = { '/api/sim/crear': CR.ordenCrear, '/api/sim/tomar': TO.ordenTomar, '/api/sim/comando': CO.ordenComando, '/api/sim/estado': ES.ordenEstado, '/api/sim/velas': VE.ordenVelas, '/api/sim/avanzar-fase': FA.ordenFase }
+    const orden = { '/api/sim/crear': CR.ordenCrear, '/api/sim/tomar': TO.ordenTomar, '/api/sim/comando': CO.ordenComando, '/api/sim/estado': ES.ordenEstado, '/api/sim/velas': VE.ordenVelas, '/api/sim/avanzar-fase': FA.ordenFase, '/api/sim/trozos': TZ.ordenTrozos }
     async function llama(ruta, { cuerpo }) {
       const r = await orden[ruta]({ actor: AL, cuerpo, puertos })
       if (r.http === 429 && r.cuerpo?.motivo === 'demasiados_avances') uno('update public.sim_alumnos set siguiente_avance_desde = null')
       return { http: r.http, cuerpo: r.cuerpo }
     }
     const filasTrades = sid => JSON.parse(uno(`select coalesce(json_agg(t order by closed_at, id), '[]')::text from (select id, pair, side, entry_price, exit_price, lots, sl_price, tp_price, rr, pnl, result, opened_at, closed_at from public.sim_trades where session_id = ${L(sid)}) t`))
-    const puertosPagina = sid => ({ llama, nuevoId, local: web(), almacenSesion: web(), plazoMs: 3000,
+    const puertosPagina = sid => ({ llama, nuevoId, local: web(), almacenSesion: web(), plazoMs: 3000, creaWorker: PC.workerEnProceso, provMs: 5,
       leeTrades: async () => filasTrades(sid).map(HOOK.deFila),
       buscaHija: async () => uno(`select id from public.sim_sessions where challenge_parent_id = ${L(sid)} limit 1`) || null })
     const crea = async (sid, reto = null) => (await llama('/api/sim/crear', { cuerpo: { session_id: sid, command_id: nuevoId(), epoca: 1, name: 'S', pair: 'EUR/USD', timeframe: 'M1', date_from: '2025-01-06', date_to: '2025-12-31', capital: '100000', challenge_type: reto } })).http === 201
@@ -243,7 +251,10 @@ try {
   cero()
   await qav.irA(m(5))
   await qv.envia(OR.comandoAbrir({ pair: 'EUR/USD', side: 'BUY', lots: 6, cursor: qv.cursor() }), { entry: 1.1, openTime: m(5) })
-  const rQ = await qav.play({ lote: 10, hasta: m(30) })
+  const rQ0 = qav.play({ lote: 10 })
+  await raf.hasta(q.motor(), m(30), { cadaVela: () => PC.provisionalAlDia(qav, q.motor()) })
+  await qav.alto()
+  const rQ = { conclusion: rQ0.conclusion === 'reproduciendo' && !q.motor().isPlaying && terminadaEn(qv) ? 'terminada' : rQ0.conclusion }
   await q.repinta(); await asienta(40); await q.repinta()
   ver('control: breach diario y el modal de fallo abierto', rQ.conclusion === 'terminada' && q.caja.valor.reto.challengeModal === 'failed', tx({ c: rQ.conclusion, modal: q.caja.valor.reto.challengeModal }))
   // la misma fila en el doble de supabase (la pagina real habla con una sola base)

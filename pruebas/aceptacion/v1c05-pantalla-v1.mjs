@@ -59,6 +59,26 @@ const { minutoCerrado } = await importa('lib/mercado/calidad.mjs')
 const CR = await importa('lib/servidor/crear.mjs'), TO = await importa('lib/servidor/tomar.mjs'), SO = await importa('lib/servidor/sobre.mjs')
 const CO = await importa('lib/servidor/comando.mjs'), ES = await importa('lib/servidor/estado.mjs'), FA = await importa('lib/servidor/fase.mjs')
 const VE = await importa('lib/servidor/velas.mjs')   // orden 1-179 (d): el grafico v1 pide sus velas al servidor
+// ORDEN 1-335 (bloque 4; FR-07): el Play, el Step y el Go to de v1 son LOCALES (el motor de la pagina; fotogramas
+// controlados, pruebas/play-controlado.mjs) y lo economico al instante es el PROVISIONAL del Worker (en proceso, con
+// /api/sim/trozos: el mismo motor y los mismos trozos); el servidor confirma por detras (segundo_plano) y al pausar o antes
+// de una orden (alto). Cada Play se pausa en su vela y se confirma; «llegado»: lo visible y lo confirmado en ella;
+// «terminada»: el Play se paro solo en el final de la sesion (el breach) y lo confirmado es ese final
+const TZ = await importa('lib/servidor/trozos.mjs')
+const PAN = await importa('lib/sim/v1/pantalla.js')
+const SD = await importa('lib/sessionData.js')
+const PC = await import('../play-controlado.mjs')
+await PC.cargaOps()
+const raf = PC.rafControlado()
+const terminadaEn = pv => { const e = pv.cliente.estado?.estado; return !!e && (e.esquema === 'reto@1' ? e.estado !== 'en_curso' : e.estado !== 'activo') }
+async function playHasta(av, pv, engine, t, cadaVela = () => PC.provisionalAlDia(av, engine)) {
+  const r0 = av.play({ lote: 10 })
+  await raf.hasta(engine, t, { cadaVela })
+  const solo = !engine.isPlaying
+  await av.alto()
+  const c = pv.cursor()
+  return { conclusion: r0.conclusion !== 'reproduciendo' ? r0.conclusion : solo && terminadaEn(pv) ? 'terminada' : engine.currentTime === t && c === t ? 'llegado' : 'pausado' }
+}
 const CA = await importa('lib/motor/cartera.mjs')
 // orden 1-193 (P1, r4f): sim-006 en v15; aqui, sin sus bloques de contexto (como la herramienta en la rama)
 const { deEnsayoV15: deEnsayo } = await import('../montaje-v1.mjs')
@@ -101,7 +121,7 @@ try {
     const uno = q => pg.uno(d, q)
     const leeSesion = async id => { const t = uno(`select row_to_json(s)::text from public.sim_sessions s where id = ${L(id)}`); return t ? JSON.parse(t) : null }
     const puertos = { almacen: mercado, rpc: pg.rpc(d), parDeId: pg.parDeId(d), leeSesion, ahora: () => Date.parse('2026-10-14T10:00:00Z') }
-    const orden = { '/api/sim/mercado': CR.ordenMercado, '/api/sim/crear': CR.ordenCrear, '/api/sim/tomar': TO.ordenTomar, '/api/sim/comando': CO.ordenComando, '/api/sim/estado': ES.ordenEstado, '/api/sim/velas': VE.ordenVelas, '/api/sim/avanzar-fase': FA.ordenFase }
+    const orden = { '/api/sim/mercado': CR.ordenMercado, '/api/sim/crear': CR.ordenCrear, '/api/sim/tomar': TO.ordenTomar, '/api/sim/comando': CO.ordenComando, '/api/sim/estado': ES.ordenEstado, '/api/sim/velas': VE.ordenVelas, '/api/sim/avanzar-fase': FA.ordenFase, '/api/sim/trozos': TZ.ordenTrozos }
     const llamadas = []
     async function llama(ruta, { cuerpo }) {
       const r = await orden[ruta]({ actor: AL, cuerpo, puertos })
@@ -111,7 +131,7 @@ try {
     }
     const trades = sid => JSON.parse(uno(`select coalesce(json_agg(json_build_object('id', id, 'pair', pair, 'side', side, 'entry_price', entry_price, 'exit_price', exit_price, 'lots', lots, 'pnl', pnl, 'result', result, 'closed_at', closed_at) order by closed_at, id), '[]')::text from public.sim_trades where session_id = ${L(sid)}`))
     const filasTrades = sid => JSON.parse(uno(`select coalesce(json_agg(t order by closed_at, id), '[]')::text from (select id, pair, side, entry_price, exit_price, lots, sl_price, tp_price, rr, pnl, result, opened_at, closed_at from public.sim_trades where session_id = ${L(sid)}) t`))
-    const puertosPagina = sid => ({ llama, nuevoId, local: web(), almacenSesion: web(), plazoMs: 3000,
+    const puertosPagina = sid => ({ llama, nuevoId, local: web(), almacenSesion: web(), plazoMs: 3000, creaWorker: PC.workerEnProceso, provMs: 5,
       // las filas como las lee la pagina (useSesionV1: tradesDeSesion + deFila, con closeTime y openTime); sin deFila (codigo
       // de antes), la forma de entonces
       leeTrades: async () => (HOOK.deFila ? filasTrades(sid).map(HOOK.deFila) : trades(sid).map(t => ({ id: t.id, pair: t.pair, side: t.side, entry: t.entry_price, exit: t.exit_price, lots: t.lots, pnl: t.pnl, result: t.result }))),
@@ -123,6 +143,9 @@ try {
   async function pagina(B, sid, cambia = {}) {
     const fila = await B.leeSesion(sid)
     cero()
+    // como la pagina al cambiar de sesion (_SessionInner: clearCurrentTime): el reloj maestro de la sesion de antes no vale
+    // aqui (con el Play local, lo visible por delante de lo confirmado se confirma por detras)
+    SD.clearCurrentTime()
     const b = await banco({ sesion: fila, userId: AL, v1: { puertos: { ...B.puertosPagina(sid), ...cambia } }, espia })
     for (let k = 0; k < 50 && !b.ps()?.ready; k++) { await asienta(20); await b.repinta() }
     await b.refs.v1Ref.current?.arranca()
@@ -169,7 +192,7 @@ try {
   await b.repinta()
   const i2 = await igualServidor(B1, S1, b)
   oraculo('V1C05', 'B · el tirador manda modificar: el SL soltado en 1,095514 es 1,09551 (al tick) en el servidor y en la pantalla', i2.ok && b.ps().positions[0]?.sl === 1.09551, tx(i2))
-  const rP = await av.play({ lote: 10, hasta: m(30) })
+  const rP = await playHasta(av, pv, b.motor(), m(30))
   await b.repinta()
   const i3 = await igualServidor(B1, S1, b), tr3 = B1.trades(S1)
   oraculo('V1C05', 'B · Play hasta el 30 en una llamada (el SL y el fill del 10 y el TP del 20 no lo paran); la grafica anima hasta el 30', rP.conclusion === 'llegado' && b.motor().currentTime === m(30), tx({ c: rP.conclusion, t: (b.motor().currentTime - M0) / 60 }))
@@ -199,7 +222,7 @@ try {
   const cv = c.refs.v1Ref.current, cav = avance(c)
   await cav.irA(m(5))
   await cv.envia(OR.comandoAbrir({ pair: 'EUR/USD', side: 'BUY', lots: 6, cursor: cv.cursor() }))
-  const rB = await cav.play({ lote: 10, hasta: m(30) })
+  const rB = await playHasta(cav, cv, c.motor(), m(30))
   await c.repinta(); await asienta(40); await c.repinta()
   const st = c.caja.valor.reto.challengeStatus
   oraculo('V1C05', 'C · el Play no se para antes del breach del minuto 10: acaba porque la sesion termino (terminada)', rB.conclusion === 'terminada', tx(rB))
@@ -322,41 +345,57 @@ try {
   AV.vaciaAvisos()
   const e5c = await pagina(B1, SE)
   oraculo('V1C05', 'E · (2) otra pestaña: «Esta sesión está abierta en otra pestaña.»', textos().includes('Esta sesión está abierta en otra pestaña.'), tx(textos()))
-  oraculo('V1C05', 'E · (2) avance no confirmado: «No se ha podido confirmar el avance.» en Step, Play y Go to', SI.split("avisa('No se ha podido confirmar el avance.')").length === 4, String(SI.split("avisa('No se ha podido confirmar el avance.')").length - 1))
+  // orden 1-335: Step, Play y Go to son locales; el avance lo confirma la pantalla por detras (cada 2 s y al pausar) y es ELLA
+  // la que avisa si no se pudo confirmar (avisaAvance), con el mismo texto
+  const PS = fuente('lib/sim/v1/pantalla.js')
+  oraculo('V1C05', 'E · (2) avance no confirmado: «No se ha podido confirmar el avance.» en Step, Play y Go to (orden 1-335: lo avisa la confirmacion por detras de los tres, en su reloj y al pausar)',
+    PAN.MENSAJE?.avance === 'No se ha podido confirmar el avance.' && /const avisaAvance = r => \{ if \(r\?\.conclusion === 'incierto'\) \{ aviso = MENSAJE\.avance; avisa\(MENSAJE\.avance\) \}/.test(PS)
+    && PS.includes('hastaLoVisible().then(avisaAvance,') && PS.includes('const r = await confirmaHasta(e.currentTime); avisaAvance(r)'), String(PAN.MENSAJE?.avance))
   void e5c
 
   titulo('F · (3) en el Play, cada evento se pinta en su vela exacta (con las paradas del recibo), no con el final del lote')
   const SF = u(6006)
   ver('control: practica creada por /api/sim/crear (F)', await creaPractica(B1, SF, 'F'))
   cierraPestanas(B1)
-  const f6 = await pagina(B1, SF)
+  // la confirmacion por detras, lejos (cadenciaMs): el lote del Play es UNO, el de la pausa (alto), como antes
+  const f6 = await pagina(B1, SF, { cadenciaMs: 600000 })
   const v6 = f6.refs.v1Ref.current
   cero()
   const fotos = []
-  const av6 = v6.avance({ engine: () => f6.motor(), espera: async () => { const ps = f6.ps(); fotos.push({ t: (f6.motor().currentTime - M0) / 60, ids: ps.positions.map(p => p.id).join(','), tr: ps.trades.length, saldo: f6.estado.saldo }) } })
-  await av6.irA(m(2))
+  const av6 = v6.avance({ engine: () => f6.motor(), par: () => f6.estado.activa })
+  // el testigo de cada vela animada, con el provisional al dia (lo que el alumno ve en esa vela)
+  const foto6 = async () => { await PC.provisionalAlDia(av6, f6.motor()); const ps = f6.ps(); fotos.push({ t: (f6.motor().currentTime - M0) / 60, ids: ps.positions.map(p => p.id).join(','), tr: ps.trades.length, saldo: f6.estado.saldo }) }
+  await av6.irA(m(2)); await av6.alto()
   await v6.envia(OR.comandoAbrir({ pair: 'EUR/USD', side: 'BUY', lots: 1, sl: 1.09551, cursor: v6.cursor() }), { entry: 1.1, openTime: m(2) })
   await f6.pendiente({ side: 'BUY_LIMIT', entry: 1.0901, sl: 1.08, tp: 1.095, lots: 1 })
   await asentado(f6)
   const s0 = f6.estado.saldo, p0 = f6.ps().positions.map(p => p.id).join(',')
   fotos.length = 0
+  // la barrera de 5 s de sim-006 tras la confirmacion del Go to y de las ordenes (el alumno no pulsa Play en el mismo segundo)
+  B1.uno('update public.sim_alumnos set siguiente_avance_desde = null')
   const n0 = B1.llamadas.length
-  const rF = await av6.play({ lote: 30, hasta: m(30) })
+  const rF = await playHasta(av6, v6, f6.motor(), m(30), foto6)
   await f6.repinta()
   const lotes = B1.llamadas.slice(n0).filter(x => x.tipo === 'avanzar').length
   const trF = B1.trades(SF), sF = f6.estado.saldo
   // el saldo tras el SL y el fill = el final menos el bruto del TP (la comision ya salio en el fill)
   const brutoTP = Number(B1.uno(`select bruto_micro from public.sim_trades where session_id = ${L(SF)} order by closed_at desc, id desc limit 1`)) / 1e6
   const tramo = (a, b) => fotos.filter(f => f.t >= a && f.t <= b)
-  const antes = tramo(3, 10), medio = tramo(11, 20), despues = tramo(21, 30)
-  const okAntes = antes.length === 8 && antes.every(f => f.ids === p0 && f.tr === 0 && f.saldo === s0)
+  // orden 1-335: «su vela» es la del recibo del servidor (sim_trades.closed_at del SL y del TP, el momento del evento: la vela
+  // en que el precio lo toca, la 10 y la 20 de este mercado), y ahi se pinta, como en v0 (el onTick de esa vela) y como mide
+  // v1c18 (mostrado ≥ t del fill). Antes este oraculo esperaba el evento en la vela SIGUIENTE (11 y 21)
+  const vela = iso => (Date.parse(iso) / 1000 - M0) / 60
+  const tSL = trF[0] ? vela(trF[0].closed_at) : null, tTP = trF[1] ? vela(trF[1].closed_at) : null
+  ver('control: el SL (y el fill) del recibo en la vela 10 y el TP en la 20 (las del precio)', tSL === 10 && tTP === 20, tx({ tSL, tTP }))
+  const antes = tramo(3, tSL - 1), medio = tramo(tSL, tTP - 1), despues = tramo(tTP, 30)
+  const okAntes = antes.length === tSL - 3 && antes.every(f => f.ids === p0 && f.tr === 0 && f.saldo === s0)
   const idMedio = medio[0]?.ids
-  const okMedio = medio.length === 10 && medio.every(f => f.ids === idMedio && f.tr === 1) && idMedio && idMedio !== p0 && !idMedio.includes(',') && Math.abs(medio[0].saldo - (sF - brutoTP)) < 1e-6 && medio.every(f => f.saldo === medio[0].saldo)
-  const okDespues = despues.length === 10 && despues.every(f => f.ids === '' && f.tr === 2 && f.saldo === sF)
+  const okMedio = medio.length === tTP - tSL && medio.every(f => f.ids === idMedio && f.tr === 1) && idMedio && idMedio !== p0 && !idMedio.includes(',') && Math.abs(medio[0].saldo - (sF - brutoTP)) < 1e-6 && medio.every(f => f.saldo === medio[0].saldo)
+  const okDespues = despues.length === 31 - tTP && despues.every(f => f.ids === '' && f.tr === 2 && f.saldo === sF)
   ver('control: un solo lote del Play (2 → 30) con los tres eventos dentro, y dos trades en la base', lotes === 1 && trF.length === 2, tx({ lotes, trades: trF.length }))
-  oraculo('V1C05', 'F · velas 3-10: la posicion de partida, 0 trades y el saldo de partida (nada del lote antes de tiempo)', okAntes, tx(antes.slice(-2)))
-  oraculo('V1C05', 'F · velas 11-20: tras el SL y el fill del 10, la posicion llenada sola, 1 trade y el saldo tras el SL (no el final)', okMedio, tx({ medio: medio.slice(0, 2), esperado: sF - brutoTP }))
-  oraculo('V1C05', 'F · velas 21-30: tras el TP del 20, nada abierto, 2 trades y el saldo final; el Play no se paro (llegado)', okDespues && rF.conclusion === 'llegado', tx({ c: rF.conclusion, despues: despues.slice(0, 2) }))
+  oraculo('V1C05', 'F · velas 3-9: la posicion de partida, 0 trades y el saldo de partida (nada del lote antes de tiempo)', okAntes, tx(antes.slice(-2)))
+  oraculo('V1C05', 'F · velas 10-19: desde la vela del SL y el fill (la 10), la posicion llenada sola, 1 trade y el saldo tras el SL (no el final)', okMedio, tx({ medio: medio.slice(0, 2), esperado: sF - brutoTP }))
+  oraculo('V1C05', 'F · velas 20-30: desde la del TP (la 20), nada abierto, 2 trades y el saldo final; el Play no se paro (llegado)', okDespues && rF.conclusion === 'llegado', tx({ c: rF.conclusion, despues: despues.slice(0, 2) }))
   oraculo('V1C05', 'S · en todo F: checkSLTP, checkLimitOrders, checkChallengeBreach, rutaComun y cierreEnVela no se llaman', sinCierres(), tx(espias()))
 
   titulo('G · (4) las limit dibujan su linea con la etiqueta en el eje, como confirmLimitOrder de hoy')
@@ -407,15 +446,19 @@ try {
   cierraPestanas(B1)
   const i7 = await pagina(B1, SI2)
   const av7 = avance(i7)
-  await av7.irA(m(99))
+  await av7.irA(m(99)); await av7.alto()
   ver('control: en el minuto 99, y el par visible no tiene velas del 100 al 109', i7.motor().currentTime === m(99) && !i7.motor().candles.some(c => c.time >= m(100) && c.time < m(110)))
+  // la barrera de 5 s de sim-006 tras la confirmacion del Go to (el alumno espera antes del Step); con sim-012, 1 s
+  B1.uno('update public.sim_alumnos set siguiente_avance_desde = null')
   const n7 = B1.llamadas.length
-  const rI = await av7.paso()
+  // orden 1-335: el Step es local (la siguiente vela del par visible) y lo confirma UN avanzar hasta ella (alto: la pausa o
+  // antes de una orden; por detras, el mismo)
+  const rI = await av7.paso(); await av7.alto()
   const pasos = B1.llamadas.slice(n7).filter(x => x.tipo === 'avanzar')
-  oraculo('V1C05', 'I · un Step desde el 99: UN avance paso con el par visible (EURUSD) que llega a la vela del 110 (cursor y grafica), no al minuto vacio 100',
-    rI.conclusion === 'confirmado' && pasos.length === 1 && pasos[0].motivo === 'paso' && pasos[0].par === 'EURUSD' && pasos[0].http === 200 && i7.refs.v1Ref.current.cursor() === m(110) && i7.motor().currentTime === m(110) && fuente('components/_SessionInner.js').includes('par:()=>activePairRef.current'),
+  oraculo('V1C05', 'I · un Step desde el 99: la vela del 110 del par visible (EURUSD), no el minuto vacio 100, y UN avance la confirma (cursor y grafica en el 110)',
+    rI.conclusion === 'confirmado' && pasos.length === 1 && pasos[0].motivo === 'segundo_plano' && pasos[0].hasta === m(110) && pasos[0].http === 200 && i7.refs.v1Ref.current.cursor() === m(110) && i7.motor().currentTime === m(110) && fuente('components/_SessionInner.js').includes('par:()=>activePairRef.current'),
     tx({ c: rI.conclusion, pasos, cursor: (i7.refs.v1Ref.current.cursor() - M0) / 60, grafica: (i7.motor().currentTime - M0) / 60 }))
-  const rI2 = await av7.paso()
+  const rI2 = await av7.paso(); await av7.alto()
   oraculo('V1C05', 'I · el Step siguiente, a la vela del 111', rI2.conclusion === 'confirmado' && i7.refs.v1Ref.current.cursor() === m(111) && i7.motor().currentTime === m(111), tx({ c: rI2.conclusion, cursor: (i7.refs.v1Ref.current.cursor() - M0) / 60 }))
 
   titulo('J · (orden 1-179 (a)) date_to fuera de lo publicado: 409; el modal de reto toma sus fechas del rango publicado')
