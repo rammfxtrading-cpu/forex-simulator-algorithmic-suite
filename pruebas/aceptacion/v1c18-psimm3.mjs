@@ -58,6 +58,11 @@ const AVISO = 'Hay una operación confirmada que no se ha podido mostrar: recarg
 escenario({})
 velasEnStorage('EUR/USD', velasDe('EURUSD'), [2024], { tramoAbierto: true })
 const espera = ms => new Promise(r => setTimeout(r, ms))
+// orden 1-335 (bloque 4): el Play, el Step y el Go to de v1 son LOCALES (el motor real) y el servidor confirma por detras (el
+// avanzar segundo_plano, cada 2 s); los fotogramas, controlados (pruebas/play-controlado.mjs). En B, el avanzar que confirma
+// el fill es el de la confirmacion por detras: se espera a que llegue (y la lectura caiga) como la pagina
+const { rafControlado, motorReal } = await import('../play-controlado.mjs')
+const hastaQue = async (f, ms) => { const t0 = Date.now(); while (!f() && Date.now() - t0 < ms) await espera(20); return f() }
 
 const pg = montajeV1()
 try {
@@ -209,10 +214,12 @@ try {
   async function conFill() {
     const v = await simple(); await limitDelDibujo(v.p, 1.095, 'Dfill')
     const fotos = []
-    const engine = { candles: Array.from({ length: 40 }, (_, i) => ({ time: m(i) })), seekToTime: () => {} }
+    const raf = rafControlado(), engine = await motorReal(velasDe('EURUSD').slice(0, 40), m(2))
     const av = v.p.avance({ engine: () => engine, par: () => 'EUR/USD' })
     const foto = () => { v.p.vuelca(); fotos.push({ mostrado: av.mostrado, pos: v.pos().map(p => p.id), ord: v.ords().map(o => o.id) }) }
-    return { ...v, av, fotos, foto }
+    // el avance confirmado por detras y la lectura caida: desincronizado (el Play, parado)
+    const caido = async r0 => { await hastaQue(() => v.p.cliente.desincronizado && !engine.isPlaying, 15000); return { conclusion: v.p.cliente.desincronizado ? 'desincronizado' : r0?.conclusion } }
+    return { ...v, av, fotos, foto, raf, engine, caido }
   }
   const tFill = m(5)
   const bienEnElFill = fotos => fotos.some(f => f.mostrado != null && f.mostrado >= tFill) && fotos.filter(f => f.mostrado != null && f.mostrado >= tFill).every(f => f.pos.length === 1 && f.ord.length === 0)
@@ -223,7 +230,7 @@ try {
     titulo(`${n} · PSIMM3-02: Go to confirmado sin relectura y Steps de recuperacion${explicita ? ' (con la relectura explicita de Astra)' : ' (los reconcilia el Step)'}`)
     const v = await conFill()
     T.caeTrasAvanzar = true
-    const r = await v.av.irA(m(14))
+    const r = await v.caido(await v.av.irA(m(14)))
     const f = await filaFill(v.sid)
     ver(`control: ${n} · el Go to confirmo el fill en PostgreSQL y la lectura cayo`, r.conclusion === 'desincronizado' && f.pos.length === 1 && f.ord.length === 0 && f.cursor === m(14), tx({ r: r.conclusion, f }))
     T.estadoCaido = false
@@ -239,7 +246,7 @@ try {
     await v.av.paso(); await v.av.paso()           // m(3), m(4)
     ver('control: B3 · en m(4), la pendiente', v.av.mostrado === m(4) && v.ords().length === 1, tx({ mostrado: v.av.mostrado }))
     T.caeTrasAvanzar = true
-    const r = await v.av.paso()                    // m(5): el fill
+    const r = await v.caido(await v.av.paso())     // m(5): el fill
     const f = await filaFill(v.sid)
     ver('control: B3 · el Step confirmo el fill y la lectura cayo', r.conclusion === 'desincronizado' && f.pos.length === 1 && f.cursor === m(5), tx({ r: r.conclusion, f }))
     T.estadoCaido = false
@@ -251,7 +258,8 @@ try {
   {
     const v = await conFill()
     T.caeTrasAvanzar = true
-    const r = await v.av.play({ lote: 12, hasta: m(14) })
+    const r0 = v.av.play({ lote: 12 }); await v.raf.hasta(v.engine, m(14))
+    const r = await v.caido(r0)
     const f = await filaFill(v.sid)
     ver('control: B4 · el lote del Play confirmo el fill y la lectura cayo', r.conclusion === 'desincronizado' && f.pos.length === 1, tx({ r: r.conclusion, f }))
     T.estadoCaido = false

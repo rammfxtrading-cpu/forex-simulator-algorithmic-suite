@@ -22,6 +22,10 @@
 import { anclados } from '../mercado-ancla.mjs'
 const { titulo, ver, oraculo, fin, importa, fuente, asienta, cuerpoEstado } = await import('../lib.mjs')
 const N = 34
+// orden 1-335 (bloque 4): el Play, el Step y el Go to de v1 son LOCALES (el motor real, lib/replayEngine.js) y el servidor
+// confirma por detras; los fotogramas, controlados (pruebas/play-controlado.mjs)
+const { rafControlado, motorReal } = await import('../play-controlado.mjs')
+const hastaQue = async (f, ms) => { const t0 = Date.now(); while (!f() && Date.now() - t0 < ms) await new Promise(r => setTimeout(r, 20)); return f() }
 const PA = await importa('lib/sim/v1/pantalla.js').catch(() => null)
 if (!PA?.creaPantallaV1) { for (let i = 0; i < N; i++) oraculo('V1C11', `caso ${i}: sin lib/sim/v1/pantalla.js no se puede`, false, 'no esta'); fin() }
 const tx = x => JSON.stringify(x, (k, v) => (typeof v === 'bigint' ? `${v}n` : v))
@@ -115,24 +119,38 @@ titulo('B · cerrar: ACK confirmado y la relectura cae')
 }
 
 titulo('C · el Play: ACK de un avanzar con la relectura caida')
+// orden 1-335 (bloque 4): el Play es LOCAL y el avanzar lo manda la confirmacion por detras (segundo_plano, cada 2 s). La
+// regla es la misma: su ACK sin relectura PARA el Play (solo, y la pagina lo sabe: onPausa), con el aviso; otro Play sin
+// lectura no anima ni manda nada; con la lectura de vuelta, reconcilia y sigue, y lo confirmado = el servidor
 {
   const x = servidor(), v = await pantalla(x)
   const velas = Array.from({ length: 40 }, (_, i) => ({ time: T0 + 60 * (i + 1) }))
-  let visto = null
-  const engine = { candles: velas, seekToTime: t => { visto = t } }
+  const raf = rafControlado()
+  const engine = await motorReal(velas, T0 + 60)
+  let solas = 0
+  engine.onPausa = () => { solas++ }
   const av = v.p.avance({ engine: () => engine, par: () => 'EUR/USD' })
   x.falloTrasAck = '503'
-  const r = await av.play({ lote: 1, hasta: T0 + 60 * 30 })
+  const r = av.play({ lote: 1 })
+  await raf.hasta(engine, T0 + 60 * 5)
+  await hastaQue(() => x.comandos.some(c => c.tipo === 'avanzar') && !engine.isPlaying, 15000)
+  // como antes al resolverse el Play: el avance termina (sus relecturas reintentadas) y entonces se mira el aviso
+  await hastaQue(() => v.avisos.length > 0, 15000)
   const avanzar1 = x.comandos.filter(c => c.tipo === 'avanzar').length
-  ver('control: el doble aplica el avanzar (el cursor del servidor pasa a la vela siguiente)', x.s.estado.reloj.cursor === T0 + 60, tx(x.s.estado.reloj.cursor))
-  oraculo('V1C11', 'C · el Play se para tras el ACK sin relectura (no sigue pidiendo lotes: un solo avanzar) y no queda sonando', avanzar1 === 1 && av.reproduciendo === false && !['llegado', 'confirmado'].includes(r.conclusion), tx({ r: r.conclusion, avanzar1 }))
+  ver('control: el Play local arranco y el doble aplico el avanzar de la confirmacion por detras (el cursor del servidor, la vela visible)', r.conclusion === 'reproduciendo' && x.s.estado.reloj.cursor === T0 + 300, tx({ r: r.conclusion, cursor: x.s.estado.reloj.cursor }))
+  oraculo('V1C11', 'C · el Play se para tras el ACK sin relectura (solo, y la pagina lo sabe: onPausa; no sigue confirmando: un solo avanzar) y no queda sonando', avanzar1 === 1 && av.reproduciendo === false && !engine.isPlaying && solas >= 1, tx({ avanzar1, suena: engine.isPlaying, solas }))
   oraculo('V1C11', 'C · con el aviso de la operacion confirmada sin mostrar', v.avisos.some(a => AVISO.test(a)), tx(v.avisos))
-  const r2 = await av.play({ lote: 1, hasta: T0 + 60 * 30 })
-  oraculo('V1C11', 'C · Play otra vez sin lectura: no manda ningun avanzar (no se sigue hasta reconciliar)', x.comandos.filter(c => c.tipo === 'avanzar').length === 1 && r2.conclusion !== 'llegado', tx({ r2: r2.conclusion, avanzar: x.comandos.filter(c => c.tipo === 'avanzar').length, conflictos: x.conflictos }))
+  const t2 = engine.currentTime
+  const r2 = await av.play({ lote: 1 })
+  raf.frame(16); raf.frame(1000); raf.frame(1000)
+  oraculo('V1C11', 'C · Play otra vez sin lectura: no anima ni manda ningun avanzar (no se sigue hasta reconciliar)', x.comandos.filter(c => c.tipo === 'avanzar').length === 1 && r2.conclusion === 'desincronizado' && !engine.isPlaying && engine.currentTime === t2, tx({ r2: r2.conclusion, avanzar: x.comandos.filter(c => c.tipo === 'avanzar').length, conflictos: x.conflictos }))
   x.fallo = null; x.falloTrasAck = null
-  const r3 = await av.play({ lote: 1, hasta: T0 + 60 * 3 })
+  const r3 = await av.play({ lote: 1 })
+  await raf.hasta(engine, T0 + 60 * 8)
+  await av.alto()
   oraculo('V1C11', 'C · con la lectura de vuelta, el Play reconcilia y sigue: llega a su vela, cursor de la pantalla = el del servidor, sin conflictos',
-    r3.conclusion === 'llegado' && v.p.cursor() === x.s.estado.reloj.cursor && v.p.cursor() === T0 + 180 && x.conflictos === 0, tx({ r3: r3.conclusion, cursor: v.p.cursor(), servidor: x.s.estado.reloj.cursor, visto, conflictos: x.conflictos }))
+    r3.conclusion === 'reproduciendo' && v.p.cursor() === x.s.estado.reloj.cursor && v.p.cursor() === T0 + 480 && engine.currentTime === T0 + 480 && x.conflictos === 0, tx({ r3: r3.conclusion, cursor: v.p.cursor(), servidor: x.s.estado.reloj.cursor, visto: engine.currentTime, conflictos: x.conflictos }))
+  av.cierra()
 }
 
 // D · el servidor real (lib/servidor) y PostgreSQL desechable
@@ -185,7 +203,10 @@ try {
   const ps = { current: {} }, avisos = []
   const p = PA.creaPantallaV1({ sessionId: sid, sesion: await leeSesion(sid), usuario: AL, llama, nuevoId, local: web(), almacenSesion: web(), pairState: ps, avisa: a => avisos.push(a), plazoMs: 5000 })
   await p.arranca()
-  await p.avance({ engine: () => ({ candles: velasDe('EURUSD').slice(0, 30), seekToTime: () => {} }), par: () => 'EUR/USD' }).irA(M0 + 6 * 60)
+  // orden 1-335: el Go to es local; lo confirma alto() (pausa y lo confirmado hasta lo visible), como antes de una orden
+  const eD = await motorReal(velasDe('EURUSD').slice(0, 30), M0)
+  const avD = p.avance({ engine: () => eD, par: () => 'EUR/USD' })
+  await avD.irA(M0 + 6 * 60); await avD.alto()
   ver('control: el cursor confirmado en el minuto 6', p.cursor() === M0 + 360, tx(p.cursor()))
   const real = async () => (await leeSesion(sid))
   caeTrasAbrir = true

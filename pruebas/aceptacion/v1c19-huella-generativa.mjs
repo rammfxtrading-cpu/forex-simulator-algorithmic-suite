@@ -62,6 +62,12 @@ const AVISO = 'Hay una operación confirmada que no se ha podido mostrar: recarg
 escenario({})
 velasEnStorage('EUR/USD', velasDe('EURUSD'), [2024], { tramoAbierto: true })
 const espera = ms => new Promise(r => setTimeout(r, ms))
+// orden 1-335 (bloque 4): el Step, el Go to y el Play de v1 son LOCALES (el motor real) y el servidor confirma por detras. La
+// entrada «tras Step / Go to / un lote del Play» es ahora el avance local Y SU CONFIRMACION (alto(): la de antes de una
+// orden, el mismo avanzar segundo_plano que manda la de por detras); los fotogramas, controlados (pruebas/play-controlado.mjs)
+const { rafControlado, motorReal } = await import('../play-controlado.mjs')
+const raf = rafControlado()
+const motorEn = t => motorReal(velasDe('EURUSD').slice(0, 40), t ?? m(4))
 
 const pg = montajeV1()
 try {
@@ -133,7 +139,6 @@ try {
     if (captura && ruta === '/api/sim/estado' && captura.ack && !captura.despues) captura.despues = structuredClone(r)
     return r
   }
-  const engine = { candles: Array.from({ length: 40 }, (_, i) => ({ time: m(i) })), seekToTime: () => {} }
   const MERCADO = { par: 'EURUSD', lado: 'BUY', orden: 'mercado', lotes: '1' }
   async function prepara(reto) {
     const sid = await crea(reto), ps = { current: {} }
@@ -149,11 +154,15 @@ try {
   const hace = async (p, entrada) => {
     if (entrada === 'abrir') return p.envia({ tipo: 'abrir', carga: { ...MERCADO, cotizadoEn: p.cursor() } }, { entry: 1.1 })
     if (entrada === 'relectura') { await p.cliente.leeEstado(); p.vuelca(); return null }
+    const engine = await motorEn(p.cursor())
     const av = p.avance({ engine: () => engine, par: () => 'EUR/USD' })
     ultimoAvance = av
-    if (entrada === 'paso') return av.paso()
-    if (entrada === 'goto') return av.irA(m(14))
-    return av.play({ lote: 12, hasta: m(14) })
+    let r
+    if (entrada === 'paso') r = await av.paso()
+    else if (entrada === 'goto') r = await av.irA(m(14))
+    else { r = av.play({ lote: 12 }); await raf.hasta(engine, m(14)) }
+    await av.alto()
+    return r
   }
   let ultimoAvance = null
   const capturado = {}
@@ -309,7 +318,7 @@ try {
         if (!avisos.length) out.fallos.push('(3) sin aviso')
         enviados.length = 0
         await p.envia({ tipo: 'abrir', carga: { ...MERCADO, cotizadoEn: p.cursor() } }, { entry: 1.1 })
-        await p.avance({ engine: () => engine, par: () => 'EUR/USD' }).paso()
+        { const e3 = await motorEn(p.cursor()); await p.avance({ engine: () => e3, par: () => 'EUR/USD' }).paso() }
         if (enviados.length) out.fallos.push(`(3) salen al servidor: ${enviados}`)
       }
       // (4) la respuesta sana de vuelta: se reconcilia (la misma version, leida de nuevo y completa)
@@ -322,6 +331,7 @@ try {
       if (p.cliente.desincronizado || !igual(fin2.pos, srv.pos) || !igual(fin2.ord, srv.ord)) out.recupera = false, out.fallos.push(`(4) no se recupera: ${tx({ fin2, srv, des: p.cliente.desincronizado })}`)
       else out.recupera = true
     } catch (e) { out.fallos.push(`(1) lanza: ${String(e?.stack ?? e).slice(0, 300)}`) }
+    try { ultimoAvance?.cierra?.() } catch {}
     for (let k = 0; k < 20; k++) await tick()
     enCurso = null
     return out

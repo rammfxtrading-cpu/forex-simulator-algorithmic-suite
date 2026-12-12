@@ -1214,6 +1214,8 @@ export default function SessionPage({ idDeLaPagina }){
       try{ deselectAll() }catch{}
       // orden 1-136: el lote ≈ velocidad × 0,2 s solo lo mira la autopausa de las ordenes (lib/sim/v1/avance.js loteDelPlay)
       const r=av.play({lote:loteDelPlay(speedRef.current)})
+      // PSIMM1-01: desincronizado, play reconcilia primero (una promesa): el boton sigue al motor al resolverse
+      if(r?.then){setIsPlaying(false);r.then(()=>setIsPlaying(!!eng()?.isPlaying),()=>{});return}
       setIsPlaying(r?.conclusion==='reproduciendo')
       return
     }

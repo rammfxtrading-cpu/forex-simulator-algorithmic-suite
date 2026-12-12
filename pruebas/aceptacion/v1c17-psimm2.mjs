@@ -56,6 +56,10 @@ const AVISO = 'Hay una operación confirmada que no se ha podido mostrar: recarg
 escenario({})
 velasEnStorage('EUR/USD', velasDe('EURUSD'), [2024], { tramoAbierto: true })
 const espera = ms => new Promise(r => setTimeout(r, ms))
+// orden 1-335 (bloque 4): el Play y el Step de v1 son LOCALES (el motor real) y el servidor confirma por detras (el avanzar
+// segundo_plano); los fotogramas, controlados (pruebas/play-controlado.mjs)
+const { rafControlado, motorReal } = await import('../play-controlado.mjs')
+const hastaQue = async (f, ms) => { const t0 = Date.now(); while (!f() && Date.now() - t0 < ms) await espera(20); return f() }
 
 const pg = montajeV1()
 try {
@@ -85,6 +89,8 @@ try {
     const r = await directo(ruta, cuerpo)
     if (ruta === '/api/sim/estado' && T.invalidoEstado && r.http===200) {const cuerpo={...r.cuerpo};delete cuerpo.estado;return {...r,cuerpo}}
     if (ruta === '/api/sim/estado' && T.malFormado && r.http===200) {const cuerpo={...r.cuerpo,estado:{...r.cuerpo.estado,posiciones:'no-es-una-lista'}};return {...r,cuerpo}}
+    // orden 1-335: el recibo del ultimo avanzar (sus paradas: la vela del fill), para la prueba
+    if (ruta === '/api/sim/comando' && cuerpo.tipo === 'avanzar' && r.http===200) T.ultimoAvanzar = r.cuerpo
     if (ruta === '/api/sim/comando' && cuerpo.tipo === 'avanzar' && T.caeTrasAvanzar && r.http===200) {T.caeTrasAvanzar=false;T.estadoCaido=true}
     if (ruta === '/api/sim/comando' && cuerpo?.tipo === 'abrir' && T.pierdeAbrir) { T.pierdeAbrir = false; throw new Error('respuesta perdida (ficticia)') }
     if (ruta === '/api/sim/comando' && cuerpo?.tipo === 'abrir' && r.http === 200 && T.caeTrasAbrir) { T.caeTrasAbrir = false; T.estadoCaido = true }
@@ -126,9 +132,13 @@ try {
   {
     const v=await simple();await limitDelDibujo(v.p,1.095,'Dfill');
     const pasos=[];
-    const engine={candles:Array.from({length:40},(_,i)=>({time:m(i)})),seekToTime:t=>pasos.push({t,pos:v.pos().map(p=>p.id),ord:v.ords().map(o=>o.id)})};
+    // orden 1-335: el Play local anima de la 2 a la 14 y la confirmacion por detras manda UN avanzar hasta la 14 (el lote, con
+    // el fill de la 5 dentro); su ACK llega y la lectura cae: el Play se para, desincronizado
+    const raf=rafControlado();const engine=await motorReal(velasDe('EURUSD').slice(0,40),m(2));
     const av=v.p.avance({engine:()=>engine,par:()=> 'EUR/USD'});
-    T.caeTrasAvanzar=true;const r=await av.play({lote:12,hasta:m(14)});
+    T.caeTrasAvanzar=true;T.ultimoAvanzar=null;const r0=av.play({lote:12});await raf.hasta(engine,m(14));
+    await hastaQue(()=>v.p.cliente.desincronizado&&!engine.isPlaying,15000);
+    const r={conclusion:v.p.cliente.desincronizado?'desincronizado':r0.conclusion,paradas:T.ultimoAvanzar?.paradas};
     const tFill=r.paradas?.find(q=>q.tipo==='fill')?.t;const f=await leeSesion(v.sid);ver('fill real en el lote confirmado y lectura caída',r.conclusion==='desincronizado'&&Number.isInteger(tFill)&&f.estado.posiciones.length===1&&f.estado.ordenes.length===0,tx({r:r.conclusion,pos:f.estado.posiciones.map(p=>p.id),cursor:f.estado.reloj.cursor,tFill,paradas:r.paradas}));
     const bloqueado=await av.irA(m(16));
     ver('control: P6 · Go to bloqueado mientras no se reconciliaba',bloqueado.conclusion==='desincronizado');
@@ -141,9 +151,11 @@ try {
   titulo('P6b · el contraste de Astra: relectura explicita antes de los Steps');
   {
     const v=await simple();await limitDelDibujo(v.p,1.095,'Dfill');
-    const engine={candles:Array.from({length:40},(_,i)=>({time:m(i)})),seekToTime:()=>{}};
+    const raf=rafControlado();const engine=await motorReal(velasDe('EURUSD').slice(0,40),m(2));
     const av=v.p.avance({engine:()=>engine,par:()=> 'EUR/USD'});
-    T.caeTrasAvanzar=true;const r=await av.play({lote:12,hasta:m(14)});
+    T.caeTrasAvanzar=true;T.ultimoAvanzar=null;const r0=av.play({lote:12});await raf.hasta(engine,m(14));
+    await hastaQue(()=>v.p.cliente.desincronizado&&!engine.isPlaying,15000);
+    const r={conclusion:v.p.cliente.desincronizado?'desincronizado':r0.conclusion,paradas:T.ultimoAvanzar?.paradas};
     const tFill=r.paradas?.find(q=>q.tipo==='fill')?.t;
     ver('control: P6b · fill en el lote y lectura caida',['desincronizado','sin_avance'].includes(r.conclusion)&&Number.isInteger(tFill),tx({r:r.conclusion,tFill}));
     T.estadoCaido=false;await v.p.cliente.leeEstado();
