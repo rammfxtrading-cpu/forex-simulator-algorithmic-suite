@@ -1204,17 +1204,17 @@ export default function SessionPage({ idDeLaPagina }){
     // orden 1-233 (D-14): una sesion del Simulador anterior no avanza
     if(paraSiLegado(soloLecturaRef,avisa)) return
     // durante el salto del Go to (o su espera inicial: engine.ocupado, SGR6-02) ni Play ni Step: el salto termina o para solo
-    // modo v1: el Play por lotes del servidor (lib/sim/v1/avance.js); solo lo para el alumno o el aviso del plazo
+    // modo v1 (orden 1-334, bloque 3; FR-07): el Play LOCAL (lib/sim/v1/pantalla.js avance: el bucle de v0 sobre las velas que
+    // ya hay); el servidor confirma por detras. El boton sigue al motor: un clic con el Play en marcha lo para YA y uno
+    // parado lo arranca; nada se encola ni se espera (defecto C del informe FR-07: antes, la promesa de un Play ya pausado
+    // ponia el boton en «Play» con otro Play sonando). El fin de datos lo dice engine.onEnd (usePairData)
     if(v1Ref.current){
-      const av=avanceV1(); if(!av||!eng()) return
-      if(av.reproduciendo){ av.pausa(); setIsPlaying(false); return }
+      const av=avanceV1(),e=eng(); if(!av||!e) return
+      if(av.reproduciendo){ av.pausa(); setIsPlaying(false); const e2=eng(); if(e2&&activePairRef.current===activePair){setCurrentTime(e2.currentTime);setProgress(Math.round(e2.progress*100))}; return }
       try{ deselectAll() }catch{}
-      setIsPlaying(true)
-      // orden 1-135: el lote ≈ velocidad × 0,2 s (1, 1, 3, 12 y 100 velas a 1×, 5×, 15×, 60× e ∞; lib/sim/v1/avance.js)
-      const r=await av.play({lote:loteDelPlay(speedRef.current)})
-      setIsPlaying(false)
-      if(r?.conclusion==='incierto') avisa('No se ha podido confirmar el avance.')
-      const e2=eng(); if(e2&&activePairRef.current===activePair){setCurrentTime(e2.currentTime);setProgress(Math.round(e2.progress*100))}
+      // orden 1-136: el lote ≈ velocidad × 0,2 s solo lo mira la autopausa de las ordenes (lib/sim/v1/avance.js loteDelPlay)
+      const r=av.play({lote:loteDelPlay(speedRef.current)})
+      setIsPlaying(r?.conclusion==='reproduciendo')
       return
     }
     const e=eng();if(!e||e.ocupado)return
@@ -1245,7 +1245,7 @@ export default function SessionPage({ idDeLaPagina }){
   },[activePair,saveProgress,deselectAll,ponAlDia])
   // Step: una vela con la frontera economica del salto (SIMGOTO2-01, orden 1-087): no se pasa a la siguiente
   // hasta aplicar los cierres y releer el reto; mientras espera, otro Step no hace nada (e.saltando)
-  const handleStep=useCallback(async()=>{if(paraSiLegado(soloLecturaRef,avisa))return;if(v1Ref.current){const av=avanceV1(),e=eng();if(!av||!e||av.reproduciendo)return;const r=await av.paso();if(r?.conclusion==='incierto')avisa('No se ha podido confirmar el avance.');if(activePairRef.current!==activePair)return;setCurrentTime(e.currentTime);setProgress(Math.round(e.progress*100));return}const e=eng();if(!e||e.isPlaying||e.ocupado)return;if(!(await antesDeReanudar(id))||activePairRef.current!==activePair||e.ocupado||e.isPlaying)return;if(!(await ponAlDia(activePair))||activePairRef.current!==activePair||e.ocupado||e.isPlaying)return;await pasoConFrontera({engine:e,sid:id,pairState,esReto:!!sessionRef.current?.challenge_type,refresca:refreshChallengeStatus});if(activePairRef.current!==activePair||!chartMap.current[activePair])return;const cr=chartMap.current[activePair];if(cr)cr.prevCount=0;updateChart(activePair,e,true);setCurrentTime(e.currentTime);setProgress(Math.round(e.progress*100));saveProgress(e.currentTime)},[activePair,updateChart,saveProgress,id,refreshChallengeStatus,ponAlDia])
+  const handleStep=useCallback(async()=>{if(paraSiLegado(soloLecturaRef,avisa))return;if(v1Ref.current){/* orden 1-334 (bloque 3): el Step local, una vela (pantalla.js avance.paso); el servidor confirma por detras */const av=avanceV1(),e=eng();if(!av||!e||av.reproduciendo)return;const r=await av.paso();if(r?.conclusion==='incierto')avisa('No se ha podido confirmar el avance.');if(activePairRef.current!==activePair)return;setCurrentTime(e.currentTime);setProgress(Math.round(e.progress*100));return}const e=eng();if(!e||e.isPlaying||e.ocupado)return;if(!(await antesDeReanudar(id))||activePairRef.current!==activePair||e.ocupado||e.isPlaying)return;if(!(await ponAlDia(activePair))||activePairRef.current!==activePair||e.ocupado||e.isPlaying)return;await pasoConFrontera({engine:e,sid:id,pairState,esReto:!!sessionRef.current?.challenge_type,refresca:refreshChallengeStatus});if(activePairRef.current!==activePair||!chartMap.current[activePair])return;const cr=chartMap.current[activePair];if(cr)cr.prevCount=0;updateChart(activePair,e,true);setCurrentTime(e.currentTime);setProgress(Math.round(e.progress*100));saveProgress(e.currentTime)},[activePair,updateChart,saveProgress,id,refreshChallengeStatus,ponAlDia])
   const handleSpeed=useCallback((v)=>{speedRef.current=v;setSpeed(v);Object.values(pairState.current).forEach(ps=>ps?.engine?.setSpeed(v))},[])
   const handleGoTo=useCallback(async(sessKey)=>{
     setGotoOpen(false)

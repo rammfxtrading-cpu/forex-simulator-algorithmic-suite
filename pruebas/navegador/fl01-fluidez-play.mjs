@@ -6,7 +6,7 @@
  *   v0 · la bandera v1 apagada: el Play de produccion (lib/replayEngine.js, local); latApi = la latencia (sus /api/*)
  *   v1 · la bandera v1 encendida y /api/sim/* en lib/servidor REAL + PostgreSQL desechable (motor-v1-real.mjs), con la
  *        latencia en cada /api/sim/* salvo /api/sim/velas (la carga del grafico no es lo que se mide)
- * Por velocidad (1×, 15× y 60×) y por latencia: clic de verdad en Play, 8 s, clic en Pausa, y se mira despues.
+ * Por velocidad (1×, 15×, 60× e ∞) y por latencia: clic de verdad en Play, 8 s, clic en Pausa, y se mira despues.
  * Lo que se mide, en la pagina (requestAnimationFrame; un «pintado» es un fotograma en que cambia el grafico: la ultima vela
  * o el reloj del replay):
  *   primer   ms del clic en Play al primer pintado
@@ -14,7 +14,9 @@
  *   p50/p95/max  ms entre pintados mientras suena, contando el hueco del clic en Play al primero
  *   min/s    minutos de mercado por segundo en toda la ventana Play→Pausa (el reloj del replay)
  * ORACULOS (el requisito de Ramon, orden 1-333: con v1 y la red lenta, la animacion IGUAL que v0): por velocidad y latencia,
- *   v1 p95 ≤ max(1,5 × v0 p95, v0 p95 + 50 ms) · v1 min/s ≥ 0,9 × v0 min/s · v1 pausa ≤ v0 pausa + 100 ms · v1 primer ≤ v0 primer + 100 ms
+ *   v1 MAX entre pintados ≤ max(1,5 × v0 max, v0 max + 50 ms) (el maximo: un solo paron de 4 s entre muchos pintados rapidos
+ *   no sube el p95 —el verde falso de la primera linea base, orden 1-333—) · v1 min/s ≥ 0,9 × v0 min/s ·
+ *   v1 pausa ≤ v0 pausa + 100 ms · v1 primer ≤ v0 primer + 100 ms
  * Contra 255272a (el v1 de hoy) sale en ROJO, codigo 1: es la linea base de FR-07. Codigo 0 verde, 1 rojo, 2 control roto.
  * Datos inventados.
  */
@@ -29,7 +31,7 @@ const control = (d, ok, extra = '') => { if (!ok) rotos++; console.log(`  ${ok ?
 
 const HASTA = Date.parse('2026-03-03T10:00:00Z') / 1000
 const LATENCIAS = (process.argv[2] ?? '300,2000').split(',').map(Number)
-const VELOCIDADES = ['1×', '15×', '60×']
+const VELOCIDADES = ['1×', '15×', '60×', '∞']
 const SUENA_MS = 8000
 
 // el muestreador de la pagina: un evento por fotograma en que cambia lo pintado; y la hora de cada clic (fase de captura)
@@ -69,7 +71,10 @@ async function mide(g, vel, tras) {
   const iv = marcas.slice(1).map((t, i) => t - marcas[i])
   // minutos de mercado por segundo en TODA la ventana del clic en Play al clic en Pausa (no solo en las rafagas)
   const relojFin = [...sonando].reverse().find(e => e[1] != null)?.[1] ?? null
-  const minS = r0reloj != null && relojFin != null ? (relojFin - r0reloj) / 60 / ((tPausa - tPlay) / 1000) : (r0reloj != null ? 0 : null)
+  // sin reloj de partida (aun no puesto antes del primer Play), desde el primer pintado con reloj (y su hora)
+  const primerReloj = sonando.find(e => e[1] != null)
+  const minS = r0reloj != null && relojFin != null ? (relojFin - r0reloj) / 60 / ((tPausa - tPlay) / 1000)
+    : primerReloj && relojFin != null && primerReloj[0] < tPausa - 500 ? (relojFin - primerReloj[1]) / 60 / ((tPausa - primerReloj[0]) / 1000) : (r0reloj != null ? 0 : null)
   return {
     vel, pintados: sonando.length,
     primer: sonando.length ? r0(sonando[0][0] - tPlay) : null,
@@ -126,9 +131,9 @@ try {
   console.log('')
   for (const L of LATENCIAS) for (let i = 0; i < VELOCIDADES.length; i++) {
     const a = res[`v0|${L}`]?.[i], b = res[`v1|${L}`]?.[i]
-    if (!a || !b || a.roto || b.roto || a.p95 == null) { control(`${VELOCIDADES[i]} · ${L} ms · medidas completas`, false, JSON.stringify({ a, b })); continue }
+    if (!a || !b || a.roto || b.roto || a.max == null) { control(`${VELOCIDADES[i]} · ${L} ms · medidas completas`, false, JSON.stringify({ a, b })); continue }
     const v = VELOCIDADES[i]
-    oraculo(`${v} · ${L} ms · entre pintados, v1 como v0 (p95)`, b.p95 != null && b.p95 <= Math.max(1.5 * a.p95, a.p95 + 50), `v0 ${a.p95} · v1 ${b.p95}`)
+    oraculo(`${v} · ${L} ms · entre pintados, v1 como v0 (el hueco MAXIMO)`, b.max != null && b.max <= Math.max(1.5 * a.max, a.max + 50), `v0 ${a.max} · v1 ${b.max} (p95 v0 ${a.p95} · v1 ${b.p95})`)
     oraculo(`${v} · ${L} ms · minutos por segundo, v1 como v0`, b.minS != null && a.minS != null && b.minS >= 0.9 * a.minS, `v0 ${a.minS} · v1 ${b.minS}`)
     oraculo(`${v} · ${L} ms · la pausa, v1 como v0`, b.pausa <= a.pausa + 100, `v0 ${a.pausa} ms · v1 ${b.pausa} ms (${b.trasPausa} pintados tras la pausa)`)
     oraculo(`${v} · ${L} ms · el primer pintado tras Play, v1 como v0`, b.primer != null && b.primer <= a.primer + 100, `v0 ${a.primer} · v1 ${b.primer}`)
