@@ -1974,6 +1974,7 @@ export default function SessionPage({ idDeLaPagina }){
         handlePlayPause={handlePlayPause} handleStep={handleStep} progress={progress}
         speed={speed} handleSpeed={handleSpeed}
         gotoMiss={gotoMiss} gotoOpen={gotoOpen} setGotoOpen={setGotoOpen} gotoDir={gotoDir} setGotoDir={setGotoDir} handleGoTo={handleGoTo}
+        guardando={v1Ref.current?.guardando??null}
       />
 
       {/* BOTTOM BAR — extraído a SessionBottomBar (Fase 7, Corte C) */}

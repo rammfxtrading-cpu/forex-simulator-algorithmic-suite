@@ -148,7 +148,7 @@ async function caso(L) {
   }
   const tReal = realNow()
   const i0 = idx(engine.currentTime)
-  await corre(vt + SEGUNDOS * 1000, { ms: 1000, fn: () => { muestras.push({ s: Math.round(vt / 1000), atras: atras(), suena: engine.isPlaying }) } })
+  await corre(vt + SEGUNDOS * 1000, { ms: 1000, fn: () => { muestras.push({ s: Math.round(vt / 1000), atras: atras(), suena: engine.isPlaying, g: p.guardando }) } })
   const sono = muestras.every(x => x.suena)
   const maxAtras = Math.max(...muestras.map(x => x.atras)), finAtras = muestras.at(-1)?.atras
   const estable = Math.max(...muestras.slice(60).map(x => x.atras))
@@ -160,8 +160,20 @@ async function caso(L) {
   // la pausa: lo confirmado alcanza lo visible
   av.pausa()
   const tPausa = vt, visible = engine.currentTime
-  await corre(vt + 600000, { ms: 250, fn: () => { if (cursor() === visible) throw Object.assign(new Error('alcanzado'), { alcanzado: true }) } }).catch(e => { if (!e?.alcanzado) throw e })
+  // addenda 18:35: el indicador «guardando…» (pantalla.guardando) cada 250 ms de la pausa, hasta alcanzar
+  const gs = []
+  await corre(vt + 600000, { ms: 250, fn: () => { gs.push({ s: (vt - tPausa) / 1000, g: p.guardando, al: cursor() === visible }); if (cursor() === visible) throw Object.assign(new Error('alcanzado'), { alcanzado: true }) } }).catch(e => { if (!e?.alcanzado) throw e })
   const alcanza = (vt - tPausa) / 1000
+  await corre(vt + 500)
+  const gTras = p.guardando
+  const enciende = gs.find(x => x.g)?.s ?? null, apagaAntes = gs.some((x, i) => i > 0 && gs[i - 1].g && !x.g && !x.al)
+  const gPlay = muestras.filter(x => x.g).length
+  console.log(`    (informativo) ${L} ms: «guardando…» durante el Play ${gPlay} veces; en la pausa se enciende a los ${enciende ?? '—'} s; tras alcanzar: ${gTras ?? 'apagado'}`)
+  if (L === 2000)
+    oraculo('V1L01', '2000 ms · «guardando…» (addenda 18:35): nunca con el Play sonando; al pausar con lo confirmado > 10 s por detras se enciende en ≤ 1 s, con su texto PENDIENTE-RAMON, sigue encendido hasta alcanzar y se apaga al alcanzar',
+      gPlay === 0 && enciende != null && enciende <= 1 && gs.find(x => x.g)?.g === PA.MENSAJE.guardando && !apagaAntes && gTras === null && cursor() === visible, tx({ gPlay, enciende, apagaAntes, gTras, alcanza }))
+  else
+    oraculo('V1L01', `${L} ms · «guardando…» (addenda 18:35): nunca se enciende (lo confirmado va < 10 s por detras y alcanza en ≤ 10 s)`, gPlay === 0 && enciende === null && gTras === null, tx({ gPlay, enciende, gTras, alcanza }))
   console.log(`    (informativo) ${L} ms: tras la pausa, lo confirmado alcanza lo visible en ${alcanza.toFixed(1)} s de reloj (${cursor() === visible ? 'alcanzado' : 'NO alcanzado'})`)
   av.cierra?.()
   return { L, avanzado, maxAtras, estable, finAtras, alcanza, alcanzado: cursor() === visible, comandos, r429 }

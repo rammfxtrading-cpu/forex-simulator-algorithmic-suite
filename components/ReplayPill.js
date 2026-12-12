@@ -8,7 +8,7 @@
 import { s } from './sessionStyles'
 import { SPEED_OPTS } from '../lib/sessionUi'
 
-export default function ReplayPill({pillPos,setPillPos,pillDragRef,isPlaying,challengeLocked,dataReady,handlePlayPause,handleStep,progress,speed,handleSpeed,gotoMiss,gotoOpen,setGotoOpen,gotoDir,setGotoDir,handleGoTo}){
+export default function ReplayPill({pillPos,setPillPos,pillDragRef,isPlaying,challengeLocked,dataReady,handlePlayPause,handleStep,progress,speed,handleSpeed,gotoMiss,gotoOpen,setGotoOpen,gotoDir,setGotoDir,handleGoTo,guardando=null}){
   return(
       <div
         style={{...s.replayPill,
@@ -64,6 +64,8 @@ export default function ReplayPill({pillPos,setPillPos,pillDragRef,isPlaying,cha
           title={challengeLocked ? 'Sesión terminada' : `${progress}%`}>
           <div style={{...s.pillProgressFill,width:`${progress}%`}}/>
         </div>
+        {/* addenda 18:35 (1-335): v1, en pausa, mientras lo confirmado alcanza lo visible (pantalla.guardando); discreto */}
+        {guardando&&<span data-sim="guardando" style={{fontSize:10,opacity:0.6,marginLeft:6,whiteSpace:'nowrap'}}>{guardando}</span>}
         <div style={s.pillDivider}/>
         <div style={{...s.speedRow, ...(challengeLocked ? {opacity:0.35, pointerEvents:'none'} : {})}}>
           {SPEED_OPTS.map(o=>(
