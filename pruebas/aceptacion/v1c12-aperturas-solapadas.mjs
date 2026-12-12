@@ -179,7 +179,8 @@ try {
     for (let k = 0; k < 50 && !b.ps()?.ready; k++) { await asienta(20); await b.repinta() }
     await b.refs.v1Ref.current?.arranca()
     await b.repinta()
-    await b.refs.v1Ref.current.avance({ engine: () => b.motor(), par: () => b.estado.activa }).irA(m(2))
+    // orden 1-335 (bloque 4): el Go to es local; alto() lo confirma (lo que hace la pagina antes de una orden)
+    { const a = b.refs.v1Ref.current.avance({ engine: () => b.motor(), par: () => b.estado.activa }); await a.irA(m(2)); await a.alto() }
     return { b, sid }
   }
   const asentado = async b => { await b.refs.v1Ref.current.cliente.recupera(); await asienta(60); await b.repinta() }

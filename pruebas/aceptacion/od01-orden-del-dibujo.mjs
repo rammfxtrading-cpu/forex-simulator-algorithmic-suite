@@ -154,7 +154,8 @@ try {
   const b = await pagina()
   const pv = b.refs.v1Ref.current, TR = b.caja.valor.trading
   cero()
-  await pv.avance({ engine: () => b.motor(), par: () => b.estado.activa }).irA(m(2))
+  // orden 1-335 (bloque 4): el Go to es local; alto() lo confirma (lo que hace la pagina antes de una orden)
+  { const a = pv.avance({ engine: () => b.motor(), par: () => b.estado.activa }); await a.irA(m(2)); await a.alto() }
   await limitDelDibujo(pv, 1.095, 'D1')
   await asentado(b)
   const o1 = b.ps().orders[0]
@@ -191,7 +192,7 @@ try {
 
   await limitDelDibujo(pv, 1.095, 'D4')
   await asentado(b)
-  await pv.avance({ engine: () => b.motor(), par: () => b.estado.activa }).irA(m(12))
+  { const a = pv.avance({ engine: () => b.motor(), par: () => b.estado.activa }); await a.irA(m(12)); await a.alto() }
   await asentado(b)
   const pos = b.ps().positions[0]
   ver('control: la limit del dibujo D4 se lleno en el servidor (posicion abierta, sin pendientes)', !!pos && b.ps().orders.length === 0 && servidor(b).posiciones.length === 1, tx({ pos: b.ps().positions, ord: b.ps().orders }))
