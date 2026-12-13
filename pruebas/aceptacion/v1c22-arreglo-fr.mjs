@@ -36,6 +36,8 @@ const ES = await importa('lib/servidor/estado.mjs'), ME = await importa('lib/ser
 const lee = p => readFileSync(path.join(REPO, p), 'utf8')
 const { deEnsayoV15: deEnsayo } = await import('../montaje-v1.mjs')
 const S4B = conUidDelMontaje(lee('sql/sim-004b-contrato-v1.sql')), S6 = deEnsayo(lee('sql/sim-006-tope-de-pasos.sql'))
+// ronda 1 de la 1-338 (montaje): el servidor del Play local es el de sim-012 (segundo_plano), aplicada tras sim-006
+const S12 = deEnsayo(lee('sql/sim-012-segundo-plano.sql'))
 
 const u = k => `00000000-0000-4000-8000-${String(k).padStart(12, '0')}`
 const U = iso => Date.parse(iso) / 1000
@@ -75,7 +77,7 @@ try {
   // El comando ve el reloj REAL (puertos.ahora): el permiso caduca en la base con su reloj
   async function base(d, sid, { lat = 0 } = {}) {
     pg.base(d)
-    const a4 = pg.comoEjecutor(d, S4B), a6 = pg.comoEjecutor(d, S6)
+    const a4 = pg.comoEjecutor(d, S4B), a6 = ((r6, r12) => ({ ok: r6.ok && r12.ok, err: r6.err + r12.err }))(pg.comoEjecutor(d, S6), pg.comoEjecutor(d, S12))
     ver(`control (${d}): sim-004b y sim-006 aplicadas`, a4.ok && a6.ok, (a4.err + a6.err).slice(0, 200))
     pg.alumno(d, AL)
     const almacen = contado({ lat })

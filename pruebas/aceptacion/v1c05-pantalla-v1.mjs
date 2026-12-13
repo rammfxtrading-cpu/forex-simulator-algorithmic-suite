@@ -83,6 +83,8 @@ const CA = await importa('lib/motor/cartera.mjs')
 // orden 1-193 (P1, r4f): sim-006 en v15; aqui, sin sus bloques de contexto (como la herramienta en la rama)
 const { deEnsayoV15: deEnsayo } = await import('../montaje-v1.mjs')
 const S4B = conUidDelMontaje(fuente('sql/sim-004b-contrato-v1.sql')), S6 = deEnsayo(fuente('sql/sim-006-tope-de-pasos.sql'))
+// ronda 1 de la 1-338 (montaje): el servidor del Play local es el de sim-012 (segundo_plano), aplicada tras sim-006
+const S12 = deEnsayo(fuente('sql/sim-012-segundo-plano.sql'))
 
 const u = k => `00000000-0000-4000-8000-${String(k).padStart(12, '0')}`
 const U = iso => Date.parse(iso) / 1000
@@ -115,7 +117,7 @@ try {
   pg.arranca()
   async function base(d) {
     pg.base(d)
-    const a4 = pg.comoEjecutor(d, S4B), a6 = pg.comoEjecutor(d, S6)
+    const a4 = pg.comoEjecutor(d, S4B), a6 = ((r6, r12) => ({ ok: r6.ok && r12.ok, err: r6.err + r12.err }))(pg.comoEjecutor(d, S6), pg.comoEjecutor(d, S12))
     ver(`control (${d}): sim-004b y sim-006 aplicadas`, a4.ok && a6.ok, (a4.err + a6.err).slice(0, 200))
     pg.alumno(d, AL)
     const uno = q => pg.uno(d, q)
@@ -350,7 +352,7 @@ try {
   const PS = fuente('lib/sim/v1/pantalla.js')
   oraculo('V1C05', 'E · (2) avance no confirmado: «No se ha podido confirmar el avance.» en Step, Play y Go to (orden 1-335: lo avisa la confirmacion por detras de los tres, en su reloj y al pausar)',
     PAN.MENSAJE?.avance === 'No se ha podido confirmar el avance.' && /const avisaAvance = r => \{ if \(r\?\.conclusion === 'incierto'\) \{ aviso = MENSAJE\.avance; avisa\(MENSAJE\.avance\) \}/.test(PS)
-    && PS.includes('hastaLoVisible().then(avisaAvance,') && PS.includes('const r = await confirmaHasta(e.currentTime); avisaAvance(r)'), String(PAN.MENSAJE?.avance))
+    && PS.includes('hastaLoVisible().then(avisaAvance,') && PS.includes("const r = await confirmaHasta(e.currentTime); if (!(g1 && r?.conclusion === 'incierto')) avisaAvance(r)"), String(PAN.MENSAJE?.avance))
   void e5c
 
   titulo('F · (3) en el Play, cada evento se pinta en su vela exacta (con las paradas del recibo), no con el final del lote')
@@ -372,7 +374,8 @@ try {
   const s0 = f6.estado.saldo, p0 = f6.ps().positions.map(p => p.id).join(',')
   fotos.length = 0
   // la barrera de 5 s de sim-006 tras la confirmacion del Go to y de las ordenes (el alumno no pulsa Play en el mismo segundo)
-  B1.uno('update public.sim_alumnos set siguiente_avance_desde = null')
+  // (ronda 1 de la 1-338: con sim-012 en el montaje, tambien su segundo de segundo_plano)
+  B1.uno('update public.sim_alumnos set siguiente_avance_desde = null, segundo_plano_desde = null')
   const n0 = B1.llamadas.length
   const rF = await playHasta(av6, v6, f6.motor(), m(30), foto6)
   await f6.repinta()
@@ -449,7 +452,8 @@ try {
   await av7.irA(m(99)); await av7.alto()
   ver('control: en el minuto 99, y el par visible no tiene velas del 100 al 109', i7.motor().currentTime === m(99) && !i7.motor().candles.some(c => c.time >= m(100) && c.time < m(110)))
   // la barrera de 5 s de sim-006 tras la confirmacion del Go to (el alumno espera antes del Step); con sim-012, 1 s
-  B1.uno('update public.sim_alumnos set siguiente_avance_desde = null')
+  // (ronda 1 de la 1-338: con sim-012 en el montaje, tambien su segundo de segundo_plano)
+  B1.uno('update public.sim_alumnos set siguiente_avance_desde = null, segundo_plano_desde = null')
   const n7 = B1.llamadas.length
   // orden 1-335: el Step es local (la siguiente vela del par visible) y lo confirma UN avanzar hasta ella (alto: la pausa o
   // antes de una orden; por detras, el mismo)

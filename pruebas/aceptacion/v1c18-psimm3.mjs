@@ -38,6 +38,8 @@ const tx = x => JSON.stringify(x, (k, v) => (typeof v === 'bigint' ? `${v}n` : v
 // orden 1-193 (P1, r4f): sim-006 en v15; aqui, sin sus bloques de contexto (como la herramienta en la rama)
 const { deEnsayoV15: deEnsayo } = await import('../montaje-v1.mjs')
 const S4B = conUidDelMontaje(fuente('sql/sim-004b-contrato-v1.sql')), S6 = deEnsayo(fuente('sql/sim-006-tope-de-pasos.sql'))
+// ronda 1 de la 1-338 (montaje): el servidor del Play local es el de sim-012 (segundo_plano), aplicada tras sim-006
+const S12 = deEnsayo(fuente('sql/sim-012-segundo-plano.sql'))
 const u = k => `00000000-0000-4000-8000-${String(k).padStart(12, '0')}`
 const M0 = Date.parse('2025-01-06T00:00:00Z') / 1000, m = k => M0 + 60 * k
 const PX = { AUDCAD: 0.9, AUDUSD: 0.65, EURUSD: 1.1, GBPJPY: 190.5, GBPUSD: 1.3, NZDUSD: 0.6, USDCAD: 1.37, USDCHF: 0.88, USDJPY: 150.2 }
@@ -69,7 +71,7 @@ try {
   pg.arranca()
   const d = 'v1c18'
   pg.base(d)
-  const a4 = pg.comoEjecutor(d, S4B), a6 = pg.comoEjecutor(d, S6)
+  const a4 = pg.comoEjecutor(d, S4B), a6 = ((r6, r12) => ({ ok: r6.ok && r12.ok, err: r6.err + r12.err }))(pg.comoEjecutor(d, S6), pg.comoEjecutor(d, S12))
   ver('control: sim-004b y sim-006 aplicadas', a4.ok && a6.ok, (a4.err + a6.err).slice(0, 200))
   // plan extra (12 sesiones): esta prueba crea 10
   pg.alumno(d, AL, { plan: 'extra' })

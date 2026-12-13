@@ -81,6 +81,8 @@ const VE = await importa('lib/servidor/velas.mjs')   // orden 1-179 (d): el graf
 // orden 1-193 (P1, r4f): sim-006 en v15; aqui, sin sus bloques de contexto (como la herramienta en la rama)
 const { deEnsayoV15: deEnsayo } = await import('../montaje-v1.mjs')
 const S4B = conUidDelMontaje(fuente('sql/sim-004b-contrato-v1.sql')), S6 = deEnsayo(fuente('sql/sim-006-tope-de-pasos.sql'))
+// ronda 1 de la 1-338 (montaje): el servidor del Play local es el de sim-012 (segundo_plano), aplicada tras sim-006
+const S12 = deEnsayo(fuente('sql/sim-012-segundo-plano.sql'))
 const u = k => `00000000-0000-4000-8000-${String(k).padStart(12, '0')}`
 const U = iso => Date.parse(iso) / 1000
 const M0 = U('2025-01-06T00:00:00Z'), m = k => M0 + 60 * k
@@ -109,7 +111,7 @@ try {
   pg.arranca()
   const d = 'od1'
   pg.base(d)
-  const a4 = pg.comoEjecutor(d, S4B), a6 = pg.comoEjecutor(d, S6)
+  const a4 = pg.comoEjecutor(d, S4B), a6 = ((r6, r12) => ({ ok: r6.ok && r12.ok, err: r6.err + r12.err }))(pg.comoEjecutor(d, S6), pg.comoEjecutor(d, S12))
   ver('control: sim-004b y sim-006 aplicadas', a4.ok && a6.ok, (a4.err + a6.err).slice(0, 200))
   pg.alumno(d, AL)
   const uno = q => pg.uno(d, q)

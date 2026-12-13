@@ -56,6 +56,8 @@ const TO6 = await importa('lib/sim/v1/topes.mjs').catch(() => null)
 // orden 1-193 (P1, r4f): sim-006 en v15; aqui, sin sus bloques de contexto (como la herramienta en la rama)
 const { deEnsayoV15: deEnsayo } = await import('../montaje-v1.mjs')
 const S4B = conUidDelMontaje(lee('sql/sim-004b-contrato-v1.sql')), S6 = deEnsayo(lee('sql/sim-006-tope-de-pasos.sql'))
+// ronda 1 de la 1-338 (montaje): el servidor del Play local es el de sim-012 (segundo_plano), aplicada tras sim-006
+const S12 = deEnsayo(lee('sql/sim-012-segundo-plano.sql'))
 
 const u = k => `00000000-0000-4000-8000-${String(k).padStart(12, '0')}`
 const U = iso => Date.parse(iso) / 1000
@@ -79,7 +81,7 @@ try {
   // una base con sim-004b y sim-006, una sesion, su cliente y su avance; transporte doble con fallos a la carta
   async function sesion(d, sid, { reto = null, limites = null } = {}) {
     pg.base(d)
-    const a4 = pg.comoEjecutor(d, S4B), a6 = pg.comoEjecutor(d, S6)
+    const a4 = pg.comoEjecutor(d, S4B), a6 = ((r6, r12) => ({ ok: r6.ok && r12.ok, err: r6.err + r12.err }))(pg.comoEjecutor(d, S6), pg.comoEjecutor(d, S12))
     ver(`control (${d}): sim-004b y sim-006 aplicadas`, a4.ok && a6.ok, (a4.err + a6.err).slice(0, 200))
     pg.alumno(d, AL)
     const leeSesion = async id => { const t = pg.uno(d, `select row_to_json(s)::text from public.sim_sessions s where id = ${L(id)}`); return t ? JSON.parse(t) : null }
