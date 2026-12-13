@@ -147,10 +147,13 @@ try {
     const b = await pagina(sid, { irA: null, local, almacenSesion })
     const pb = b.refs.v1Ref.current
     const tras = b.ps().orders.map(o => [o.id, o.entry, o.dibujo ?? null])
-    oraculo('V1C14', 'B · tras recargar la pendiente se ve (1,095, sin su dibujo) aunque su abrir siga en la cola', tras.length === 1 && tras[0][1] === 1.095 && tras[0][2] === null && pb.cliente.pendientes().length === 1, tx({ tras, cola: pb.cliente.pendientes().length }))
+    // orden 1-344 (3): al arrancar, las ordenes heredadas en la cola se reenvian YA (el abrir repetido: el servidor devuelve su
+    // recibo); antes se quedaban en la cola hasta la siguiente accion del alumno
+    const colaResuelta = await (async () => { const t0 = Date.now(); while (Date.now() - t0 < 5000) { if (pb.cliente.pendientes().length === 0) return true; await asienta(20) } return false })()
+    oraculo('V1C14', 'B · tras recargar la pendiente se ve (1,095, sin su dibujo) y su abrir de la cola se resuelve solo al arrancar (1-344)', tras.length === 1 && tras[0][1] === 1.095 && tras[0][2] === null && colaResuelta, tx({ tras, cola: pb.cliente.pendientes().length }))
     enviados.length = 0
     await b.caja.valor.trading.cancelLimitOrder(tras[0]?.[0], 'EUR/USD'); await asentado(b, 200)
-    oraculo('V1C14', 'B · cancelarla resuelve la cola (el abrir repetido, sin otra pendiente) y la deja cancelada en el servidor', (await srv(sid)).length === 0 && b.ps().orders.length === 0 && pb.cliente.pendientes().length === 0 && tx(enviados) === tx([{ tipo: 'abrir', id: null }, { tipo: 'cancelar', id: tras[0]?.[0] }]), tx({ srv: await srv(sid), enviados, cola: pb.cliente.pendientes().length }))
+    oraculo('V1C14', 'B · cancelarla (la cola ya resuelta: solo sale el cancelar) la deja cancelada en el servidor, sin otra pendiente', (await srv(sid)).length === 0 && b.ps().orders.length === 0 && pb.cliente.pendientes().length === 0 && tx(enviados) === tx([{ tipo: 'cancelar', id: tras[0]?.[0] }]), tx({ srv: await srv(sid), enviados, cola: pb.cliente.pendientes().length }))
   }
 } finally { pg.cierra() }
 fin()
