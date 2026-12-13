@@ -15,6 +15,9 @@
  *   F · (ronda 3 de la 1-338) otra pestaña se queda la sesion (el testigo de esta deja de valer: la pestaña duplicada, que
  *       comparte cliente_id) con el Play a ∞: la confirmacion por detras recibe 409 sin_arrendamiento (usar_aqui) y el Play
  *       local SE PARA con «Esta sesión está abierta en otra pestaña.»; nunca el «Sin conexión» de G1 (la red esta bien)
+ *   G · (ronda 1 de la 1-338, montaje con sim-012) con la red BIEN y el Play a 60× durante 6 s (4 veces sinRespuestaMs): G1
+ *       no salta (el 429 de segundo_plano se reintenta y confirma). Distingue «sin red» de «429 + espera» (con sim-006 sola
+ *       salta: los 5 s de su barrera)
  * El Play es el local (fotogramas controlados: pruebas/play-controlado.mjs); la red se corta en el transporte (llama lanza,
  * como fetch sin conexion: ni comando ni estado contestan). G1 a 1,5 s y la confirmacion cada 200 ms para no esperar 30 s
  * (los parametros de creaPantallaV1; los de la pagina, 30 s y 2 s). Contra lib/servidor REAL y PostgreSQL desechable
@@ -28,7 +31,7 @@ const { titulo, ver, oraculo, fin, importa, fuente, asienta, escenario } = await
 const { hayPostgres } = await import('../pg-ensayo.mjs')
 const { montajeV1, L, conUidDelMontaje } = await import('../montaje-v1.mjs')
 const { cerrojoEnMemoria } = await import('../cerrojo-falso.mjs')
-const N = 11
+const N = 12
 const HOOK = await importa('components/useSesionV1.js').catch(() => null)
 if (!HOOK?.default) { for (let i = 0; i < N; i++) oraculo('V1C25', `caso ${i}: sin components/useSesionV1.js no se puede`, false, 'no esta'); fin() }
 const OR = await importa('lib/sim/v1/ordenes.js'), PA = await importa('lib/sim/v1/pantalla.js')
@@ -47,6 +50,8 @@ const VE = await importa('lib/servidor/velas.mjs')   // orden 1-179 (d): el graf
 // orden 1-193 (P1, r4f): sim-006 en v15; aqui, sin sus bloques de contexto (como la herramienta en la rama)
 const { deEnsayoV15: deEnsayo } = await import('../montaje-v1.mjs')
 const S4B = conUidDelMontaje(fuente('sql/sim-004b-contrato-v1.sql')), S6 = deEnsayo(fuente('sql/sim-006-tope-de-pasos.sql'))
+// ronda 1 de la 1-338 (montaje): el servidor del Play local es el de sim-012 (segundo_plano: 1 s entre dos, sin los 5 s de sim-006)
+const S12 = deEnsayo(fuente('sql/sim-012-segundo-plano.sql'))
 
 const u = k => `00000000-0000-4000-8000-${String(k).padStart(12, '0')}`
 const U = iso => Date.parse(iso) / 1000
@@ -76,8 +81,8 @@ try {
   pg.arranca()
   const d = 'x9'
   pg.base(d)
-  const a4 = pg.comoEjecutor(d, S4B), a6 = pg.comoEjecutor(d, S6)
-  ver('control: sim-004b y sim-006 aplicadas', a4.ok && a6.ok, (a4.err + a6.err).slice(0, 200))
+  const a4 = pg.comoEjecutor(d, S4B), a6 = pg.comoEjecutor(d, S6), a12 = pg.comoEjecutor(d, S12)
+  ver('control: sim-004b, sim-006 y sim-012 aplicadas', a4.ok && a6.ok && a12.ok && pg.uno(d, 'select (public.sim_tope_segundo_plano())::text') === '2400', (a4.err + a6.err + a12.err).slice(0, 300))
   pg.alumno(d, AL)
   const uno = q => pg.uno(d, q)
   const leeSesion = async id => { const t = uno(`select row_to_json(s)::text from public.sim_sessions s where id = ${L(id)}`); return t ? JSON.parse(t) : null }
@@ -259,6 +264,29 @@ try {
     oraculo('V1C25', 'F · otra pestaña con la sesion: el Play local se para (ni sonando ni en espera) con «Esta sesión está abierta en otra pestaña.»',
       !e.isPlaying && av.reproduciendo === false && av.esperaReanudar === false && avisos().includes(PA.MENSAJE.usar_aqui), tx(datos))
     oraculo('V1C25', 'F · y nunca el aviso de G1 «Sin conexión…» (la red esta bien)', !avisos().includes(PA.MENSAJE.sin_confirmar), tx(datos))
+    av.pausa(); av.cierra?.()
+  }
+  titulo('G · con la red bien G1 no salta (sim-012)')
+  {
+    const b = await pagina()
+    const pv = b.refs.v1Ref.current, e = b.motor()
+    e.speed = 60
+    const av = pv.avance({ engine: () => b.motor(), par: () => b.estado.activa })
+    vacia()
+    const nL = llamadas.length
+    const r0 = av.play({ lote: 1 })
+    let g1 = false
+    const t0 = Date.now()
+    while (Date.now() - t0 < 6000) {
+      raf.frame(1000 / 60 * 1.0000001); await Promise.resolve(); await dormir(1000 / 60)
+      if (av.esperaReanudar || avisos().includes(PA.MENSAJE.sin_confirmar)) g1 = true
+    }
+    const tras = llamadas.slice(nL), n200 = tras.filter(x => x.tipo === 'avanzar' && x.http === 200).length
+    const datos = { r0: r0?.conclusion, g1, sonando: e.isPlaying, confirmados: n200, r429: tras.filter(x => x.http === 429).map(x => x.motivo), avisos: avisos() }
+    console.log('    (informativo) G:', tx(datos))
+    const intentos = tras.filter(x => x.tipo === 'avanzar').length
+    ver('control G: la confirmacion por detras pidio avances (>= 2)', intentos >= 2, String(intentos))
+    oraculo('V1C25', 'G · red bien, Play a 60× 6 s: G1 no salta y el Play sigue sonando', !g1 && e.isPlaying, tx(datos))
     av.pausa(); av.cierra?.()
   }
   ver('control: la red se corto de verdad (llamadas que fallaron)', fallos > 0, String(fallos))
