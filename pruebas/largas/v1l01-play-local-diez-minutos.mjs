@@ -170,7 +170,7 @@ async function caso(L) {
   const gPlay = muestras.filter(x => x.g).length
   console.log(`    (informativo) ${L} ms: «guardando…» durante el Play ${gPlay} veces; en la pausa se enciende a los ${enciende ?? '—'} s; tras alcanzar: ${gTras ?? 'apagado'}`)
   if (L === 2000)
-    oraculo('V1L01', '2000 ms · «guardando…» (addenda 18:35): nunca con el Play sonando; al pausar con lo confirmado > 10 s por detras se enciende en ≤ 1 s, con su texto PENDIENTE-RAMON, sigue encendido hasta alcanzar y se apaga al alcanzar',
+    oraculo('V1L01', '2000 ms · «guardando…» (addenda 18:35): nunca con el Play sonando; al pausar con lo confirmado > 10 s por detras se enciende en ≤ 1 s, con su texto («Guardando…», de Ramon), sigue encendido hasta alcanzar y se apaga al alcanzar',
       gPlay === 0 && enciende != null && enciende <= 1 && gs.find(x => x.g)?.g === PA.MENSAJE.guardando && !apagaAntes && gTras === null && cursor() === visible, tx({ gPlay, enciende, apagaAntes, gTras, alcanza }))
   else
     oraculo('V1L01', `${L} ms · «guardando…» (addenda 18:35): nunca se enciende (lo confirmado va < 10 s por detras y alcanza en ≤ 10 s)`, gPlay === 0 && enciende === null && gTras === null, tx({ gPlay, enciende, gTras, alcanza }))

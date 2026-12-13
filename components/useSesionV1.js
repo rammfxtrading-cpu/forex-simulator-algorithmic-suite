@@ -13,7 +13,7 @@ import { modoV1 } from '../lib/sim/v1/bandera'
 import { creaPantallaV1, llamaConFetch, lineasDeOrdenes } from '../lib/sim/v1/pantalla'
 import { tradesDeSesion } from '../lib/tradesEstables'
 import { porColumnas } from '../lib/paginado'
-import { avisa } from '../lib/sim/avisos'
+import { avisa, quitaTexto } from '../lib/sim/avisos'
 
 // un trade de sim_trades como lo pinta la pagina (la misma forma que la carga de _SessionInner)
 export const deFila = t => ({ id: t.id, pair: t.pair, side: t.side, entry: t.entry_price, exit: t.exit_price, lots: t.lots, sl: t.sl_price, tp: t.tp_price,
@@ -39,7 +39,7 @@ export default function useSesionV1({ id, session, pairState, balanceRef, setBal
   if (!activo && v1Ref.current) { v1Ref.current = null; de.current = null }
   if (activo && de.current !== id) {
     const p = puertos ?? puertosNavegador(id)
-    v1Ref.current = creaPantallaV1({ sessionId: id, sesion: session, usuario: session.user_id, pairState, ...p, avisa,
+    v1Ref.current = creaPantallaV1({ sessionId: id, sesion: session, usuario: session.user_id, pairState, ...p, avisa, quitaAviso: quitaTexto,
       alSaldo: n => { if (n == null) return; balanceRef.current = n; setBalance(n) },
       // orden 1-127 (4): con cada cambio, las lineas de las pendientes de cada par en su grafico, como hoy; orden 1-129 B3: solo
       // las de confirmLimitOrder (pv.conLineas), no las del OrderModal (hoy no dibuja lineas de precio)

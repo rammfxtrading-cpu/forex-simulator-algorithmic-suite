@@ -131,7 +131,7 @@ try {
       res[`v1|${L}`] = await caso('v1', g, L, async () => (await m.fila())?.estado?.reloj?.cursor ?? null)
       const motivos = m.llamadas.filter(l => l.ruta === '/api/sim/comando').map(l => l.tipo)
       for (const x of res[`v1|${L}`]) oraculo(`${x.vel} · ${L} ms · tras la pausa, lo confirmado (segundo_plano, por detras) llega al minuto visible`, x.confirmadoAlcanza === true, `faltan ${x.atras} min`)
-      const avisos = await g.E(`[...document.querySelectorAll('div')].filter(x=>/No se ha podido|otra pestaña|tardando|PENDIENTE-RAMON|corregido|no confirma/.test(x.innerText||'')&&x.children.length===0).map(x=>x.innerText.slice(0,80))`)
+      const avisos = await g.E(`[...document.querySelectorAll('div')].filter(x=>/No se ha podido|otra pestaña|tardando|PENDIENTE-RAMON|corregido|no confirma|Hemos vuelto|Sin conexión/.test(x.innerText||'')&&x.children.length===0).map(x=>x.innerText.slice(0,80))`)
       console.log(`    (informativo) v1 · ${L} ms · avisos en pantalla: ${JSON.stringify(avisos)} · /api/sim/comando: ${m.llamadas.filter(l => l.ruta === '/api/sim/comando').length} · estado: ${m.llamadas.filter(l => l.ruta === '/api/sim/estado').length} · trozos: ${m.llamadas.filter(l => l.ruta === '/api/sim/trozos').length}`)
       oraculo(`${L} ms · v1 sin ningun aviso en pantalla (ni «No se ha podido…», ni divergencia, ni G1)`, avisos.length === 0, JSON.stringify(avisos))
       try { g.cierraPagina() } catch {}
