@@ -8,6 +8,10 @@
  *       provisional, y la pantalla = el servidor (la posicion con su SL, ningun trade).
  *       Rojo previo: el Worker envuelto que NO muta compara (D1 no ve la divergencia): el aviso y la parada en rojo; el
  *       tercero (pantalla = servidor) es el estado final, que tambien cuadra sin D1 (no discrimina: va como comprobacion)
+ *   B · (1-344, B2 → (a)) el modal del reto solo con lo que diga el servidor: reto 2F, BUY 6 lotes en la vela 5, el precio baja
+ *       en la 10 (breach diario). Sin confirmacion por detras (cadenciaMs lejos), el provisional ve el breach y el Play se
+ *       para; en NINGUNA vela se ve el modal de fallo con el cursor confirmado antes del breach; y al final el modal SI esta
+ *       (el servidor lo confirmo: el cursor en el breach). Rojo previo: el codigo de antes abre el modal con el provisional
  *   C · control negativo y B3 (ronda 4): el mismo mercado con el Worker SIN envolver y la confirmacion por detras cada 200 ms,
  *       el SL REAL en la vela 10: ningun aviso de D1, y despues de que una confirmacion por detras pase la vela del SL (sin
  *       pausar), la lista de trades de la pantalla tiene el cierre (no desaparece al recalcular el provisional)
@@ -22,7 +26,7 @@ const { titulo, ver, oraculo, fin, importa, fuente, asienta, escenario } = await
 const { hayPostgres } = await import('../pg-ensayo.mjs')
 const { montajeV1, L, conUidDelMontaje } = await import('../montaje-v1.mjs')
 const { cerrojoEnMemoria } = await import('../cerrojo-falso.mjs')
-const N = 5
+const N = 7
 const HOOK = await importa('components/useSesionV1.js').catch(() => null), CRV = await importa('lib/sim/v1/crear.js').catch(() => null)
 if (!HOOK?.default || !CRV?.creaSesionV1) { for (let i = 0; i < N; i++) oraculo('V1C26', `caso ${i}: sin components/useSesionV1.js ni lib/sim/v1/crear.js no se puede`, false, 'no esta'); fin() }
 if (!hayPostgres()) { ver('PostgreSQL 17 local: NO hay', false); fin() }
@@ -211,6 +215,38 @@ try {
       oraculo('V1C26', 'A · D1: el Play SE PARA SOLO (sin pausa del alumno) y lo visible queda en el cursor confirmado, sin provisional', !e.isPlaying && e.currentTime === pv.cursor() && av.provisional === null, tx(datos))
       oraculo('V1C26', 'A · D1: la pantalla = el servidor (la compra con su SL de 1,085 abierta, ningun trade)', ig.ok && ps2.positions.length === 1 && ps2.positions[0].sl === 1.085 && ps2.trades.length === 0, tx(datos))
     } finally { c.fin(); av.pausa(); av.cierra?.() }
+  }
+
+  titulo('B · el modal del reto solo con lo que diga el servidor (1-344: B2 → (a))')
+  {
+    const SB = u(7002)
+    ver('control: reto 2F creado (B)', (await B1.llama('/api/sim/crear', { cuerpo: { session_id: SB, command_id: nuevoId(), epoca: 1, name: 'B', pair: 'EUR/USD', timeframe: 'H1', date_from: '2025-01-06', date_to: '2025-12-31', capital: '100000', challenge_type: '2F' } })).http === 201)
+    cierraPestanas(B1)
+    const b = await pagina(B1, SB, { cadenciaMs: 600000 })
+    const pv = b.refs.v1Ref.current, av = avance(b), e = b.motor()
+    await av.irA(m(5)); await av.alto()
+    await pv.envia(OR.comandoAbrir({ pair: 'EUR/USD', side: 'BUY', lots: 6, cursor: pv.cursor() }), { entry: 1.1, openTime: m(5) })
+    await asentado(b)
+    B1.uno('update public.sim_alumnos set siguiente_avance_desde = null, segundo_plano_desde = null')
+    const fotos = []
+    const foto = async () => { await PC.provisionalAlDia(av, e); await b.repinta(); fotos.push({ v: (e.currentTime - M0) / 60, c: (pv.cursor() - M0) / 60, modal: b.caja.valor.reto.challengeModal ?? null }) }
+    const r0 = av.play({ lote: 10 })
+    await raf.hasta(e, m(30), { cadaVela: foto })
+    // el Play se paro solo en el final provisional; lo que pase despues (la confirmacion) se mira unos instantes
+    for (let i = 0; i < 40; i++) { await foto(); await dormir(25) }
+    const t0 = Date.now(); while (Date.now() - t0 < 3000 && b.caja.valor.reto.challengeModal == null) { await asienta(40); await b.repinta() }
+    await foto()
+    // la vela del breach la fija el mercado de la prueba (1,09 desde la 10); el servidor, si confirma, lo guarda ahi
+    const tB = 10
+    const enBase = Number(B1.uno(`select count(*) from public.sim_trades where session_id = ${L(SB)}`))
+    const antes = fotos.filter(f => f.modal === 'failed' && f.c < tB)
+    const ultima = fotos.at(-1)
+    const datos = { r0: r0?.conclusion, tB, enBase, sonando: e.isPlaying, primeraConModal: fotos.find(f => f.modal === 'failed') ?? null, antes: antes.slice(0, 3), ultima, n: fotos.length }
+    console.log('    (informativo) B:', tx(datos))
+    ver('control B: el Play se paro solo en la vela del breach (el provisional lo vio)', !e.isPlaying && fotos.some(f => f.v === tB), tx(datos))
+    oraculo('V1C26', 'B · en ninguna vela el modal de fallo con lo confirmado aun antes del breach (no se enseña un «suspendido» que el servidor no ha dicho)', antes.length === 0, tx(datos))
+    oraculo('V1C26', 'B · al final el modal de fallo SI esta, con el cursor confirmado en el breach y el cierre en la base (lo dijo el servidor)', ultima?.modal === 'failed' && ultima.c >= tB && enBase >= 1, tx(datos))
+    av.cierra?.()
   }
 
   titulo('C · sin divergencia (control negativo) y el cierre confirmado por detras se queda en la lista (ronda 4, B3)')
