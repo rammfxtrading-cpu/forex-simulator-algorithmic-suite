@@ -9,6 +9,9 @@
  *   C · igual, pero el alumno pulsa Pausa durante la espera: al volver la red, lo confirmado alcanza y el Play NO se reanuda
  *       (el aviso se quita al cancelar: ya no seria verdad)
  *   D · igual, pero el alumno pone una orden (BUY a mercado) durante la espera: el Play NO se reanuda
+ *   E · (orden 1-338) mientras G1 esta en espera el UNICO aviso es el de G1: ningun «No se ha podido confirmar el avance.»
+ *       nuevo, por muchas confirmaciones que fallen; y el control: antes de G1 (el Play sonando, la red ya caida) un fallo
+ *       suelto se sigue avisando como siempre
  * El Play es el local (fotogramas controlados: pruebas/play-controlado.mjs); la red se corta en el transporte (llama lanza,
  * como fetch sin conexion: ni comando ni estado contestan). G1 a 1,5 s y la confirmacion cada 200 ms para no esperar 30 s
  * (los parametros de creaPantallaV1; los de la pagina, 30 s y 2 s). Contra lib/servidor REAL y PostgreSQL desechable
@@ -22,7 +25,7 @@ const { titulo, ver, oraculo, fin, importa, fuente, asienta, escenario } = await
 const { hayPostgres } = await import('../pg-ensayo.mjs')
 const { montajeV1, L, conUidDelMontaje } = await import('../montaje-v1.mjs')
 const { cerrojoEnMemoria } = await import('../cerrojo-falso.mjs')
-const N = 7
+const N = 9
 const HOOK = await importa('components/useSesionV1.js').catch(() => null)
 if (!HOOK?.default) { for (let i = 0; i < N; i++) oraculo('V1C25', `caso ${i}: sin components/useSesionV1.js no se puede`, false, 'no esta'); fin() }
 const OR = await importa('lib/sim/v1/ordenes.js'), PA = await importa('lib/sim/v1/pantalla.js')
@@ -192,6 +195,40 @@ try {
     oraculo('V1C25', 'D · una orden (BUY a mercado) durante la espera de G1: la espera se cancela y al volver la red el Play NO se reanuda',
       antes.espera === true && tras.espera === false && !t.sono && !e.isPlaying && av.esperaReanudar === false, tx(datos))
     av.cierra?.()
+  }
+
+  titulo('E · durante la espera de G1 no se repite el aviso del avance (1-338)')
+  {
+    const b = await pagina()
+    // cada aviso NUEVO (el ultimo de la lista cambia de id), con si G1 estaba en espera en ese momento
+    // la espera EMPIEZA cuando sale el aviso de G1 (no cuando la prueba recibe el avance: el aviso repetido llega antes)
+    const nuevos = []; let ultimoId = null, avE = null, vistoG1 = false
+    const oye = lista => {
+      const u = lista.at(-1)
+      if (!u || u.id === ultimoId) return
+      ultimoId = u.id
+      nuevos.push({ texto: u.texto, fase: !vistoG1 ? 'antes' : (!avE || avE.esperaReanudar) ? 'espera' : 'despues' })
+      if (u.texto === PA.MENSAJE.sin_confirmar) vistoG1 = true
+    }
+    globalThis.__simAvisos.oyentes.add(oye)
+    try {
+      const { av, pv, e } = await hastaG1(b, 60, 20)
+      avE = av
+      // la red sigue caida 3 s en la espera: unas 15 confirmaciones (cada 200 ms) que fallan
+      const f0 = fallos
+      await dormir(3000)
+      const fallosEnEspera = fallos - f0
+      const t = await trasVolver(av, pv, e)
+      const avance = PA.MENSAJE.avance
+      const enEspera = nuevos.filter(a => a.fase === 'espera' && a.texto === avance).length
+      const antesDeG1 = nuevos.filter(a => a.fase === 'antes' && a.texto === avance).length
+      const datos = { fallosEnEspera, enEspera, antesDeG1, sono: t.sono, nuevos: nuevos.slice(0, 12) }
+      console.log('    (informativo) E:', tx(datos))
+      ver('control E: en la espera fallaron confirmaciones de verdad', fallosEnEspera >= 3, String(fallosEnEspera))
+      oraculo('V1C25', 'E · en la espera de G1 ningun aviso nuevo «No se ha podido confirmar el avance.» (el unico, el de G1)', enEspera === 0, tx(datos))
+      oraculo('V1C25', 'E · antes de G1 (Play sonando, red caida) un fallo suelto se sigue avisando', antesDeG1 >= 1, tx(datos))
+      av.pausa(); av.cierra?.()
+    } finally { globalThis.__simAvisos.oyentes.delete(oye) }
   }
   ver('control: la red se corto de verdad (llamadas que fallaron)', fallos > 0, String(fallos))
 } finally { pg.cierra() }
