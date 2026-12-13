@@ -12,6 +12,9 @@
  *   E · (orden 1-338) mientras G1 esta en espera el UNICO aviso es el de G1: ningun «No se ha podido confirmar el avance.»
  *       nuevo, por muchas confirmaciones que fallen; y el control: antes de G1 (el Play sonando, la red ya caida) un fallo
  *       suelto se sigue avisando como siempre
+ *   F · (ronda 3 de la 1-338) otra pestaña se queda la sesion (el testigo de esta deja de valer: la pestaña duplicada, que
+ *       comparte cliente_id) con el Play a ∞: la confirmacion por detras recibe 409 sin_arrendamiento (usar_aqui) y el Play
+ *       local SE PARA con «Esta sesión está abierta en otra pestaña.»; nunca el «Sin conexión» de G1 (la red esta bien)
  * El Play es el local (fotogramas controlados: pruebas/play-controlado.mjs); la red se corta en el transporte (llama lanza,
  * como fetch sin conexion: ni comando ni estado contestan). G1 a 1,5 s y la confirmacion cada 200 ms para no esperar 30 s
  * (los parametros de creaPantallaV1; los de la pagina, 30 s y 2 s). Contra lib/servidor REAL y PostgreSQL desechable
@@ -25,7 +28,7 @@ const { titulo, ver, oraculo, fin, importa, fuente, asienta, escenario } = await
 const { hayPostgres } = await import('../pg-ensayo.mjs')
 const { montajeV1, L, conUidDelMontaje } = await import('../montaje-v1.mjs')
 const { cerrojoEnMemoria } = await import('../cerrojo-falso.mjs')
-const N = 9
+const N = 11
 const HOOK = await importa('components/useSesionV1.js').catch(() => null)
 if (!HOOK?.default) { for (let i = 0; i < N; i++) oraculo('V1C25', `caso ${i}: sin components/useSesionV1.js no se puede`, false, 'no esta'); fin() }
 const OR = await importa('lib/sim/v1/ordenes.js'), PA = await importa('lib/sim/v1/pantalla.js')
@@ -90,18 +93,19 @@ try {
     if (r.http === 429 && r.cuerpo?.motivo === 'demasiados_avances') uno('update public.sim_alumnos set siguiente_avance_desde = null')
     return { http: r.http, cuerpo: r.cuerpo }
   }
-  let ultimaCreacion = null
+  let ultimaCreacion = null, sesionWeb = null, ultimoSid = null
   const crea = async sid => (ultimaCreacion = await llama('/api/sim/crear', { cuerpo: { session_id: sid, command_id: nuevoId(), epoca: 1, name: 'S', pair: 'EUR/USD', timeframe: 'M1', date_from: '2025-01-06', date_to: '2025-12-31', capital: '100000', challenge_type: null } })).http === 201
   const cierraPestanas = () => uno("update public.sim_arrendamientos set hasta = now() - interval '1 minute'")
   let nS = 9100
   async function pagina() {
     const sid = u(++nS)
     const creada = await crea(sid)
+    ultimoSid = sid
     ver(`control: practica creada (${sid.slice(-4)})`, creada, tx(ultimaCreacion))
     if (!creada) fin()
     cierraPestanas()
     process.env.NEXT_PUBLIC_SIM_V1_PANTALLA = 'encendido'
-    const b = await banco({ sesion: await leeSesion(sid), userId: AL, espia, v1: { puertos: { llama, nuevoId, cadenciaMs: 200, sinRespuestaMs: 1500, local: web(), almacenSesion: web(), plazoMs: 5000, leeTrades: async () => [], buscaHija: async () => null } } })
+    const b = await banco({ sesion: await leeSesion(sid), userId: AL, espia, v1: { puertos: { llama, nuevoId, cadenciaMs: 200, sinRespuestaMs: 1500, local: web(), almacenSesion: (sesionWeb = web()), plazoMs: 5000, leeTrades: async () => [], buscaHija: async () => null } } })
     for (let k = 0; k < 50 && !b.ps()?.ready; k++) { await asienta(20); await b.repinta() }
     await b.refs.v1Ref.current?.arranca()
     await b.repinta()
@@ -229,6 +233,33 @@ try {
       oraculo('V1C25', 'E · antes de G1 (Play sonando, red caida) un fallo suelto se sigue avisando', antesDeG1 >= 1, tx(datos))
       av.pausa(); av.cierra?.()
     } finally { globalThis.__simAvisos.oyentes.delete(oye) }
+  }
+  titulo('F · otra pestaña se queda la sesion con el Play sonando: se para y lo dice (no G1)')
+  {
+    const b = await pagina()
+    const pv = b.refs.v1Ref.current, e = b.motor()
+    e.speed = 60
+    const av = pv.avance({ engine: () => b.motor(), par: () => b.estado.activa })
+    vacia()
+    const r0 = av.play({ lote: 1 })
+    // unas velas con el testigo bueno; despues el testigo de ESTA pestaña deja de valer (otra se lo ha quedado)
+    for (let i = 0; i < 10; i++) { raf.frame(1000 / 60 * 1.0000001); await Promise.resolve(); await dormir(1000 / 60) }
+    // la clave del testigo es la de lib/sim/v1/cliente.js (kTestigo); el control: habia uno que pisar
+    const k = `sim-v1/testigo/${ultimoSid}`
+    ver('control F: esta pestaña tenia testigo', typeof sesionWeb.getItem(k) === 'string', String(sesionWeb.getItem(k)).slice(0, 8))
+    const nL = llamadas.length
+    sesionWeb.setItem(k, 'f'.repeat(64))   // bien formado (comando.mjs: 64 hex), pero no es el de la fila
+    const t0 = Date.now()
+    while (Date.now() - t0 < 4000 && (e.isPlaying || av.esperaReanudar)) { raf.frame(1000 / 60 * 1.0000001); await Promise.resolve(); await dormir(1000 / 60) }
+    for (let i = 0; i < 20; i++) { raf.frame(50); await dormir(50) }
+    const tras = llamadas.slice(nL)
+    const datos = { r0: r0?.conclusion, sonando: e.isPlaying, reproduciendo: av.reproduciendo, espera: av.esperaReanudar, avisos: avisos(), tras: tras.slice(0, 6), ms: Date.now() - t0 }
+    console.log('    (informativo) F:', tx(datos))
+    ver('control F: el servidor rechazo una confirmacion por el arrendamiento', tras.some(x => x.http === 409 && x.motivo === 'sin_arrendamiento'), tx(tras.slice(0, 6)))
+    oraculo('V1C25', 'F · otra pestaña con la sesion: el Play local se para (ni sonando ni en espera) con «Esta sesión está abierta en otra pestaña.»',
+      !e.isPlaying && av.reproduciendo === false && av.esperaReanudar === false && avisos().includes(PA.MENSAJE.usar_aqui), tx(datos))
+    oraculo('V1C25', 'F · y nunca el aviso de G1 «Sin conexión…» (la red esta bien)', !avisos().includes(PA.MENSAJE.sin_confirmar), tx(datos))
+    av.pausa(); av.cierra?.()
   }
   ver('control: la red se corto de verdad (llamadas que fallaron)', fallos > 0, String(fallos))
 } finally { pg.cierra() }
