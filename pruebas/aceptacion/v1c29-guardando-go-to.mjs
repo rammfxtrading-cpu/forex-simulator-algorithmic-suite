@@ -6,7 +6,7 @@
  *       Go to, con su texto; encendido en todas las muestras hasta que lo confirmado alcanza lo visible; apagado ≤ 500 ms
  *       despues de alcanzar
  *   B · Go to de 1 dia mas (un tramo): lo mismo (cualquier salto que deje lo confirmado por detras). Hasta el jueves 9-ene:
- *       el mercado del banco no tiene trozo del 10-ene (19:25, medido: el servidor se detiene en la frontera con
+ *       el mercado del banco no tiene trozo del 10-ene (13-dic, medido: el servidor se detiene en la frontera con
  *       «no_valorable · sin trozo» y el cliente repite el avanzar sin avanzar; anotado para el CTO, no es de esta prueba)
  * Banco de V1C28 (montaje-v1 + sim-004b + sim-006 + sim-012, lib/servidor real).
  */
@@ -115,7 +115,7 @@ try {
 
 
   // una sola sesion (A y luego B desde donde quedo A). Con una segunda sesion y pagina, la pantalla arranco con el cursor
-  // de la primera (19:19; SIN INVESTIGAR, no es de esta orden: a la lista de Astra como pregunta)
+  // de la primera (13-dic; SIN INVESTIGAR, no es de esta orden: a la lista de Astra como pregunta)
   const sid = await nueva()
   const b = await pagina(sid, { local: web(), sesion: web() })
   const pv = b.refs.v1Ref.current, e = b.motor()
