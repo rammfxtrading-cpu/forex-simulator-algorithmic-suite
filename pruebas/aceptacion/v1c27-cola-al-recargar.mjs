@@ -14,7 +14,7 @@ const { titulo, ver, oraculo, fin, importa, fuente, asienta, escenario } = await
 const { hayPostgres } = await import('../pg-ensayo.mjs')
 const { montajeV1, L, conUidDelMontaje } = await import('../montaje-v1.mjs')
 const { cerrojoEnMemoria } = await import('../cerrojo-falso.mjs')
-const N = 3
+const N = 4
 const HOOK = await importa('components/useSesionV1.js').catch(() => null)
 if (!HOOK?.default) { for (let i = 0; i < N; i++) oraculo('V1C27', `caso ${i}: sin components/useSesionV1.js no se puede`, false, 'no esta'); fin() }
 const OR = await importa('lib/sim/v1/ordenes.js'), PA = await importa('lib/sim/v1/pantalla.js')
@@ -173,6 +173,7 @@ try {
     console.log('    (informativo) A:', tx(datos))
     oraculo('V1C27', 'A · al final, UNA posicion en la base (la de la cola; la segunda pulsacion no se sumo)', base === 1, tx(datos))
     oraculo('V1C27', 'A · la segunda BUY no salio mientras la de la cola no estaba resuelta, y el alumno lo vio (el aviso de la orden pendiente al pulsar)', r2?.conclusion !== 'confirmado' && typeof PA.MENSAJE.cola_pendiente === 'string' && avisosAlPulsar.includes(PA.MENSAJE.cola_pendiente), tx(datos))
+    oraculo('V1C27', 'T · el texto de la orden pendiente, literal (Ramon, 13-dic 19:20, orden 1-346)', PA.MENSAJE.cola_pendiente === 'Se está guardando una orden que hiciste antes de recargar. Espera a que aparezca.', PA.MENSAJE.cola_pendiente)
     oraculo('V1C27', 'A · la pantalla enseña la posicion de la cola (la misma que la base)', ps.positions.length === 1, tx(datos))
   }
 } finally { pg.cierra() }
