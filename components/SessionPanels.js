@@ -98,7 +98,8 @@ export default function SessionPanels({showPos,setShowPos,openPositions,closePos
                     <td style={s.td}>{t.rrReal}R</td>
                     {conComision&&<td style={s.td}>{fmtCom(t.comision)}</td>}
                     <td style={{...s.td,color:pnlColor(t.pnl),fontWeight:700}}>{fmtPnl(t.pnl)}</td>
-                    <td style={{...s.td,color:t.result==='WIN'?'#1E90FF':t.result==='LOSS'?'#ef5350':'#a0b8d0',fontWeight:700}}>{t.result}</td>
+                    {/* ORDEN 1-354 (H6): la fila calculada en el navegador (provisional) lo dice hasta que el servidor la confirme. PENDIENTE-RAMON */}
+                    {t.provisional?<td style={{...s.td,color:'#a0b8d0',fontStyle:'italic'}}>Pendiente de confirmar</td>:<td style={{...s.td,color:t.result==='WIN'?'#1E90FF':t.result==='LOSS'?'#ef5350':'#a0b8d0',fontWeight:700}}>{t.result}</td>}
                     <td style={{...s.td,color:'rgba(255,255,255,0.5)',fontSize:9}}>{fmtTs(t.openTime)}</td>
                     <td style={{...s.td,color:'rgba(255,255,255,0.5)',fontSize:9}}>{fmtTs(t.closeTime)}</td>
                     <td style={{...s.td,color:'rgba(255,255,255,0.6)',fontSize:9,maxWidth:120,overflow:'hidden',textOverflow:'ellipsis'}}>{t.note||'—'}</td>

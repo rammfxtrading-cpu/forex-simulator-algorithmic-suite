@@ -129,6 +129,13 @@ try {
   await ar.paso(); const pulsada=rec.motor().currentTime;
   const orden2=await rv.envia(OR.comandoAbrir({pair:'EUR/USD',side:'BUY',lots:1,cursor:rv.cursor()}),{entry:1.1,openTime:pulsada});
   console.log('COLA-AVANCE-Y-NUEVA-ORDEN',tx({pendiente:pendiente.conclusion,antes,pulsada,resultado:orden2.conclusion,visible:rec.motor().currentTime,cursor:rv.cursor(),posiciones:(await leeSesion(sid)).estado.posiciones}));
+  // ORDEN 1-354 (H7): el avance heredado se resuelve ANTES de la orden; como movio la vela, la orden no sale y se pide
+  // reconfirmarla (texto PENDIENTE-RAMON); el segundo intento, ya con la vela nueva a la vista, si sale
+  const posTrasH7=(await leeSesion(sid)).estado.posiciones.length;
+  const avisosH7=(await importa('lib/sim/avisos.js')).avisos().map(a=>a.texto);
+  oraculo('PL2-H7','Con un avance de antes de recargar en la cola, la orden nueva no sale en otra vela: se pide reconfirmarla',orden2.conclusion==='reconfirmar'&&posTrasH7===1&&avisosH7.includes('El precio ha cambiado. Revisa la orden y confírmala de nuevo.'),tx({c:orden2.conclusion,posTrasH7,avisos:avisosH7.slice(-3)}));
+  const orden3=await rv.envia(OR.comandoAbrir({pair:'EUR/USD',side:'BUY',lots:1,cursor:rv.cursor()}),{entry:1.1,openTime:rv.cursor()});
+  oraculo('PL2-H7','Al volver a confirmarla, la orden sale (no queda bloqueada)',orden3.conclusion==='confirmado'&&(await leeSesion(sid)).estado.posiciones.length===2,tx({c:orden3.conclusion}));
   ar.cierra();
   const ar2=rv.avance({engine:()=>rec.motor(),par:()=>rec.estado.activa});
   stores.sesion.setItem(`sim-v1/testigo/${sid}`,'f'.repeat(64));

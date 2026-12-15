@@ -132,7 +132,8 @@
   "v1c29-guardando-go-to": 4,
   "astra-pl1-g3-y-frontera": 4,
   "astra-pl1-hueco-auxiliar": 7,
-  "astra-pl1-cola-recuperada": 2,
+  "astra-pl1-cola-recuperada": 4,
   "astra-pl1-recarga-sin-evento": 1,
-  "astra-pl1-modal-servidor-lento": 7
+  "astra-pl1-modal-servidor-lento": 7,
+  "pl2-h6-fila-provisional": 2
 }
