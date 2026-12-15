@@ -62,9 +62,12 @@ mal=""
 #   v1c22..v1c29 (1-329..1-346)  FR y Play local: contra c470c8f mueren por importacion (ERR_MODULE_NOT_FOUND de
 #                                lib/motor/binario.mjs, H8 de PLAYLOCAL1): no es una reproduccion. Su rojo semantico, con el
 #                                arnes de hoy: previo-fr.log, previo-fl01.log y mut-*.log de revisiones-suite/2026-12-13-astra-play-local/evidencias/
+#   ic01, od01 (H8, 1-354)       contra c470c8f mueren por importacion (lib/mercado/ficheros.mjs, lib/motor/binario.mjs): hasta
+#                                hoy contaban como «reproduce». SIN contraste semantico acreditado: pendiente de elegir una
+#                                version anterior compatible (dicho en el informe 1-354)
 #   astra-pl1-* (1-354)          los casos de Astra de PLAYLOCAL1 (+ PL2-H3): rojo semantico contra 2291e8e
 #                                (revisiones-suite/2026-12-15-play-local-r2/contra-2291e8e.log)
-NO_CONTRA_AUDITADO="af01-advance-end-timestamp srk01-clave-servidor v1c01-cliente-comandos v1c02-vista-y-ordenes v1c03-ocultos-breach-reto v1c04-step-play-goto v1c05-pantalla-v1 v1c07-como-hoy v1c08-spread-a-la-vista v1c09-lote-pausa-autopausa v1c10-comision-y-pausa v1c11-ack-sin-relectura v1c12-aperturas-solapadas v1c13-huecos-r2 v1c14-huerfana-visible v1c15-rango-publicado v1c16-grafico-del-mercado-v1 cv02-una-carga-sin-espera-infinita v1c17-psimm2 v1c18-psimm3 v1c19-huella-generativa cv04-contexto-v0-rechazo v1c20-huella-sobre cv05-contexto-v1 pg01-sin-huerfanos pg02-barrido-huerfanos cv06-contexto-generativa cv07-frontera-contexto p1112-textos-crear-y-version v1c22-arreglo-fr v1c23-trozos-del-motor v1c24-igualdad-navegador v1c25-g1-reanuda v1c26-d1 v1c27-cola-al-recargar v1c28-perdida-al-recargar v1c29-guardando-go-to astra-pl1-g3-y-frontera astra-pl1-hueco-auxiliar astra-pl1-cola-recuperada"
+NO_CONTRA_AUDITADO="af01-advance-end-timestamp srk01-clave-servidor v1c01-cliente-comandos v1c02-vista-y-ordenes v1c03-ocultos-breach-reto v1c04-step-play-goto v1c05-pantalla-v1 v1c07-como-hoy v1c08-spread-a-la-vista v1c09-lote-pausa-autopausa v1c10-comision-y-pausa v1c11-ack-sin-relectura v1c12-aperturas-solapadas v1c13-huecos-r2 v1c14-huerfana-visible v1c15-rango-publicado v1c16-grafico-del-mercado-v1 cv02-una-carga-sin-espera-infinita v1c17-psimm2 v1c18-psimm3 v1c19-huella-generativa cv04-contexto-v0-rechazo v1c20-huella-sobre cv05-contexto-v1 pg01-sin-huerfanos pg02-barrido-huerfanos cv06-contexto-generativa cv07-frontera-contexto p1112-textos-crear-y-version v1c22-arreglo-fr v1c23-trozos-del-motor v1c24-igualdad-navegador v1c25-g1-reanuda v1c26-d1 v1c27-cola-al-recargar v1c28-perdida-al-recargar v1c29-guardando-go-to astra-pl1-g3-y-frontera astra-pl1-hueco-auxiliar astra-pl1-cola-recuperada ic01-importar-csv od01-orden-del-dibujo"
 fuera=0
 echo "contra $AUDITADO:"
 for f in pruebas/historicas/*.mjs pruebas/aceptacion/*.mjs; do
@@ -79,7 +82,8 @@ for f in pruebas/historicas/*.mjs pruebas/aceptacion/*.mjs; do
   # Reproduce solo con el resultado estructurado de lib.mjs fin(): al menos un oraculo en ROJO, 0 controles rotos y ningun
   # fallo de montaje en la salida
   if [ "$cod" = 1 ]; then
-    if grep -q 'ERR_MODULE_NOT_FOUND\|FALLO DE LA PRUEBA\|Cannot find module\|SyntaxError' "$UNA" || ! grep -Eq '^[1-9][0-9]* en rojo · [0-9]+ en verde · 0 controles rotos' "$UNA"; then cod=4; fi
+    # (el texto de un error no vale como señal: el codigo auditado puede imprimir uno como parte de su rojo, md03)
+    if ! grep -Eq '^[1-9][0-9]* en rojo · [0-9]+ en verde · 0 controles rotos' "$UNA"; then cod=4; fi
   fi
   case $cod in
     1) echo "  🔴 $nombre   reproduce" ;;
