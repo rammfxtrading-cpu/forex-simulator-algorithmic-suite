@@ -66,9 +66,19 @@ for f in pruebas/historicas/*.mjs pruebas/aceptacion/*.mjs; do
   nombre="$(basename "$(dirname "$f")")/$(basename "$f" .mjs)"
   case " $NO_CONTRA_AUDITADO " in *" $(basename "$f" .mjs) "*) [ "$(basename "$(dirname "$f")")" = aceptacion ] && { echo "  ⚪ $nombre   fuera del contraste (declarada en historicas.sh: no puede correr contra $AUDITADO)"; fuera=$((fuera + 1)); continue; } ;; esac
   printf '\n######## %s\n' "$nombre" >> "$LOG"
-  env -i PATH="$PATH" HOME="$HOME" TZ="Europe/Madrid" NODE_OPTIONS="$NODE_OPTS_RED" PRUEBAS_AISLADO="$AISLA_MODO" perl -e 'alarm shift; exec @ARGV' 300 $AISLA $NODO "$f" < /dev/null >> "$LOG" 2>&1
-  case $? in
+  UNA=.pruebas/una.log
+  env -i PATH="$PATH" HOME="$HOME" TZ="Europe/Madrid" NODE_OPTIONS="$NODE_OPTS_RED" PRUEBAS_AISLADO="$AISLA_MODO" perl -e 'alarm shift; exec @ARGV' 300 $AISLA $NODO "$f" < /dev/null > "$UNA" 2>&1
+  cod=$?
+  cat "$UNA" >> "$LOG"
+  # ORDEN 1-354 (H8, PLAYLOCAL1): un codigo 1 NO basta (una importacion fallida o una excepcion de Node tambien salen con 1).
+  # Reproduce solo con el resultado estructurado de lib.mjs fin(): al menos un oraculo en ROJO, 0 controles rotos y ningun
+  # fallo de montaje en la salida
+  if [ "$cod" = 1 ]; then
+    if grep -q 'ERR_MODULE_NOT_FOUND\|FALLO DE LA PRUEBA\|Cannot find module\|SyntaxError' "$UNA" || ! grep -Eq '^[1-9][0-9]* en rojo · [0-9]+ en verde · 0 controles rotos' "$UNA"; then cod=4; fi
+  fi
+  case $cod in
     1) echo "  🔴 $nombre   reproduce" ;;
+    4) echo "  ✗ $nombre   SALE CON 1 SIN UN ROJO ESTRUCTURADO (importacion o excepcion): no es una reproduccion (ver $DIR/$LOG)"; mal="$mal $nombre" ;;
     0) echo "  🟢 $nombre   NO REPRODUCE: aprueba el codigo auditado"; mal="$mal $nombre" ;;
     *) echo "  ✗ $nombre   CONTROL ROTO o fallo (ver $DIR/$LOG)"; mal="$mal $nombre" ;;
   esac

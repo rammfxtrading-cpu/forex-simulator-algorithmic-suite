@@ -36,8 +36,11 @@ export function puertosNavegador(id) {
 export default function useSesionV1({ id, session, pairState, balanceRef, setBalance, setTick, v1Ref, refrescaRetoRef, chartMap = null, puertos = null }) {
   const de = useRef(null)
   const activo = !!session && session.id === id && modoV1(session)
-  if (!activo && v1Ref.current) { v1Ref.current = null; de.current = null }
+  // ORDEN 1-354 (H4): la pantalla que se deja (otra sesion o ya no v1) se CIERRA antes de soltarla: sin relojes, listeners,
+  // Worker ni respuestas tardias de la sesion anterior
+  if (!activo && v1Ref.current) { v1Ref.current.cierra?.(); v1Ref.current = null; de.current = null }
   if (activo && de.current !== id) {
+    v1Ref.current?.cierra?.()
     const p = puertos ?? puertosNavegador(id)
     v1Ref.current = creaPantallaV1({ sessionId: id, sesion: session, usuario: session.user_id, pairState, ...p, avisa, quitaAviso: quitaTexto,
       alSaldo: n => { if (n == null) return; balanceRef.current = n; setBalance(n) },
@@ -50,6 +53,12 @@ export default function useSesionV1({ id, session, pairState, balanceRef, setBal
     de.current = id
   }
   const pantalla = activo ? v1Ref.current : null
-  useEffect(() => { if (pantalla) pantalla.arranca() }, [pantalla])
+  // ORDEN 1-354 (H4): al desmontar (salir de la pagina) o al cambiar de pantalla, la de antes se cierra (idempotente).
+  // Sin reactStrictMode (next.config.js): el efecto no se monta dos veces
+  useEffect(() => {
+    if (!pantalla) return undefined
+    pantalla.arranca()
+    return () => { pantalla.cierra?.(); if (v1Ref.current === pantalla) { v1Ref.current = null; de.current = null } }
+  }, [pantalla])
   return pantalla
 }
