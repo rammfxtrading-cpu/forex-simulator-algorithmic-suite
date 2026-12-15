@@ -128,6 +128,13 @@ try {
   oraculo('PL2-H3','En el hueco permanente no se reintenta el avance (4,5 s, cadencia de 2 s)',reintentos===0,tx({reintentos}));
   oraculo('PL2-H3','En el hueco permanente no queda «Guardando…» encendido',pv.guardando==null,tx({guardando:pv.guardando}));
   oraculo('PL2-H3','La pantalla declara la frontera donde se quedo lo confirmado',av.frontera!=null&&av.frontera===pv.cursor(),tx({frontera:av.frontera??null,cursor:pv.cursor()}));
+  // ORDEN 1-357 (D1): sin llegar a la vela que se ve, preparaOrden no cotiza y la pagina no abre el modal
+  const q=await pv.preparaOrden('BUY','EUR/USD');
+  oraculo('PL2-D1','En la frontera, preparaOrden no da precio y marca la orden como bloqueada (sin modal)',q==null&&pv.ordenBloqueada===true,tx({q,bloqueada:pv.ordenBloqueada??null}));
+  // ORDEN 1-357 (D2): Play pasado la frontera: la confirmacion vuelve a dar con ella y el Play se para solo
+  const rp=av.play(); await dormir(4500);
+  oraculo('PL2-D2','El Play se para solo en la frontera (no anima sin guardar)',rp?.conclusion==='reproduciendo'&&!e.isPlaying&&av.frontera!=null,tx({rp,sonando:e.isPlaying,frontera:av.frontera??null}));
+  e.pause();
   const ro=await pv.envia(OR.comandoAbrir({pair:'EUR/USD',side:'BUY',lots:1,cursor:pv.cursor()}),{entry:1.1,openTime:e.currentTime});
   console.log('AUXILIAR-ORDEN',tx({ro,visible:e.currentTime,confirmado:pv.cursor(),posiciones:(await leeSesion(sid)).estado.posiciones}));
   oraculo('ASTRA-AUX','No abre atras mientras la grafica muestra otro dia',ro.conclusion!=='confirmado'||pv.cursor()===e.currentTime);

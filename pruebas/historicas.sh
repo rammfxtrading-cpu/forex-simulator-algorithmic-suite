@@ -64,9 +64,10 @@ mal=""
 #                                arnes de hoy, en revisiones-suite/2026-12-13-astra-play-local/evidencias/: v1c22 previo-fr.log;
 #                                v1c25, v1c26, v1c27, v1c29 sus mut-*.log. SIN control negativo acreditado: v1c23 y v1c24 (solo
 #                                logs base) y v1c28 (mut-v1c28.log 0 rojos: H9 de PLAYLOCAL1, pendiente)
-#   ic01, od01 (H8, 1-354)       contra c470c8f mueren por importacion (lib/mercado/ficheros.mjs, lib/motor/binario.mjs): hasta
-#                                hoy contaban como «reproduce». SIN contraste semantico acreditado: pendiente de elegir una
-#                                version anterior compatible (dicho en el informe 1-354)
+#   ic01, od01 (H8, 1-354/357)   contra c470c8f mueren por importacion (lib/mercado/ficheros.mjs, lib/motor/binario.mjs): hasta
+#                                hoy contaban como «reproduce». Rojo semantico contra una version anterior compatible, en
+#                                revisiones-suite/2026-12-15-play-local-r2/: ic01 contra cc3dce3^ (sin importador: 8+ rojos IC01),
+#                                od01 contra bdc866d (sin cancelaOrdenesDeDibujos: 10 rojos OD01)
 #   md03 (H8, 1-354)             contra c470c8f NO es estable: una pasada da 12 rojos con su resumen, otra muere antes (el
 #                                script antiguo sale con process.exit(1)). Rojo semantico archivado en
 #                                revisiones-suite/2026-12-15-play-local-r2/md03-contra-c470c8f-12-rojos.log

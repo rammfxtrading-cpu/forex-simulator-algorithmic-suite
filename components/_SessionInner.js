@@ -237,7 +237,7 @@ export default function SessionPage({ idDeLaPagina }){
   // enseña el ask (Buy) o el bid (Sell) confirmados, el precio al que de verdad se abre. Sin la bandera, como hoy
   // orden 1-137 (1-136 (2)): las limit del menu y del dibujo tambien pausan al ABRIR su modal; su precio es el suyo (el del
   // menu o el del dibujo), no el ask/bid
-  const abreOrden=async m=>{ if(v1Ref.current&&m){ const p=await v1Ref.current.preparaOrden(m.side,m.pair); setIsPlaying(false); setOrderModal(m.isLimit?m:{...m,entry:p??m.entry}); return } setOrderModal(m) }
+  const abreOrden=async m=>{ if(v1Ref.current&&m){ const p=await v1Ref.current.preparaOrden(m.side,m.pair); setIsPlaying(false); if(v1Ref.current?.ordenBloqueada) return; setOrderModal(m.isLimit?m:{...m,entry:p??m.entry}); return } setOrderModal(m) }
   const v1AvanceRef=useRef(null)
   const avanceV1=()=>{
     const p=v1Ref.current; if(!p) return null
