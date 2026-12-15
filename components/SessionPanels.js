@@ -3,6 +3,8 @@
  * Extraídos 1:1 de components/_SessionInner.js (baseline 2511, md5 b3433273) en un fragment.
  */
 
+// ORDEN 1-354 (H6, PLAYLOCAL1): «Pendiente de confirmar» en la fila provisional del JOURNAL. PENDIENTE-RAMON: texto propuesto
+// en el informe 1-354 (a), sin su «sí» todavia
 import { s } from './sessionStyles'
 import { fmtPx, pnlColor, fmtPnl, fmtTs } from '../lib/sessionUi'
 import { calcPnl } from '../lib/trading/pricing'
@@ -98,7 +100,7 @@ export default function SessionPanels({showPos,setShowPos,openPositions,closePos
                     <td style={s.td}>{t.rrReal}R</td>
                     {conComision&&<td style={s.td}>{fmtCom(t.comision)}</td>}
                     <td style={{...s.td,color:pnlColor(t.pnl),fontWeight:700}}>{fmtPnl(t.pnl)}</td>
-                    {/* ORDEN 1-354 (H6): la fila calculada en el navegador (provisional) lo dice hasta que el servidor la confirme. PENDIENTE-RAMON */}
+                    {/* ORDEN 1-354 (H6): la fila calculada en el navegador (provisional) lo dice hasta que el servidor la confirme (texto: ver arriba) */}
                     {t.provisional?<td style={{...s.td,color:'#a0b8d0',fontStyle:'italic'}}>Pendiente de confirmar</td>:<td style={{...s.td,color:t.result==='WIN'?'#1E90FF':t.result==='LOSS'?'#ef5350':'#a0b8d0',fontWeight:700}}>{t.result}</td>}
                     <td style={{...s.td,color:'rgba(255,255,255,0.5)',fontSize:9}}>{fmtTs(t.openTime)}</td>
                     <td style={{...s.td,color:'rgba(255,255,255,0.5)',fontSize:9}}>{fmtTs(t.closeTime)}</td>
