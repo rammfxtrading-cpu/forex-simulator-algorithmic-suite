@@ -62,22 +62,33 @@ mal=""
 #   v1c22..v1c29 (1-329..1-346)  FR y Play local: contra c470c8f mueren por importacion (ERR_MODULE_NOT_FOUND de
 #                                lib/motor/binario.mjs, H8 de PLAYLOCAL1): no es una reproduccion. Rojo semantico, con el
 #                                arnes de hoy, en revisiones-suite/2026-12-13-astra-play-local/evidencias/: v1c22 previo-fr.log;
-#                                v1c25, v1c26, v1c27, v1c29 sus mut-*.log. SIN control negativo acreditado: v1c23 y v1c24 (solo
-#                                logs base) y v1c28 (mut-v1c28.log 0 rojos: H9 de PLAYLOCAL1, pendiente)
-#   ic01, od01 (H8, 1-354/357)   contra c470c8f mueren por importacion (lib/mercado/ficheros.mjs, lib/motor/binario.mjs): hasta
-#                                hoy contaban como «reproduce». Rojo semantico contra una version anterior compatible, en
-#                                revisiones-suite/2026-12-15-play-local-r2/: ic01 contra cc3dce3^ (sin importador: 8+ rojos IC01),
-#                                od01 contra bdc866d (sin cancelaOrdenesDeDibujos: 10 rojos OD01)
+#                                v1c25, v1c26, v1c27, v1c29 sus mut-*.log. v1c23 y v1c24: mutantes de Astra en PLAYLOCAL2
+#                                (revisiones-suite/2026-12-15-astra-play-local-r2/). v1c28 sola no detecta el mutante de cadencia:
+#                                lo detecta astra-pl1-recarga-sin-evento (h9-con-y-sin-mutante.log)
+#   ic01, od01 (H8, 1-354/357/360) contra c470c8f mueren por importacion (lib/mercado/ficheros.mjs, lib/motor/binario.mjs).
+#                                Contra cc3dce3^ (ic01) y bdc866d (od01) el rojo es AUSENCIA de la funcion (no existe el
+#                                importador / cancelaOrdenesDeDibujos): NO es reproduccion semantica (PLAYLOCAL2-04). Negativo
+#                                FUNCIONAL por mutante minimo sobre el codigo de hoy (revisiones-suite/2026-12-15-play-local-r3/):
+#                                od01: borrar un dibujo cancela tambien las del menu → 2 rojos OD01 A, 0 controles rotos;
+#                                ic01: --subir sin --subida-autorizada publica → 1 rojo IC01, 0 controles rotos. NO detectados por
+#                                ic01 (guardas solapadas): quitar «minuto repetido» (lo para el tope de 1.440) y «OHLC incoherente»
+#                                (lo para el salto de precio)
 #   md03 (H8, 1-354)             contra c470c8f NO es estable: una pasada da 12 rojos con su resumen, otra muere antes (el
 #                                script antiguo sale con process.exit(1)). Rojo semantico archivado en
 #                                revisiones-suite/2026-12-15-play-local-r2/md03-contra-c470c8f-12-rojos.log
 #   astra-pl1-* (1-354)          los casos de Astra de PLAYLOCAL1 (+ PL2-H3/D1/D2/H7): rojo semantico contra 2291e8e
 #   pl2-h6-fila-provisional      H6: rojo semantico contra 2291e8e (h6-h7-con-y-contra.log)
+#   astra2-* (1-360)             los casos de Astra de PLAYLOCAL2 (+ PL3-03): rojo semantico contra cf7775c
+#                                (revisiones-suite/2026-12-15-play-local-r3/)
 #                                (recarga-sin-evento y modal-servidor-lento, H9: verdes en 2291e8e; su control negativo es el
 #                                mutante de Astra, cadencia 60 s y «vr = v»: h9-con-y-sin-mutante.log)
 #                                (revisiones-suite/2026-12-15-play-local-r2/contra-2291e8e.log)
-NO_CONTRA_AUDITADO="af01-advance-end-timestamp srk01-clave-servidor v1c01-cliente-comandos v1c02-vista-y-ordenes v1c03-ocultos-breach-reto v1c04-step-play-goto v1c05-pantalla-v1 v1c07-como-hoy v1c08-spread-a-la-vista v1c09-lote-pausa-autopausa v1c10-comision-y-pausa v1c11-ack-sin-relectura v1c12-aperturas-solapadas v1c13-huecos-r2 v1c14-huerfana-visible v1c15-rango-publicado v1c16-grafico-del-mercado-v1 cv02-una-carga-sin-espera-infinita v1c17-psimm2 v1c18-psimm3 v1c19-huella-generativa cv04-contexto-v0-rechazo v1c20-huella-sobre cv05-contexto-v1 pg01-sin-huerfanos pg02-barrido-huerfanos cv06-contexto-generativa cv07-frontera-contexto p1112-textos-crear-y-version v1c22-arreglo-fr v1c23-trozos-del-motor v1c24-igualdad-navegador v1c25-g1-reanuda v1c26-d1 v1c27-cola-al-recargar v1c28-perdida-al-recargar v1c29-guardando-go-to astra-pl1-g3-y-frontera astra-pl1-hueco-auxiliar astra-pl1-cola-recuperada astra-pl1-recarga-sin-evento astra-pl1-modal-servidor-lento pl2-h6-fila-provisional ic01-importar-csv od01-orden-del-dibujo md03-un-formato"
-fuera=0
+NO_CONTRA_AUDITADO="af01-advance-end-timestamp srk01-clave-servidor v1c01-cliente-comandos v1c02-vista-y-ordenes v1c03-ocultos-breach-reto v1c04-step-play-goto v1c05-pantalla-v1 v1c07-como-hoy v1c08-spread-a-la-vista v1c09-lote-pausa-autopausa v1c10-comision-y-pausa v1c11-ack-sin-relectura v1c12-aperturas-solapadas v1c13-huecos-r2 v1c14-huerfana-visible v1c15-rango-publicado v1c16-grafico-del-mercado-v1 cv02-una-carga-sin-espera-infinita v1c17-psimm2 v1c18-psimm3 v1c19-huella-generativa cv04-contexto-v0-rechazo v1c20-huella-sobre cv05-contexto-v1 pg01-sin-huerfanos pg02-barrido-huerfanos cv06-contexto-generativa cv07-frontera-contexto p1112-textos-crear-y-version v1c22-arreglo-fr v1c23-trozos-del-motor v1c24-igualdad-navegador v1c25-g1-reanuda v1c26-d1 v1c27-cola-al-recargar v1c28-perdida-al-recargar v1c29-guardando-go-to astra-pl1-g3-y-frontera astra-pl1-hueco-auxiliar astra-pl1-cola-recuperada astra-pl1-recarga-sin-evento astra-pl1-modal-servidor-lento pl2-h6-fila-provisional ic01-importar-csv od01-orden-del-dibujo md03-un-formato astra2-cola-modal-real astra2-cierre-y-fila"
+fuera=0 funcional=0 ausencia=0
+# ORDEN 1-360 (PLAYLOCAL2-04): aceptaciones cuyo rojo contra c470c8f es SOLO la guarda de ausencia (la funcion no existia):
+# escritas antes que su codigo. Valen como control de ausencia, no como reproduccion de un defecto. dp02 (tiradores de la
+# posicion) y pc01 (peor caso de la vela): medido el 15-dic, revisiones-suite/2026-12-15-play-local-r3/historicas-r3.log
+AUSENCIA_DECLARADA="dp02-tiradores-posicion pc01-peor-caso-de-la-vela"
 echo "contra $AUDITADO:"
 for f in pruebas/historicas/*.mjs pruebas/aceptacion/*.mjs; do
   nombre="$(basename "$(dirname "$f")")/$(basename "$f" .mjs)"
@@ -93,15 +104,24 @@ for f in pruebas/historicas/*.mjs pruebas/aceptacion/*.mjs; do
   # N >= 1 (una importacion fallida o una salida antes de fin() no la imprimen). No comprueba QUE oraculo esta en rojo
   if [ "$cod" = 1 ]; then
     # (el texto de un error no vale como señal: el codigo auditado puede imprimir uno como parte de su rojo, md03)
-    if ! grep -Eq '^[1-9][0-9]* en rojo · [0-9]+ en verde · 0 controles rotos' "$UNA"; then cod=4; fi
+    if ! grep -Eq '^[1-9][0-9]* en rojo · [0-9]+ en verde · 0 controles rotos' "$UNA"; then cod=4
+    # ORDEN 1-360 (PLAYLOCAL2-04): AUSENCIA frente a FALLO FUNCIONAL. Si TODOS sus rojos son la guarda de ausencia (el oraculo
+    # «sin X no se puede», detalle «no esta»: la funcion no existe en el codigo auditado), no se ejecuto ningun escenario: es
+    # un control de ausencia, no una reproduccion del defecto. Se cuenta aparte (5), sin hacerlo pasar por fallo funcional
+    elif ! grep '🔴 ROJO' "$UNA" | grep -qv '· no esta *$'; then
+      # y solo vale si esta DECLARADA como control de ausencia (lista de abajo); si no, NO VALE (M6, ronda interna)
+      case " $AUSENCIA_DECLARADA " in *" $(basename "$f" .mjs) "*) cod=5 ;; *) cod=6 ;; esac
+    fi
   fi
   rm -f "$UNA"
   case $cod in
-    1) echo "  🔴 $nombre   reproduce" ;;
-    4) echo "  ✗ $nombre   SALE CON 1 SIN UN ROJO ESTRUCTURADO (importacion o excepcion): no es una reproduccion (ver $DIR/$LOG)"; mal="$mal $nombre" ;;
+    1) echo "  🔴 $nombre   reproduce (fallo funcional)"; funcional=$((funcional + 1)) ;;
+    6) echo "  ✗ $nombre   solo AUSENCIA de la funcion y NO declarada como control de ausencia (AUSENCIA_DECLARADA)"; mal="$mal $nombre" ;;
+    5) echo "  🟠 $nombre   solo AUSENCIA de la funcion (ningun escenario ejecutado): control de ausencia, no reproduccion"; ausencia=$((ausencia + 1)) ;;
+    4) echo "  ✗ $nombre   INFRAESTRUCTURA: sale con 1 sin un rojo estructurado (importacion o excepcion): no es una reproduccion (ver $DIR/$LOG)"; mal="$mal $nombre" ;;
     0) echo "  🟢 $nombre   NO REPRODUCE: aprueba el codigo auditado"; mal="$mal $nombre" ;;
     *) echo "  ✗ $nombre   CONTROL ROTO o fallo (ver $DIR/$LOG)"; mal="$mal $nombre" ;;
   esac
 done
-[ -z "$mal" ] && { printf '\ntodas reproducen contra %s (%s fuera del contraste, declaradas)\n' "$AUDITADO" "$fuera"; exit 0; }
+[ -z "$mal" ] && { printf '\nen rojo contra %s: %s con fallo funcional, %s solo por ausencia de la funcion; %s fuera del contraste, declaradas\n' "$AUDITADO" "$funcional" "$ausencia" "$fuera"; exit 0; }
 printf '\nNO VALEN:%s\n' "$mal"; exit 1

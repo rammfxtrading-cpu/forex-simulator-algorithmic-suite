@@ -97,7 +97,8 @@ echo "contraste historico (obligatorio):"
 n=$((n + 1))
 printf '\n######## historicas\n' >> "$LOG"
 if sh pruebas/historicas.sh >> "$LOG" 2>&1; then
-  echo "  ✓ historicas (todas en rojo contra el codigo auditado)"
+  # ORDEN 1-360 (PLAYLOCAL2-04): con el desglose (fallo funcional / ausencia de la funcion / fuera del contraste)
+  echo "  ✓ historicas ($(grep '^en rojo contra' "$LOG" | tail -1))"
 else
   echo "  ✗ historicas   (ver $LOG y .pruebas/auditado-*/.pruebas/historicas.log)"
   fallos="$fallos historicas"

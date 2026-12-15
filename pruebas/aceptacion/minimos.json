@@ -135,5 +135,7 @@
   "astra-pl1-cola-recuperada": 4,
   "astra-pl1-recarga-sin-evento": 1,
   "astra-pl1-modal-servidor-lento": 7,
-  "pl2-h6-fila-provisional": 2
+  "pl2-h6-fila-provisional": 2,
+  "astra2-cierre-y-fila": 7,
+  "astra2-cola-modal-real": 10
 }

@@ -232,7 +232,7 @@ export default function SessionPage({ idDeLaPagina }){
   // Pieza 6 (orden 1-125): con NEXT_PUBLIC_SIM_V1_PANTALLA=encendido y una sesion v1, v1Ref es la pantalla v1 (comandos y
   // estado confirmado del servidor); si no, null y la pagina es la de hoy
   const refrescaRetoRef=useRef(null); refrescaRetoRef.current=refreshChallengeStatus
-  useSesionV1({ id, session, pairState, balanceRef, setBalance, setTick, v1Ref, refrescaRetoRef, chartMap })
+  useSesionV1({ id, session, pairState, balanceRef, setBalance, setTick, v1Ref, refrescaRetoRef, chartMap, activePairRef })
   // orden 1-136 (la regla de la 1-135): con la bandera v1, pulsar Buy o Sell pausa el Play YA (no al confirmar) y el modal
   // enseña el ask (Buy) o el bid (Sell) confirmados, el precio al que de verdad se abre. Sin la bandera, como hoy
   // orden 1-137 (1-136 (2)): las limit del menu y del dibujo tambien pausan al ABRIR su modal; su precio es el suyo (el del

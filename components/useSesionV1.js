@@ -33,7 +33,7 @@ export function puertosNavegador(id) {
   }
 }
 
-export default function useSesionV1({ id, session, pairState, balanceRef, setBalance, setTick, v1Ref, refrescaRetoRef, chartMap = null, puertos = null }) {
+export default function useSesionV1({ id, session, pairState, balanceRef, setBalance, setTick, v1Ref, refrescaRetoRef, chartMap = null, puertos = null, activePairRef = null }) {
   const de = useRef(null)
   const activo = !!session && session.id === id && modoV1(session)
   // ORDEN 1-354 (H4): la pantalla que se deja (otra sesion o ya no v1) se CIERRA antes de soltarla: sin relojes, listeners,
@@ -42,7 +42,8 @@ export default function useSesionV1({ id, session, pairState, balanceRef, setBal
   if (activo && de.current !== id) {
     v1Ref.current?.cierra?.()
     const p = puertos ?? puertosNavegador(id)
-    v1Ref.current = creaPantallaV1({ sessionId: id, sesion: session, usuario: session.user_id, pairState, ...p, avisa, quitaAviso: quitaTexto,
+    // ORDEN 1-360 (PLAYLOCAL2-01): el par que se ve, para que la pantalla mire su motor aunque no haya avance
+    v1Ref.current = creaPantallaV1({ sessionId: id, sesion: session, usuario: session.user_id, pairState, parVisible: () => activePairRef?.current ?? null, ...p, avisa, quitaAviso: quitaTexto,
       alSaldo: n => { if (n == null) return; balanceRef.current = n; setBalance(n) },
       // orden 1-127 (4): con cada cambio, las lineas de las pendientes de cada par en su grafico, como hoy; orden 1-129 B3: solo
       // las de confirmLimitOrder (pv.conLineas), no las del OrderModal (hoy no dibuja lineas de precio)
