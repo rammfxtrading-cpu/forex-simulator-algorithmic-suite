@@ -60,8 +60,10 @@ mal=""
 #   p1112 (1-234/1-235)          los textos P11/P12: lee sql/sim-011-simulador-anterior.sql (no existe en c470c8f, ENOENT);
 #                                rojo semantico contra e2cfc4f (revisiones-suite/2026-11-09-simulador-r4o-evidencias/rojo-e2cfc4f-*.log)
 #   v1c22..v1c29 (1-329..1-346)  FR y Play local: contra c470c8f mueren por importacion (ERR_MODULE_NOT_FOUND de
-#                                lib/motor/binario.mjs, H8 de PLAYLOCAL1): no es una reproduccion. Su rojo semantico, con el
-#                                arnes de hoy: previo-fr.log, previo-fl01.log y mut-*.log de revisiones-suite/2026-12-13-astra-play-local/evidencias/
+#                                lib/motor/binario.mjs, H8 de PLAYLOCAL1): no es una reproduccion. Rojo semantico, con el
+#                                arnes de hoy, en revisiones-suite/2026-12-13-astra-play-local/evidencias/: v1c22 previo-fr.log;
+#                                v1c25, v1c26, v1c27, v1c29 sus mut-*.log. SIN control negativo acreditado: v1c23 y v1c24 (solo
+#                                logs base) y v1c28 (mut-v1c28.log 0 rojos: H9 de PLAYLOCAL1, pendiente)
 #   ic01, od01 (H8, 1-354)       contra c470c8f mueren por importacion (lib/mercado/ficheros.mjs, lib/motor/binario.mjs): hasta
 #                                hoy contaban como «reproduce». SIN contraste semantico acreditado: pendiente de elegir una
 #                                version anterior compatible (dicho en el informe 1-354)
@@ -83,8 +85,8 @@ for f in pruebas/historicas/*.mjs pruebas/aceptacion/*.mjs; do
   cod=$?
   cat "$UNA" >> "$LOG"
   # ORDEN 1-354 (H8, PLAYLOCAL1): un codigo 1 NO basta (una importacion fallida o una excepcion de Node tambien salen con 1).
-  # Reproduce solo con el resultado estructurado de lib.mjs fin(): al menos un oraculo en ROJO, 0 controles rotos y ningun
-  # fallo de montaje en la salida
+  # Reproduce solo con el resultado estructurado de lib.mjs fin(): la linea «N en rojo · M en verde · 0 controles rotos» con
+  # N >= 1 (una importacion fallida o una salida antes de fin() no la imprimen). No comprueba QUE oraculo esta en rojo
   if [ "$cod" = 1 ]; then
     # (el texto de un error no vale como señal: el codigo auditado puede imprimir uno como parte de su rojo, md03)
     if ! grep -Eq '^[1-9][0-9]* en rojo · [0-9]+ en verde · 0 controles rotos' "$UNA"; then cod=4; fi
