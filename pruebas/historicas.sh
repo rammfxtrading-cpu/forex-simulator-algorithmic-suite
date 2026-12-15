@@ -65,17 +65,21 @@ mal=""
 #   ic01, od01 (H8, 1-354)       contra c470c8f mueren por importacion (lib/mercado/ficheros.mjs, lib/motor/binario.mjs): hasta
 #                                hoy contaban como «reproduce». SIN contraste semantico acreditado: pendiente de elegir una
 #                                version anterior compatible (dicho en el informe 1-354)
+#   md03 (H8, 1-354)             contra c470c8f NO es estable: una pasada da 12 rojos con su resumen, otra muere antes (el
+#                                script antiguo sale con process.exit(1)). Rojo semantico archivado en
+#                                revisiones-suite/2026-12-15-play-local-r2/md03-contra-c470c8f-12-rojos.log
 #   astra-pl1-* (1-354)          los casos de Astra de PLAYLOCAL1 (+ PL2-H3): rojo semantico contra 2291e8e
 #                                (revisiones-suite/2026-12-15-play-local-r2/contra-2291e8e.log)
-NO_CONTRA_AUDITADO="af01-advance-end-timestamp srk01-clave-servidor v1c01-cliente-comandos v1c02-vista-y-ordenes v1c03-ocultos-breach-reto v1c04-step-play-goto v1c05-pantalla-v1 v1c07-como-hoy v1c08-spread-a-la-vista v1c09-lote-pausa-autopausa v1c10-comision-y-pausa v1c11-ack-sin-relectura v1c12-aperturas-solapadas v1c13-huecos-r2 v1c14-huerfana-visible v1c15-rango-publicado v1c16-grafico-del-mercado-v1 cv02-una-carga-sin-espera-infinita v1c17-psimm2 v1c18-psimm3 v1c19-huella-generativa cv04-contexto-v0-rechazo v1c20-huella-sobre cv05-contexto-v1 pg01-sin-huerfanos pg02-barrido-huerfanos cv06-contexto-generativa cv07-frontera-contexto p1112-textos-crear-y-version v1c22-arreglo-fr v1c23-trozos-del-motor v1c24-igualdad-navegador v1c25-g1-reanuda v1c26-d1 v1c27-cola-al-recargar v1c28-perdida-al-recargar v1c29-guardando-go-to astra-pl1-g3-y-frontera astra-pl1-hueco-auxiliar astra-pl1-cola-recuperada ic01-importar-csv od01-orden-del-dibujo"
+NO_CONTRA_AUDITADO="af01-advance-end-timestamp srk01-clave-servidor v1c01-cliente-comandos v1c02-vista-y-ordenes v1c03-ocultos-breach-reto v1c04-step-play-goto v1c05-pantalla-v1 v1c07-como-hoy v1c08-spread-a-la-vista v1c09-lote-pausa-autopausa v1c10-comision-y-pausa v1c11-ack-sin-relectura v1c12-aperturas-solapadas v1c13-huecos-r2 v1c14-huerfana-visible v1c15-rango-publicado v1c16-grafico-del-mercado-v1 cv02-una-carga-sin-espera-infinita v1c17-psimm2 v1c18-psimm3 v1c19-huella-generativa cv04-contexto-v0-rechazo v1c20-huella-sobre cv05-contexto-v1 pg01-sin-huerfanos pg02-barrido-huerfanos cv06-contexto-generativa cv07-frontera-contexto p1112-textos-crear-y-version v1c22-arreglo-fr v1c23-trozos-del-motor v1c24-igualdad-navegador v1c25-g1-reanuda v1c26-d1 v1c27-cola-al-recargar v1c28-perdida-al-recargar v1c29-guardando-go-to astra-pl1-g3-y-frontera astra-pl1-hueco-auxiliar astra-pl1-cola-recuperada ic01-importar-csv od01-orden-del-dibujo md03-un-formato"
 fuera=0
 echo "contra $AUDITADO:"
 for f in pruebas/historicas/*.mjs pruebas/aceptacion/*.mjs; do
   nombre="$(basename "$(dirname "$f")")/$(basename "$f" .mjs)"
   case " $NO_CONTRA_AUDITADO " in *" $(basename "$f" .mjs) "*) [ "$(basename "$(dirname "$f")")" = aceptacion ] && { echo "  ⚪ $nombre   fuera del contraste (declarada en historicas.sh: no puede correr contra $AUDITADO)"; fuera=$((fuera + 1)); continue; } ;; esac
   printf '\n######## %s\n' "$nombre" >> "$LOG"
-  UNA=.pruebas/una.log
-  env -i PATH="$PATH" HOME="$HOME" TZ="Europe/Madrid" NODE_OPTIONS="$NODE_OPTS_RED" PRUEBAS_AISLADO="$AISLA_MODO" perl -e 'alarm shift; exec @ARGV' 300 $AISLA $NODO "$f" < /dev/null > "$UNA" 2>&1
+  # con >> (O_APPEND), como el log: con > la salida de md03 se pisa (algo dentro reabre la salida desde el principio)
+  UNA="$(mktemp "${TMPDIR:-/tmp}/historica.XXXXXX")" || exit 2
+  env -i PATH="$PATH" HOME="$HOME" TZ="Europe/Madrid" NODE_OPTIONS="$NODE_OPTS_RED" PRUEBAS_AISLADO="$AISLA_MODO" perl -e 'alarm shift; exec @ARGV' 300 $AISLA $NODO "$f" < /dev/null >> "$UNA" 2>&1
   cod=$?
   cat "$UNA" >> "$LOG"
   # ORDEN 1-354 (H8, PLAYLOCAL1): un codigo 1 NO basta (una importacion fallida o una excepcion de Node tambien salen con 1).
@@ -85,6 +89,7 @@ for f in pruebas/historicas/*.mjs pruebas/aceptacion/*.mjs; do
     # (el texto de un error no vale como señal: el codigo auditado puede imprimir uno como parte de su rojo, md03)
     if ! grep -Eq '^[1-9][0-9]* en rojo · [0-9]+ en verde · 0 controles rotos' "$UNA"; then cod=4; fi
   fi
+  rm -f "$UNA"
   case $cod in
     1) echo "  🔴 $nombre   reproduce" ;;
     4) echo "  ✗ $nombre   SALE CON 1 SIN UN ROJO ESTRUCTURADO (importacion o excepcion): no es una reproduccion (ver $DIR/$LOG)"; mal="$mal $nombre" ;;
