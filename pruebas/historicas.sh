@@ -59,7 +59,12 @@ mal=""
 #   cv07 (1-189)                 la frontera unica del contexto (hook de hoy y fuentes de hoy); rojo contra 568e36a
 #   p1112 (1-234/1-235)          los textos P11/P12: lee sql/sim-011-simulador-anterior.sql (no existe en c470c8f, ENOENT);
 #                                rojo semantico contra e2cfc4f (revisiones-suite/2026-11-09-simulador-r4o-evidencias/rojo-e2cfc4f-*.log)
-NO_CONTRA_AUDITADO="af01-advance-end-timestamp srk01-clave-servidor v1c01-cliente-comandos v1c02-vista-y-ordenes v1c03-ocultos-breach-reto v1c04-step-play-goto v1c05-pantalla-v1 v1c07-como-hoy v1c08-spread-a-la-vista v1c09-lote-pausa-autopausa v1c10-comision-y-pausa v1c11-ack-sin-relectura v1c12-aperturas-solapadas v1c13-huecos-r2 v1c14-huerfana-visible v1c15-rango-publicado v1c16-grafico-del-mercado-v1 cv02-una-carga-sin-espera-infinita v1c17-psimm2 v1c18-psimm3 v1c19-huella-generativa cv04-contexto-v0-rechazo v1c20-huella-sobre cv05-contexto-v1 pg01-sin-huerfanos pg02-barrido-huerfanos cv06-contexto-generativa cv07-frontera-contexto p1112-textos-crear-y-version"
+#   v1c22..v1c29 (1-329..1-346)  FR y Play local: contra c470c8f mueren por importacion (ERR_MODULE_NOT_FOUND de
+#                                lib/motor/binario.mjs, H8 de PLAYLOCAL1): no es una reproduccion. Su rojo semantico, con el
+#                                arnes de hoy: previo-fr.log, previo-fl01.log y mut-*.log de revisiones-suite/2026-12-13-astra-play-local/evidencias/
+#   astra-pl1-* (1-354)          los casos de Astra de PLAYLOCAL1 (+ PL2-H3): rojo semantico contra 2291e8e
+#                                (revisiones-suite/2026-12-15-play-local-r2/contra-2291e8e.log)
+NO_CONTRA_AUDITADO="af01-advance-end-timestamp srk01-clave-servidor v1c01-cliente-comandos v1c02-vista-y-ordenes v1c03-ocultos-breach-reto v1c04-step-play-goto v1c05-pantalla-v1 v1c07-como-hoy v1c08-spread-a-la-vista v1c09-lote-pausa-autopausa v1c10-comision-y-pausa v1c11-ack-sin-relectura v1c12-aperturas-solapadas v1c13-huecos-r2 v1c14-huerfana-visible v1c15-rango-publicado v1c16-grafico-del-mercado-v1 cv02-una-carga-sin-espera-infinita v1c17-psimm2 v1c18-psimm3 v1c19-huella-generativa cv04-contexto-v0-rechazo v1c20-huella-sobre cv05-contexto-v1 pg01-sin-huerfanos pg02-barrido-huerfanos cv06-contexto-generativa cv07-frontera-contexto p1112-textos-crear-y-version v1c22-arreglo-fr v1c23-trozos-del-motor v1c24-igualdad-navegador v1c25-g1-reanuda v1c26-d1 v1c27-cola-al-recargar v1c28-perdida-al-recargar v1c29-guardando-go-to astra-pl1-g3-y-frontera astra-pl1-hueco-auxiliar astra-pl1-cola-recuperada"
 fuera=0
 echo "contra $AUDITADO:"
 for f in pruebas/historicas/*.mjs pruebas/aceptacion/*.mjs; do
