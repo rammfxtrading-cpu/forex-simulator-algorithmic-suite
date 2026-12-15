@@ -129,8 +129,12 @@ try {
   oraculo('PL2-H3','En el hueco permanente no queda «Guardando…» encendido',pv.guardando==null,tx({guardando:pv.guardando}));
   oraculo('PL2-H3','La pantalla declara la frontera donde se quedo lo confirmado',av.frontera!=null&&av.frontera===pv.cursor(),tx({frontera:av.frontera??null,cursor:pv.cursor()}));
   // ORDEN 1-357 (D1): sin llegar a la vela que se ve, preparaOrden no cotiza y la pagina no abre el modal
-  const q=await pv.preparaOrden('BUY','EUR/USD');
-  oraculo('PL2-D1','En la frontera, preparaOrden no da precio y marca la orden como bloqueada (sin modal)',q==null&&pv.ordenBloqueada===true,tx({q,bloqueada:pv.ordenBloqueada??null}));
+  // abreOrden REAL: su linea de components/_SessionInner.js (como v1c10 L), con la pantalla de esta prueba y los setters espiados
+  const lineaAbre=/const abreOrden=(async\s*m=>\{[^\n]*\})\n/.exec(fuente('components/_SessionInner.js'))?.[1];
+  ver('control: abreOrden esta en _SessionInner, en una linea',!!lineaAbre);
+  const logAbre=[];
+  if(lineaAbre) await new Function('v1Ref','setIsPlaying','setOrderModal',`return (${lineaAbre})`)({current:pv},x=>logAbre.push(['setIsPlaying',x]),x=>logAbre.push(['setOrderModal',x]))({side:'BUY',entry:1.1,pair:'EUR/USD'});
+  oraculo('PL2-D1','En la frontera, Buy en la pagina (abreOrden real) pausa y NO abre el modal',!!lineaAbre&&!logAbre.some(x=>x[0]==='setOrderModal')&&logAbre.some(x=>x[0]==='setIsPlaying'&&x[1]===false),tx(logAbre));
   // ORDEN 1-357 (D2): Play pasado la frontera: la confirmacion vuelve a dar con ella y el Play se para solo
   const rp=av.play(); await dormir(4500);
   oraculo('PL2-D2','El Play se para solo en la frontera (no anima sin guardar)',rp?.conclusion==='reproduciendo'&&!e.isPlaying&&av.frontera!=null,tx({rp,sonando:e.isPlaying,frontera:av.frontera??null}));
