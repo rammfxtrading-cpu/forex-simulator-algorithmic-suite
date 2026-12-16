@@ -16,7 +16,9 @@
 # puntero (antes de la Fase 0) no publica nada (codigo 3): la primera publicacion es manual. Un dia que no se puede
 # publicar (hueco sin aceptar, incompleto, festivo corto…) queda RETENIDO: el publicador para en el y el rango publicado
 # de ese par termina el dia anterior; el diario lo AVISA (::warning de Actions y «⚠️ RETENIDO» en el resumen). El ultimo
-# dia de datos queda siempre a la espera de la vela siguiente (sin_vela_siguiente): eso es lo normal, no se avisa. Sin
+# dia de datos queda siempre a la espera de la vela siguiente (sin_vela_siguiente): eso es lo normal y no se avisa SOLO
+# si ese par publica 0 o 1 dias nuevos y tiene un solo retenido (FASER-01, orden 1-297); si no, se avisa. Una linea con
+# «retenido» de forma desconocida se avisa siempre como «⚠️ RETENIDO (forma desconocida)» (falla cerrada, orden 1-301). Sin
 # --anota: si hay publicaciones con huecos aceptados, el log las deja para añadirlas por commit (orden 1-193, P4).
 # ORDEN 1-194 (H5): el mercado v1 va en su PROPIO job del workflow (despues del de forex-data, con su plazo): no alarga
 # el de los nueve pares. En ese job, MERCADO_TOPE_BYTES es el de vars.MERCADO_V1_TOPE_BYTES y, sin ella, 0: el job v1 NO
@@ -53,6 +55,65 @@ touch "$EST/pares"
 
 case "$TOPE" in ''|*[!0-9]*) [ -n "$TOPE" ] && { echo "MERCADO_TOPE_BYTES no valido: un entero de bytes"; exit 4; } ;; esac
 case "$PAUSA" in ''|*[!0-9]*) echo "PAUSA_ENTRE_PARES_S no valido: un entero de segundos"; exit 4 ;; esac
+
+# AVISOS DEL RESUMEN (CTO 2-256: opcion (a), aceptar el retraso CON vigilancia).
+# Solo LEE los logs de esta ejecucion: no cambia como se baja ni el codigo de
+# salida. Avisa de dos cosas, por par:
+#   · MAS de AVISO_DIAS_LABORABLES (2; CTO 2-258: el mismo umbral que el «descolgado»
+#     de actualizar-diario.js, MAX_DIAS_MERCADO_RETRASO) dias laborables sin avanzar: el N de la
+#     linea «ultima AAAA-MM-DD (retraso: N dia(s) de mercado)» que escribe
+#     actualizar-diario.js (lun-vie entre la ultima vela y AYER) en el ultimo
+#     intento del par que la tenga (el reintento si lo hubo y la trae; si no,
+#     la del paso: los datos no retroceden). Sin esa linea en ninguno (no
+#     empezado, tope, sin tiempo) se dice «retraso sin medir», que no es aviso;
+#   · CUALQUIER HTTP 403 o 429 del proveedor en sus intentos («· intento i/n ·
+#     HTTP 403 ·», el log de lib/mercado/descarga.mjs), y el corte por 429.
+# Cada aviso sale en el log y, en Actions, como anotacion ::warning:: y en el
+# resumen del job (GITHUB_STEP_SUMMARY).
+AVISO_DIAS="${AVISO_DIAS_LABORABLES:-2}"
+http_de() {   # http_de PAR CODIGO → cuantos intentos del par recibieron ese HTTP
+  n=0
+  for f in "$EST/log_$1_paso" "$EST/log_$1_reintento"; do
+    [ -f "$f" ] || continue
+    k=$(grep -c "· intento [0-9]*/[0-9]* · HTTP $2 ·" "$f")
+    n=$((n + ${k:-0}))
+  done
+  echo "$n"
+}
+avisa() {
+  echo "  ⚠️ AVISO $1"
+  [ "${GITHUB_ACTIONS:-}" = true ] && echo "::warning title=Mercado diario::$1"
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "- ⚠️ $1" >> "$GITHUB_STEP_SUMMARY"
+  hubo_aviso=1
+}
+avisos() {   # avisos CODIGO_FINAL (solo para el titulo del resumen del job)
+  codigo_final=$1; hubo_aviso=0
+  case "$AVISO_DIAS" in ''|*[!0-9]*) echo "  AVISO_DIAS_LABORABLES no valido ($AVISO_DIAS): se usa 2"; AVISO_DIAS=2 ;; esac
+  echo "  --- Avisos (mas de $AVISO_DIAS dias laborables sin avanzar, o HTTP 403/429) ---"
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "### Mercado diario: avisos (codigo $codigo_final)" >> "$GITHUB_STEP_SUMMARY"
+  for par in $PARES; do
+    medida=""
+    for f in "$EST/log_${par}_reintento" "$EST/log_${par}_paso"; do
+      [ -f "$f" ] || continue
+      medida=$(sed -n 's/.* ultima \([0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}\) (retraso: \([0-9][0-9]*\) dia.*/\1 \2/p' "$f" | tail -n 1)
+      [ -n "$medida" ] && break
+    done
+    if [ -z "$medida" ]; then
+      echo "  $par: retraso sin medir hoy (no es un aviso)"
+    else
+      set -- $medida
+      [ "$2" -gt "$AVISO_DIAS" ] && avisa "$par: ultima vela $1, $2 dias laborables sin avanzar (mas de $AVISO_DIAS)"
+    fi
+    for h in 403 429; do
+      c=$(http_de "$par" "$h")
+      [ "$c" -gt 0 ] && avisa "$par: el proveedor respondio HTTP $h en $c intento(s)"
+    done
+  done
+  [ -f "$EST/corte" ] && avisa "corte por HTTP 429: $(cat "$EST/corte")"
+  [ $hubo_aviso = 0 ] && echo "  ninguno"
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ $hubo_aviso = 0 ] && echo "- ninguno" >> "$GITHUB_STEP_SUMMARY"
+  return 0
+}
 
 consumido() { awk '$3 ~ /^[0-9]+$/ { s += $3 } END { print s + 0 }' "$EST/pares"; }
 hubo_par() { awk '$2 ~ /^[0-9]+$/ { n++ } END { exit n ? 0 : 1 }' "$EST/pares"; }
@@ -123,8 +184,28 @@ case "$1" in
     cat "$log"
     bytes=$(sed -n 's/^  [A-Z]\{6\}: \([0-9]*\) bytes descargados; quedan .*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')
     : > "$EST/v1_retenidos"
-    sed -n 's/^\([A-Z]\{6\}\) [a-z_]*.* · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$/\1 \2 \3 \4/p' "$log" | while read -r par dia motivo detalle; do
-      [ "$motivo" = sin_vela_siguiente ] && continue
+    # FASER-01 (orden 1-297, regla a/c/n): el ultimo dia esperando su vela solo es normal si, en ESE par y en ESTA
+    # ejecucion, (a) el motivo es exactamente sin_vela_siguiente, (c) hay un solo retenido y (n) se publican 0 o 1 dias
+    # nuevos. Ponerse al dia de 2 o mas dias de golpe (p. ej. una noche que no corrio) queda visible. (b) no se mira aqui:
+    # lo garantiza el bucle del publicador (lib/mercado/publicador-v1.mjs l. 144-147: para en el primer dia no publicable).
+    # Cada linea sale como «PAR NUEVOS DIA MOTIVO DETALLE»; NUEVOS = ? si la linea no es «publica … (N nuevos)» ni «sin_cambios».
+    # Las tres formas conocidas, en variables: las mismas sirven para capturar y, abajo, para saber que lineas NO casan.
+    p1='^\([A-Z]\{6\}\) publica v1\.[0-9]* hasta [0-9-]* (\([0-9]*\) nuevos) · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$'
+    p2='^\([A-Z]\{6\}\) sin_cambios · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$'
+    p3='^\([A-Z]\{6\}\) [a-z_]*.* · retenido \([0-9-]*\) \([a-z_]*\) (\(.*\))$'
+    ret=$(sed -n -e "s/$p1/\\1 \\2 \\3 \\4 \\5/p" -e 't' -e "s/$p2/\\1 0 \\2 \\3 \\4/p" -e 't' -e "s/$p3/\\1 ? \\2 \\3 \\4/p" "$log")
+    # FASER-01 BAJA-1 (orden 1-301): falla CERRADA. Toda linea con «retenido» que no case con ninguna de las tres formas
+    # (motivo con digitos, CRLF, detalle partido…) se queda visible como «⚠️ RETENIDO (forma desconocida)» y nunca se
+    # calla. Los patrones NO se ensanchan.
+    : > "$EST/v1_desconocidos"
+    sed -n -e "/$p1/d" -e "/$p2/d" -e "/$p3/d" -e '/retenido/p' "$log" | tr -d '\r' | while IFS= read -r linea; do
+      echo "$linea" >> "$EST/v1_desconocidos"
+      echo "::warning title=Mercado v1 RETENIDO::(forma desconocida) $linea"
+    done
+    printf '%s\n' "$ret" | while read -r par nuevos dia motivo detalle; do
+      [ -z "$par" ] && continue
+      cuantos=$(printf '%s\n' "$ret" | awk -v p="$par" '$1 == p' | wc -l | tr -d ' ')
+      [ "$motivo" = sin_vela_siguiente ] && [ "$cuantos" = 1 ] && { [ "$nuevos" = 0 ] || [ "$nuevos" = 1 ]; } && continue
       echo "$par $dia $motivo $detalle" >> "$EST/v1_retenidos"
       echo "::warning title=Mercado v1 RETENIDO::$par $dia ($motivo: $detalle): el rango publicado de $par termina el dia anterior"
     done
@@ -152,6 +233,9 @@ case "$1" in
       fi
       if [ -s "$EST/v1_retenidos" ]; then
         while read -r par dia motivo detalle; do echo "    ⚠️ RETENIDO $par $dia ($motivo: $detalle): su rango publicado termina el dia anterior"; done < "$EST/v1_retenidos"
+      fi
+      if [ -s "$EST/v1_desconocidos" ]; then
+        while IFS= read -r linea; do echo "    ⚠️ RETENIDO (forma desconocida): $linea"; done < "$EST/v1_desconocidos"
       fi
     fi
     echo "=== codigo $final ==="
@@ -186,6 +270,7 @@ case "$1" in
     elif [ $hay3 = 1 ]; then final=3
     elif [ $hay2 = 1 ]; then final=2
     fi
+    avisos "$final"
     echo "=== codigo $final ==="
     exit $final
     ;;

@@ -20,6 +20,7 @@ import { BUCKET } from '../lib/mercado/publica-v1.mjs'
 import { leeClaves } from '../lib/mercado/claves-publicador.mjs'
 import { velasConCache } from '../lib/mercado/anuales-cache.mjs'
 import { creaCache } from '../lib/mercado/cache-anual.mjs'
+import { registro429, es429, SIN_FICHA } from '../lib/mercado/http429.mjs'
 // la clave: SUPABASE_SECRET_KEY y, si no está, la vieja (lib/claveServidor.cjs, orden 2-018; este script llegó con main, orden 2-069)
 import claveServidor from '../lib/claveServidor.cjs'
 const { getClaveServidor, hayClaveServidor } = claveServidor
@@ -34,19 +35,27 @@ export function claves() {
   const { env } = leeClaves({ env: process.env, repo: RAIZ, hayClave: hayClaveServidor })
   return { url: env.NEXT_PUBLIC_SUPABASE_URL.trim(), key: getClaveServidor(env) }
 }
+// 1-321: el fetch del cliente apunta la ficha del ultimo 429 (cuerpo y Retry-After, saneados)
+export const r429 = registro429()
+// el fetch del cliente de Storage (exportado para la prueba: en la tanda, supabase-js es un doble)
+export const fetchDelCliente = base => r429.envuelve(L.fetchConLimite(base, F.LIMITES.grandeMs))
 let cliente = null
 function sb() {
   if (cliente) return cliente
   let c
   try { c = claves() } catch (e) { throw saneado('claves de Supabase', e) }
   if (!c.url || !c.key) throw errorPropio('faltan NEXT_PUBLIC_SUPABASE_URL o la clave de servidor (lib/claveServidor.cjs)')
-  cliente = createClient(c.url, c.key, { global: { fetch: L.fetchConLimite((...a) => globalThis.fetch(...a), F.LIMITES.grandeMs) } })
+  cliente = createClient(c.url, c.key, { global: { fetch: fetchDelCliente((...a) => globalThis.fetch(...a)) } })
   return cliente
 }
 
-// el almacen del bucket privado «mercado»
-function almacen() {
-  const b = () => sb().storage.from(BUCKET)
+// el almacen del bucket privado «mercado». 1-321: un 429 sale con su ficha
+// (http429: la que apunto el fetch, o SIN_FICHA si no la hay); cualquier otro
+// error, como siempre
+export function almacenDe(cli, reg) {
+  const b = () => cli().storage.from(BUCKET)
+  const conFicha = (err, e) => { if (!es429(e)) { reg.toma(); return err } return Object.assign(err, { http429: reg.toma() ?? SIN_FICHA }) }
+  const saneado = (que, e) => conFicha(errorPropio(`${que}: ${e?.propio ? e.message : texto(e)}`), e)
   return {
     async lee(ruta) {
       let r
@@ -86,6 +95,22 @@ function almacen() {
       return out
     },
   }
+}
+const almacen = () => almacenDe(sb, r429)
+
+// 1-321: --proyecto rama|produccion: la URL de las claves es la de ese proyecto (sin peticiones)
+export function compruebaProyectoDe(url, proyecto, referencia) {
+  const refs = referencia?.refs ?? {}
+  const ref = refs[proyecto]
+  if (!/^[a-z]{20}$/.test(ref ?? '')) throw errorPropio(`el ref de «${proyecto}» no esta fijado en lib/mercado/sonda-referencia.json`)
+  if (refs.produccion === refs.rama) throw errorPropio('lib/mercado/sonda-referencia.json tiene el MISMO ref para produccion y para la rama')
+  if (String(url ?? '').trim().replace(/\/$/, '') !== `https://${ref}.supabase.co`) throw errorPropio(`la URL de las claves no es la del proyecto «${proyecto}»`)
+}
+async function compruebaProyecto(proyecto) {
+  let c, ref
+  try { c = claves() } catch (e) { throw saneado('claves de Supabase', e) }
+  try { ref = JSON.parse(readFileSync(path.join(RAIZ, 'lib/mercado/sonda-referencia.json'), 'utf8')) } catch { throw errorPropio('lib/mercado/sonda-referencia.json ilegible') }
+  compruebaProyectoDe(c.url, proyecto, ref)
 }
 
 // el cerrojo del publicador: public.mercado_cerrojo (sql/mercado-000-cerrojo.sql;
@@ -179,6 +204,7 @@ export function dependencias() {
   const aceptados = cargaAceptados()
   return {
     leeCopia, descarga, desdeCache, lineasCache: par => lineasDe.get(par) ?? [], almacen, cerrojo: () => cerrojoDe(sb),
+    compruebaProyecto, duerme: ms => new Promise(ok => setTimeout(ok, ms)),
     leeTexto: async () => readFileSync(FICHERO_ACEPTACIONES, 'utf8'),
     escribeTexto: async t => writeFileSync(FICHERO_ACEPTACIONES, t),
     escribeInforme: async (ruta, t) => writeFileSync(ruta, t),
