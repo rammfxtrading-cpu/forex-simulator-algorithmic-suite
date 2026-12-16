@@ -186,17 +186,20 @@ titulo('3 · los scripts REALES: actualizar-diario.js (en seco) con el entorno d
   }
 }
 
-titulo('4 · los workflows: la nueva junto a la vieja, en el mismo env')
-for (const f of ['mercado-diario.yml', 'actualizar-velas.yml']) {
+// ORDEN 1-366 (sustituye a la regla 2-018 de «la nueva junto a la vieja»): Supabase retira la service_role a fin de 2026;
+// los workflows pasan SOLO la nueva, sin respaldo a la vieja
+titulo('4 · los workflows: solo la nueva (SUPABASE_SECRET_KEY), sin la vieja')
+for (const f of ['mercado-diario.yml', 'actualizar-velas.yml', 'mercado-v1-llenado.yml']) {
   // contra el codigo auditado (historicas.sh) la copia no trae .github: sin el fichero, ROJO, no excepcion
   let texto = ''
   try { texto = fuente('.github/workflows/' + f) } catch { texto = '' }
   let wf = null
   try { wf = YAML.parse(texto) } catch { wf = null }
   const envs = [...Object.values(wf?.jobs ?? {}).map((j) => j.env ?? {}), ...Object.values(wf?.jobs ?? {}).flatMap((j) => (j.steps ?? []).map((p) => p.env ?? {}))]
-  const conVieja = envs.filter((e) => 'SUPABASE_SERVICE_ROLE_KEY' in e)
-  oraculo('SRK01', `${f}: YAML valido; cada env con la vieja lleva tambien SUPABASE_SECRET_KEY = secrets.SUPABASE_SECRET_KEY`, !!wf && conVieja.length > 0
-    && conVieja.every((e) => String(e.SUPABASE_SECRET_KEY).replace(/\s/g, '') === '${{secrets.SUPABASE_SECRET_KEY}}'), `${conVieja.length} env`)
+  const conNueva = envs.filter((e) => 'SUPABASE_SECRET_KEY' in e)
+  oraculo('SRK01', `${f}: YAML valido; ningun env ni secreto nombra SUPABASE_SERVICE_ROLE_KEY y cada env con clave lleva SUPABASE_SECRET_KEY = secrets.SUPABASE_SECRET_KEY`, !!wf && conNueva.length > 0
+    && !/SUPABASE_SERVICE_ROLE_KEY/.test(texto)
+    && conNueva.every((e) => String(e.SUPABASE_SECRET_KEY).replace(/\s/g, '') === '${{secrets.SUPABASE_SECRET_KEY}}'), `${conNueva.length} env`)
 }
 
 titulo('5 · la app y el sitio unico')
