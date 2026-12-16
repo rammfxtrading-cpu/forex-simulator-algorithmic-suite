@@ -4,8 +4,7 @@
  */
 
 // ORDEN 1-354 (H6, PLAYLOCAL1) y 1-360 (PLAYLOCAL2-03): «Pendiente de confirmar» en la fila provisional (Worker) y en la
-// optimista (cierre manual o parcial aun sin confirmar) del JOURNAL. PENDIENTE-RAMON: texto propuesto
-// en el informe 1-354 (a), sin su «sí» todavia
+// optimista (cierre manual o parcial aun sin confirmar) del JOURNAL. Texto de Ramón, 15-dic (orden 1-359)
 import { s } from './sessionStyles'
 import { fmtPx, pnlColor, fmtPnl, fmtTs } from '../lib/sessionUi'
 import { calcPnl } from '../lib/trading/pricing'
