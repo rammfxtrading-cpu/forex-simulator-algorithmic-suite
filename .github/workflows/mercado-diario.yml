@@ -41,7 +41,7 @@ jobs:
     timeout-minutes: 330
     env:
       NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-      # la nueva (orden 2-018); si el secreto no existe llega '' y lib/claveServidor.cjs usa la vieja
+      # la nueva (orden 2-018); sin respaldo: si falta el secreto, el workflow falla (paso 25 de la hoja, orden 1-367)
       SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
       MERCADO_CACHE: ${{ github.workspace }}/.cache-mercado
       MERCADO_TOPE_BYTES: ${{ vars.MERCADO_TOPE_BYTES || '45000000' }}
